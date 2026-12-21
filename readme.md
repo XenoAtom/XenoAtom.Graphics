@@ -20,7 +20,7 @@ For more details on how to use XenoAtom.Graphics, please visit the [user guide](
 
 ## 🏗️ Build
 
-You need to install the [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0). Then from the root folder:
+You need to install the [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0). Then from the root folder:
 
 ```console
 $ dotnet build src -c Release

@@ -394,7 +394,7 @@ namespace XenoAtom.Graphics.Tests
             GD.Unmap(readback);
         }
 
-        [DataTestMethod]
+        [TestMethod]
         [DataRow(BufferUsage.VertexBuffer, 13U, 5U, 1U)]
         [DataRow(BufferUsage.Staging, 13U, 5U, 1U)]
         public void CommandList_UpdateNonStaging_Unaligned(BufferUsage usage, uint bufferSize, uint dataSize, uint offset)

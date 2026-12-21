@@ -7,7 +7,7 @@ namespace XenoAtom.Graphics.Tests
     [TestClass]
     public class VertexLayoutTests : GraphicsDeviceTestBase
     {
-        [DataTestMethod]
+        [TestMethod]
         [DataRow(0U, 0u, 0u, 0u, -1, true)]
         [DataRow(0U, 12u, 28u, 36u, -1, true)]
         [DataRow(0U, 16u, 32u, 48u, -1, true)]

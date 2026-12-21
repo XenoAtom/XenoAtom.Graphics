@@ -1,0 +1,21 @@
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>false</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Build & Test -->
+    <PackageVersion Include="MinVer" Version="8.0.0" />
+    <PackageVersion Include="MSTest" Version="4.5.3" />
+
+    <!-- XenoAtom libraries -->
+    <PackageVersion Include="XenoAtom.Allocators" Version="3.2.1" />
+    <PackageVersion Include="XenoAtom.Collections" Version="1.2.0" />
+    <PackageVersion Include="XenoAtom.Interop" Version="1.6.1" />
+    <PackageVersion Include="XenoAtom.Interop.vulkan" Version="1.4.0" />
+    <PackageVersion Include="XenoAtom.ShaderCompiler.Build" Version="1.2.2" />
+
+    <!-- Samples -->
+    <PackageVersion Include="NWindows" Version="0.1.0" />
+  </ItemGroup>
+</Project>

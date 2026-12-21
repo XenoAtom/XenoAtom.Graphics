@@ -1,12 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Library</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
-    <Nullable>enable</Nullable>
     <IsPackable>true</IsPackable>
-    <AllowUnsafeBlocks>True</AllowUnsafeBlocks>
-    <!-- Enable AOT analyzers -->
     <IsAotCompatible>true</IsAotCompatible>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <DefineConstants>$(DefineConstants);VALIDATE_USAGE</DefineConstants>
   </PropertyGroup>
 
   <PropertyGroup>
@@ -19,7 +18,6 @@
     <PackageIcon>XenoAtom.Graphics.png</PackageIcon>
     <PackageProjectUrl>https://github.com/XenoAtom/XenoAtom.Graphics</PackageProjectUrl>
     <PackageLicenseExpression>BSD-2-Clause</PackageLicenseExpression>
-    <!--Add support for sourcelink-->
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
@@ -30,36 +28,14 @@
     <None Include="$(MSBuildThisFileDirectory)../../readme.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 
-  <PropertyGroup>
-    <ExcludeD3D11>true</ExcludeD3D11>
-    <ExcludeMetal>true</ExcludeMetal>
-    <ExcludeOpenGL>true</ExcludeOpenGL>
-    <IsAotCompatible>true</IsAotCompatible>
-    <DefineConstants>$(DefineConstants);VALIDATE_USAGE</DefineConstants>
-    <DefineConstants Condition="'$(ExcludeD3D11)' == 'true'">$(DefineConstants);EXCLUDE_D3D11_BACKEND</DefineConstants>
-    <DefineConstants Condition="'$(ExcludeVulkan)' == 'true'">$(DefineConstants);EXCLUDE_VULKAN_BACKEND</DefineConstants>
-    <DefineConstants Condition="'$(ExcludeMetal)' == 'true'">$(DefineConstants);EXCLUDE_METAL_BACKEND</DefineConstants>
-    <DefineConstants Condition="'$(ExcludeOpenGL)' == 'true'">$(DefineConstants);EXCLUDE_OPENGL_BACKEND</DefineConstants>
-  </PropertyGroup>
-
   <ItemGroup>
-    <PackageReference Include="MinVer" Version="6.0.0">
+    <PackageReference Include="MinVer">
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
-    <PackageReference Include="XenoAtom.Allocators" Version="3.2.0" />
-    <PackageReference Include="XenoAtom.Collections" Version="1.2.0" />
-    <PackageReference Update="Microsoft.SourceLink.GitHub" Version="8.0.0">
-      <PrivateAssets>all</PrivateAssets>
-      <IncludeAssets>runtime; build; native; contentfiles; analyzers</IncludeAssets>
-    </PackageReference>
+    <PackageReference Include="XenoAtom.Allocators" />
+    <PackageReference Include="XenoAtom.Collections" />
+    <PackageReference Include="XenoAtom.Interop" />
+    <PackageReference Include="XenoAtom.Interop.vulkan" PrivateAssets="contentfiles;analyzers;build;compile" />
   </ItemGroup>
-
-  <ItemGroup>
-    <PackageReference Include="XenoAtom.Interop.vulkan" Version="1.2.0" PrivateAssets="contentfiles;analyzers;build;compile" />
-    <PackageReference Include="XenoAtom.Interop" Version="1.5.0" />
-    <!--<ProjectReference Include="..\..\..\Interop\src\common\XenoAtom.Interop.common\XenoAtom.Interop.common.csproj" />-->
-    <!--<ProjectReference Include="..\..\..\Interop\src\vulkan\XenoAtom.Interop.vulkan\XenoAtom.Interop.vulkan.csproj" />-->
-  </ItemGroup>
-
 </Project>

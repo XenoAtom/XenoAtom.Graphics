@@ -1,0 +1,22 @@
+<Solution>
+  <Folder Name="/doc/">
+    <File Path="../doc/readme.md" />
+  </Folder>
+  <Folder Name="/general/">
+    <File Path="../.editorconfig" />
+    <File Path="../.gitattributes" />
+    <File Path="../.github/workflows/ci.yml" />
+    <File Path="../.gitignore" />
+    <File Path="../AGENTS.md" />
+    <File Path="../LICENSE" />
+    <File Path="../readme.md" />
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Packages.props" />
+    <File Path="dotnet-releaser.toml" />
+    <File Path="global.json" />
+  </Folder>
+  <Project Path="VkCube/VkCube.csproj" />
+  <Project Path="XenoAtom.Graphics/XenoAtom.Graphics.csproj" />
+  <Project Path="XenoAtom.Graphics.Tests/XenoAtom.Graphics.Tests.csproj" />
+  <Project Path="XenoAtom.Graphics.Utilities/XenoAtom.Graphics.Utilities.csproj" />
+</Solution>
