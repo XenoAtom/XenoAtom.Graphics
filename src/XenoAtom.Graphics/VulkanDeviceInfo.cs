@@ -1,5 +1,4 @@
 using System;
-using System.Collections.ObjectModel;
 using XenoAtom.Graphics.Vk;
 using XenoAtom.Interop;
 using static XenoAtom.Interop.vulkan;
@@ -13,19 +12,13 @@ namespace XenoAtom.Graphics
     public sealed class VulkanDeviceInfo
     {
         private readonly VkGraphicsDevice _gd;
-        private readonly Lazy<ReadOnlyCollection<ReadOnlyMemoryUtf8>> _instanceLayers;
-        private readonly ReadOnlyCollection<ReadOnlyMemoryUtf8> _instanceExtensions;
-        private readonly Lazy<ReadOnlyCollection<ExtensionProperties>> _deviceExtensions;
 
         internal VulkanDeviceInfo(VkGraphicsDevice gd)
         {
             _gd = gd;
-            _instanceLayers = new Lazy<ReadOnlyCollection<ReadOnlyMemoryUtf8>>(() => new ReadOnlyCollection<ReadOnlyMemoryUtf8>(VulkanUtil.EnumerateInstanceLayers()));
-            _instanceExtensions = new ReadOnlyCollection<ReadOnlyMemoryUtf8>(VulkanUtil.EnumerateInstanceExtensions());
-            _deviceExtensions = new Lazy<ReadOnlyCollection<ExtensionProperties>>(EnumerateDeviceExtensions);
             GetInstanceProcAddr = (nint)gd._vkGetInstanceProcAddr.Pointer;
             GetDeviceProcAddr = (nint)gd._vkGetDeviceProcAddr.Pointer;
-            ApiVersion = VkGraphicsManager.ApiVersion;
+            ApiVersion = GraphicsManager.VkApiVersion;
         }
 
         /// <summary>
@@ -67,22 +60,6 @@ namespace XenoAtom.Graphics
         /// Gets the Vulkan API version used by the device.
         /// </summary>
         public uint ApiVersion { get; }
-
-        ///// <summary>
-        ///// Gets the driver name of the device. May be null.
-        ///// </summary>
-        //public string DriverName => _gd.DriverName;
-
-        ///// <summary>
-        ///// Gets the driver information of the device. May be null.
-        ///// </summary>
-        //public string DriverInfo => _gd.DriverInfo;
-
-        public ReadOnlyCollection<ReadOnlyMemoryUtf8> AvailableInstanceLayers => _instanceLayers.Value;
-
-        public ReadOnlyCollection<ReadOnlyMemoryUtf8> AvailableInstanceExtensions => _instanceExtensions;
-
-        public ReadOnlyCollection<ExtensionProperties> AvailableDeviceExtensions => _deviceExtensions.Value;
 
         /// <summary>
         /// Overrides the current VkImageLayout tracked by the given Texture. This should be used when a VkImage is created by
@@ -142,37 +119,6 @@ namespace XenoAtom.Graphics
         public void TransitionImageLayout(Texture texture, uint layout)
         {
             _gd.TransitionImageLayout(Util.AssertSubtype<Texture, VkTexture>(texture), (VkImageLayout)layout);
-        }
-
-        private unsafe ReadOnlyCollection<ExtensionProperties> EnumerateDeviceExtensions()
-        {
-            VkExtensionProperties[] vkProps = _gd.GetDeviceExtensionProperties();
-            ExtensionProperties[] properties = new ExtensionProperties[vkProps.Length];
-
-            for (int i = 0; i < vkProps.Length; i++)
-            {
-                VkExtensionProperties prop = vkProps[i];
-                properties[i] = new ExtensionProperties(Util.GetString(prop.extensionName), prop.specVersion);
-            }
-
-            return new ReadOnlyCollection<ExtensionProperties>(properties);
-        }
-
-        public readonly struct ExtensionProperties
-        {
-            public readonly string Name;
-            public readonly uint SpecVersion;
-
-            public ExtensionProperties(string name, uint specVersion)
-            {
-                Name = name ?? throw new ArgumentNullException(nameof(name));
-                SpecVersion = specVersion;
-            }
-
-            public override string ToString()
-            {
-                return Name;
-            }
         }
     }
 }

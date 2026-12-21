@@ -3,103 +3,237 @@
 // See license.txt file in the project root for full license information.
 
 using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using XenoAtom.Graphics.Vk;
+using XenoAtom.Interop;
+using static XenoAtom.Interop.vulkan;
 
 namespace XenoAtom.Graphics;
 
 /// <summary>
-/// Represents an abstract graphics adapter, capable of creating <see cref="GraphicsDevice"/>.
+/// A graphics adapter of the system, capable of creating a <see cref="GraphicsDevice"/>. It belongs to its <see cref="GraphicsManager"/>.
 /// </summary>
-public abstract class GraphicsAdapter : GraphicsObject
+/// <remarks>The members of this class can be used from any thread.</remarks>
+public sealed unsafe class GraphicsAdapter
 {
-    internal GraphicsAdapter(GraphicsManager manager)
+    private readonly GraphicsVersion _apiVersion;
+    private readonly GraphicsVersion _driverVersion;
+    private readonly Guid _deviceUuid;
+    private readonly Guid _driverUuid;
+    private readonly HashSet<string> _extensions;
+
+    internal readonly VkPhysicalDevice VkPhysicalDevice;
+    internal readonly VkPhysicalDeviceLimits Limits;
+    internal readonly VkPhysicalDeviceMemoryProperties MemoryProperties;
+
+    // The family with graphics and compute used by the devices, or uint.MaxValue.
+    internal readonly uint QueueFamilyIndex = uint.MaxValue;
+
+    internal GraphicsAdapter(GraphicsManager manager, VkPhysicalDevice physicalDevice)
     {
         Manager = manager;
+        VkPhysicalDevice = physicalDevice;
+
+        var properties = new VkPhysicalDeviceProperties2();
+        vkGetPhysicalDeviceProperties2(physicalDevice, &properties);
+        var version = new VkVersion(properties.properties.apiVersion);
+        _apiVersion = new((int)version.Major, (int)version.Minor, (int)version.Patch, 0);
+        var hasMinimumVersion = properties.properties.apiVersion >= GraphicsManager.VkApiVersion;
+
+        var driver = new VkPhysicalDeviceDriverProperties();
+        var id = new VkPhysicalDeviceIDProperties { pNext = &driver };
+        var vulkan11 = new VkPhysicalDeviceVulkan11Properties();
+        var vulkan13 = new VkPhysicalDeviceVulkan13Properties { pNext = &vulkan11 };
+        if (hasMinimumVersion)
+        {
+            // The structures of Vulkan 1.1, 1.2 and 1.3 cannot be mixed with the ones they replace: two queries
+            properties.pNext = &vulkan13;
+            vkGetPhysicalDeviceProperties2(physicalDevice, &properties);
+        }
+        properties.pNext = &id;
+        vkGetPhysicalDeviceProperties2(physicalDevice, &properties);
+
+        Limits = properties.properties.limits;
+        vkGetPhysicalDeviceMemoryProperties(physicalDevice, out MemoryProperties);
+
+        SubgroupSize = vulkan11.subgroupSize;
+        MinSubgroupSize = vulkan13.minSubgroupSize;
+        MaxSubgroupSize = vulkan13.maxSubgroupSize;
+
+        DeviceName = Marshal.PtrToStringUTF8((nint)properties.properties.deviceName)!;
+        DriverName = Marshal.PtrToStringUTF8((nint)driver.driverName)!;
+        DriverInfo = Marshal.PtrToStringUTF8((nint)driver.driverInfo)!;
+        VendorId = properties.properties.vendorID;
+        DeviceId = properties.properties.deviceID;
+
+        var driverVersion = new VkVersion(properties.properties.driverVersion);
+        _driverVersion = new((int)driverVersion.Major, (int)driverVersion.Minor, (int)driverVersion.Patch, 0);
+
+        Kind = properties.properties.deviceType switch
+        {
+            VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU => GraphicsAdapterKind.DiscreteGpu,
+            VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU => GraphicsAdapterKind.IntegratedGpu,
+            VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU => GraphicsAdapterKind.VirtualGpu,
+            VK_PHYSICAL_DEVICE_TYPE_CPU => GraphicsAdapterKind.Cpu,
+            _ => GraphicsAdapterKind.Other
+        };
+
+        _deviceUuid = new Guid(new ReadOnlySpan<byte>(id.deviceUUID, 16), bigEndian: true);
+        _driverUuid = new Guid(new ReadOnlySpan<byte>(id.driverUUID, 16), bigEndian: true);
+        DeviceLuid = id.deviceLUIDValid ? *(ulong*)id.deviceLUID : null;
+
+        vkEnumerateDeviceExtensionProperties(physicalDevice, default, out var extensionCount)
+            .VkCheck("Unable to enumerate the device extensions.");
+        var extensions = new VkExtensionProperties[extensionCount];
+        vkEnumerateDeviceExtensionProperties(physicalDevice, default, extensions)
+            .VkCheck("Unable to enumerate the device extensions.");
+        _extensions = GraphicsManager.ToNames(extensions);
+
+        if (!hasMinimumVersion) return;
+
+        vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, out var familyCount);
+        var families = new VkQueueFamilyProperties[familyCount];
+        vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, families);
+        const VkQueueFlags requiredFlags = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
+        for (var i = 0; i < families.Length; i++)
+        {
+            if ((families[i].queueFlags & requiredFlags) == requiredFlags)
+            {
+                QueueFamilyIndex = (uint)i;
+                break;
+            }
+        }
+
+        SupportedFeatures = VkFeatureSet.GetSupported(physicalDevice, IsExtensionUsable, out var hasBaseline);
+        IsSupported = hasBaseline && QueueFamilyIndex != uint.MaxValue;
     }
 
     /// <summary>
     /// Gets the manager associated with this adapter.
     /// </summary>
-    public readonly GraphicsManager Manager;
+    public GraphicsManager Manager { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether a device can be created: the adapter supports <see cref="GraphicsManager.MinimumApiVersion"/> and has
+    /// a queue for graphics and compute.
+    /// </summary>
+    public bool IsSupported { get; }
+
+    /// <summary>
+    /// Gets the optional features that a device of this adapter can enable.
+    /// </summary>
+    public GraphicsFeatures SupportedFeatures { get; }
+
+    /// <summary>
+    /// Gets the names of the Vulkan device extensions that a device of this adapter can enable.
+    /// </summary>
+    public IReadOnlySet<string> SupportedExtensions => _extensions;
 
     /// <summary>
     /// Gets the name of the device.
     /// </summary>
-    public abstract string DeviceName { get; }
+    public string DeviceName { get; }
 
     /// <summary>
     /// Gets the name of the driver.
     /// </summary>
-    public abstract string DriverName { get; }
-
-    /// <summary>
-    /// Gets the vendor id of the adapter.
-    /// </summary>
-    public abstract uint VendorId { get; }
-
-    /// <summary>
-    /// Gets the device id of the adapter.
-    /// </summary>
-    public abstract uint DeviceId { get; }
+    public string DriverName { get; }
 
     /// <summary>
     /// Gets information about the driver.
     /// </summary>
-    public abstract string DriverInfo { get; }
+    public string DriverInfo { get; }
 
     /// <summary>
-    /// Gets the name of the device vendor.
+    /// Gets the PCI id of the vendor, or the id that Khronos gives to the vendor.
     /// </summary>
-    public abstract string VendorName { get; }
+    public uint VendorId { get; }
+
+    /// <summary>
+    /// Gets the id that the vendor gives to the device.
+    /// </summary>
+    public uint DeviceId { get; }
 
     /// <summary>
     /// Gets the version of Vulkan supported by this adapter (major, minor and patch).
     /// </summary>
-    public abstract ref readonly GraphicsVersion ApiVersion { get; }
+    public ref readonly GraphicsVersion ApiVersion => ref _apiVersion;
 
     /// <summary>
-    /// Gets the version of the driver for this adapter.
+    /// Gets the version of the driver for this adapter. Its meaning depends on the vendor.
     /// </summary>
-    public abstract ref readonly GraphicsVersion DriverVersion { get; }
+    public ref readonly GraphicsVersion DriverVersion => ref _driverVersion;
 
     /// <summary>
-    /// Gets the UUID of the device.
-    /// </summary>
-    /// <remarks>
-    /// Notice that this GUID is a Variant 1 UUID, big-endian (see https://en.wikipedia.org/wiki/Universally_unique_identifier#Encoding).
-    /// </remarks>
-    // ReSharper disable once InconsistentNaming
-    public abstract ref readonly Guid DeviceUUID { get; }
-
-    /// <summary>
-    /// Gets the UUID of the driver.
+    /// Gets the UUID of the device: the same in every process and API that exposes it, as long as the driver and the device do not change.
     /// </summary>
     /// <remarks>
     /// Notice that this GUID is a Variant 1 UUID, big-endian (see https://en.wikipedia.org/wiki/Universally_unique_identifier#Encoding).
     /// </remarks>
-    // ReSharper disable once InconsistentNaming
-    public abstract ref readonly Guid DriverUUID { get; }
+    public ref readonly Guid DeviceUuid => ref _deviceUuid;
 
     /// <summary>
-    /// Gets the LUID of the device.
+    /// Gets the UUID of the driver. Opaque external handles can only be shared between devices with the same device and driver UUIDs.
     /// </summary>
-    // ReSharper disable once InconsistentNaming
-    public abstract ulong DeviceLUID { get; }
-    
+    /// <remarks>
+    /// Notice that this GUID is a Variant 1 UUID, big-endian (see https://en.wikipedia.org/wiki/Universally_unique_identifier#Encoding).
+    /// </remarks>
+    public ref readonly Guid DriverUuid => ref _driverUuid;
+
+    /// <summary>
+    /// Gets the LUID of the device, which Windows gives to an adapter until the next reboot, or <c>null</c> when the driver has none.
+    /// </summary>
+    public ulong? DeviceLuid { get; }
+
     /// <summary>
     /// Gets the kind of the adapter.
     /// </summary>
-    public abstract GraphicsAdapterKind Kind { get; }
+    public GraphicsAdapterKind Kind { get; }
+
+    /// <summary>
+    /// Gets the default subgroup size of the shaders.
+    /// </summary>
+    public uint SubgroupSize { get; }
+
+    /// <summary>
+    /// Gets the minimum value of <see cref="ComputePipelineDescription.RequestedSubgroupSize"/>.
+    /// </summary>
+    public uint MinSubgroupSize { get; }
+
+    /// <summary>
+    /// Gets the maximum value of <see cref="ComputePipelineDescription.RequestedSubgroupSize"/>.
+    /// </summary>
+    public uint MaxSubgroupSize { get; }
 
     /// <summary>
     /// Creates a new <see cref="GraphicsDevice"/> with the default options.
     /// </summary>
-    /// <returns></returns>
+    /// <returns>A new device, to be disposed by the caller.</returns>
+    /// <exception cref="GraphicsException">The adapter is not supported (<see cref="IsSupported"/>), or the driver failed to create the device.</exception>
     public GraphicsDevice CreateDevice() => CreateDevice(new GraphicsDeviceOptions());
 
     /// <summary>
     /// Creates a new <see cref="GraphicsDevice"/> with the specified options.
     /// </summary>
     /// <param name="options">The graphics device options.</param>
-    /// <returns>The graphics device associated with this adapter.</returns>
-    public abstract GraphicsDevice CreateDevice(in GraphicsDeviceOptions options);
+    /// <returns>A new device, to be disposed by the caller.</returns>
+    /// <exception cref="GraphicsException">The adapter is not supported (<see cref="IsSupported"/>), does not have a required feature or
+    /// extension, or the driver failed to create the device.</exception>
+    public GraphicsDevice CreateDevice(in GraphicsDeviceOptions options)
+    {
+        if (!IsSupported)
+        {
+            throw new GraphicsException($"The adapter `{DeviceName}` (Vulkan {ApiVersion}) cannot be used: Vulkan 1.3 and a queue for graphics and compute are required.");
+        }
+
+        return new VkGraphicsDevice(this, options);
+    }
+
+    /// <inheritdoc />
+    public override string ToString() => $"{DeviceName} ({Kind}, Vulkan {ApiVersion})";
+
+    // VK_KHR_swapchain is only valid with the instance extension it depends on
+    private bool IsExtensionUsable(string name)
+        => _extensions.Contains(name) && (name != "VK_KHR_swapchain" || Manager.EnabledInstanceExtensions.Contains(GraphicsManager.SurfaceExtensionName));
 }

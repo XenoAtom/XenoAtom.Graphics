@@ -51,9 +51,9 @@ internal unsafe class VkCommandBufferExt : CommandBuffer
     {
         _pool = pool;
         var manager = Device.Adapter.Manager;
-        vkCmdBeginDebugUtilsLabelExt = manager.vkCmdBeginDebugUtilsLabelExt;
-        vkCmdEndDebugUtilsLabelExt = manager.vkCmdEndDebugUtilsLabelExt;
-        vkCmdInsertDebugUtilsLabelExt = manager.vkCmdInsertDebugUtilsLabelExt;
+        vkCmdBeginDebugUtilsLabelExt = manager.vkCmdBeginDebugUtilsLabelEXT;
+        vkCmdEndDebugUtilsLabelExt = manager.vkCmdEndDebugUtilsLabelEXT;
+        vkCmdInsertDebugUtilsLabelExt = manager.vkCmdInsertDebugUtilsLabelEXT;
     }
 
     internal void Allocate()
@@ -784,7 +784,7 @@ internal unsafe class VkCommandBufferExt : CommandBuffer
     {
         EnsureBegin();
 
-        if (index == 0 || Device.Features.MultipleViewports)
+        if (index == 0 || (Device.Features & GraphicsFeatures.MultipleViewports) != 0)
         {
             VkRect2D scissor = new VkRect2D((int)x, (int)y, width, height);
             if (_scissorRects[index] != scissor)
@@ -799,7 +799,7 @@ internal unsafe class VkCommandBufferExt : CommandBuffer
     {
         EnsureBegin();
 
-        if (index == 0 || Device.Features.MultipleViewports)
+        if (index == 0 || (Device.Features & GraphicsFeatures.MultipleViewports) != 0)
         {
             float vpY = Device.IsClipSpaceYInverted
                 ? viewport.Y
@@ -864,7 +864,6 @@ internal unsafe class VkCommandBufferExt : CommandBuffer
             pNext = null
         };
 
-        //Device.Features.GeometryShader
         VkPipelineStageFlags stageMask = VK_PIPELINE_STAGE_VERTEX_INPUT_BIT;
         if (needToProtectUniform)
         {
@@ -873,11 +872,11 @@ internal unsafe class VkCommandBufferExt : CommandBuffer
                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
 
-            if (Device.Features.GeometryShader)
+            if ((Device.Features & GraphicsFeatures.GeometryShader) != 0)
             {
                 stageMask |= VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT;
             }
-            else if (Device.Features.TessellationShaders)
+            else if ((Device.Features & GraphicsFeatures.TessellationShader) != 0)
             {
                 stageMask |= VK_PIPELINE_STAGE_TESSELLATION_CONTROL_SHADER_BIT |
                              VK_PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT;

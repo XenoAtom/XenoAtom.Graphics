@@ -11,9 +11,6 @@ namespace XenoAtom.Graphics.Vk
 {
     internal static unsafe class VulkanUtil
     {
-        private static Lazy<bool> s_isVulkanLoaded = new Lazy<bool>(TryLoadVulkan);
-        private static readonly Dictionary<string, ReadOnlyMemoryUtf8> s_internedNames = new();
-        
         public static VkPipelineStageFlags ToVkPipelineStage(GraphicsPipelineStage stage)
         {
             return stage switch
@@ -44,105 +41,6 @@ namespace XenoAtom.Graphics.Vk
             {
                 throw new GraphicsException("Unsuccessful VkResult: " + result);
             }
-        }
-
-        /// <summary>
-        /// Gets a copy of a null-terminated name in native memory: the arrays filled by Vulkan are managed, and their content
-        /// moves with the GC. A copy is made once per name and lives as long as the process.
-        /// </summary>
-        public static ReadOnlyMemoryUtf8 InternName(byte* namePtr)
-        {
-            ReadOnlySpan<byte> name = MemoryMarshal.CreateReadOnlySpanFromNullTerminated(namePtr);
-
-            lock (s_internedNames)
-            {
-                var key = Encoding.UTF8.GetString(name);
-                if (!s_internedNames.TryGetValue(key, out var internedName))
-                {
-                    var buffer = (byte*)NativeMemory.Alloc((nuint)name.Length + 1);
-                    name.CopyTo(new Span<byte>(buffer, name.Length));
-                    buffer[name.Length] = 0;
-                    internedName = new ReadOnlyMemoryUtf8(buffer, name.Length);
-                    s_internedNames.Add(key, internedName);
-                }
-
-                return internedName;
-            }
-        }
-
-        public static ReadOnlyMemoryUtf8[] EnumerateInstanceLayers()
-        {
-            uint propCount = 0;
-            VkResult result = vkEnumerateInstanceLayerProperties(out propCount);
-            CheckResult(result);
-            if (propCount == 0)
-            {
-                return Array.Empty<ReadOnlyMemoryUtf8>();
-            }
-
-            VkLayerProperties[] props = new VkLayerProperties[propCount];
-            vkEnumerateInstanceLayerProperties(props);
-
-            var ret = new ReadOnlyMemoryUtf8[propCount];
-            for (int i = 0; i < propCount; i++)
-            {
-                fixed (byte* layerNamePtr = props[i].layerName)
-                {
-                    ret[i] = InternName(layerNamePtr);
-                }
-            }
-
-            return ret;
-        }
-
-        public static ReadOnlyMemoryUtf8[] GetInstanceExtensions() => EnumerateInstanceExtensions();
-
-
-        public static ReadOnlyMemoryUtf8[] EnumerateInstanceExtensions()
-        {
-            if (!IsVulkanLoaded())
-            {
-                return Array.Empty<ReadOnlyMemoryUtf8>();
-            }
-
-            uint propCount = 0;
-            VkResult result = vkEnumerateInstanceExtensionProperties(null, out propCount);
-            if (result != VK_SUCCESS)
-            {
-                return Array.Empty<ReadOnlyMemoryUtf8>();
-            }
-
-            if (propCount == 0)
-            {
-                return Array.Empty<ReadOnlyMemoryUtf8>();
-            }
-
-            VkExtensionProperties[] props = new VkExtensionProperties[propCount];
-            vkEnumerateInstanceExtensionProperties(null, props);
-
-            ReadOnlyMemoryUtf8[] ret = new ReadOnlyMemoryUtf8[propCount];
-            for (int i = 0; i < propCount; i++)
-            {
-                fixed (byte* extensionNamePtr = props[i].extensionName)
-                {
-                    ret[i] = InternName(extensionNamePtr);
-                }
-            }
-
-            return ret;
-        }
-
-        public static bool IsVulkanLoaded() => s_isVulkanLoaded.Value;
-
-        private static bool TryLoadVulkan()
-        {
-            try
-            {
-                uint propCount;
-                vkEnumerateInstanceExtensionProperties((byte*)null, &propCount, null);
-                return true;
-            }
-            catch { return false; }
         }
 
         public static void TransitionImageLayout(

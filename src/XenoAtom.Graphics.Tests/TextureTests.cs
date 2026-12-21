@@ -911,7 +911,6 @@ namespace XenoAtom.Graphics.Tests
         [TestMethod]
         public unsafe void Update_ThenMapRead_1D()
         {
-            if (!GD.Features.Texture1D) { return; }
 
             Texture tex1D = GD.CreateTexture(
                 TextureDescription.Texture1D(100, 1, 1, PixelFormat.R16_UNorm, TextureUsage.Staging));
@@ -932,7 +931,6 @@ namespace XenoAtom.Graphics.Tests
         [TestMethod]
         public unsafe void MapWrite_ThenMapRead_1D()
         {
-            if (!GD.Features.Texture1D) { return; }
 
             Texture tex1D = GD.CreateTexture(
                 TextureDescription.Texture1D(100, 1, 1, PixelFormat.R16_UNorm, TextureUsage.Staging));
@@ -996,7 +994,6 @@ namespace XenoAtom.Graphics.Tests
         [TestMethod]
         public unsafe void Copy_1DTo2D()
         {
-            if (!GD.Features.Texture1D) { return; }
 
             Texture tex1D = GD.CreateTexture(
                 TextureDescription.Texture1D(100, 1, 1, PixelFormat.R16_UNorm, TextureUsage.Staging));
@@ -1034,7 +1031,6 @@ namespace XenoAtom.Graphics.Tests
         [TestMethod]
         public void Update_MultipleMips_1D()
         {
-            if (!GD.Features.Texture1D) { return; }
 
             Texture tex1D = GD.CreateTexture(TextureDescription.Texture1D(
                 100, 5, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Staging));
@@ -1063,7 +1059,6 @@ namespace XenoAtom.Graphics.Tests
         [TestMethod]
         public void Copy_DifferentMip_1DTo2D()
         {
-            if (!GD.Features.Texture1D) { return; }
 
             Texture tex1D = GD.CreateTexture(
                 TextureDescription.Texture1D(200, 2, 1, PixelFormat.R16_UNorm, TextureUsage.Staging));

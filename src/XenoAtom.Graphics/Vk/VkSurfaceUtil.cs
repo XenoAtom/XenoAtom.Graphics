@@ -7,27 +7,27 @@ namespace XenoAtom.Graphics.Vk
     {
         internal static VkSurfaceKHR CreateSurface(VkGraphicsDevice gd, VkInstance instance, SwapchainSource swapchainSource)
         {
-            if (!gd.HasSurfaceExtension(VK_KHR_SURFACE_EXTENSION_NAME))
-                throw new GraphicsException($"The required instance extension was not available: {VK_KHR_SURFACE_EXTENSION_NAME}");
+            if (!gd.Manager.EnabledInstanceExtensions.Contains(GraphicsManager.SurfaceExtensionName))
+                throw new GraphicsException($"The required instance extension was not available: {GraphicsManager.SurfaceExtensionName}");
 
             switch (swapchainSource)
             {
                 case XlibSwapchainSource xlibSource:
-                    if (!gd.HasSurfaceExtension(VK_KHR_XLIB_SURFACE_EXTENSION_NAME))
+                    if (!gd.Manager.EnabledInstanceExtensions.Contains(GraphicsManager.XlibSurfaceExtensionName))
                     {
-                        throw new GraphicsException($"The required instance extension was not available: {VK_KHR_XLIB_SURFACE_EXTENSION_NAME}");
+                        throw new GraphicsException($"The required instance extension was not available: {GraphicsManager.XlibSurfaceExtensionName}");
                     }
                     return CreateXlib(instance, xlibSource);
                 case WaylandSwapchainSource waylandSource:
-                    if (!gd.HasSurfaceExtension(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME))
+                    if (!gd.Manager.EnabledInstanceExtensions.Contains(GraphicsManager.WaylandSurfaceExtensionName))
                     {
-                        throw new GraphicsException($"The required instance extension was not available: {VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME}");
+                        throw new GraphicsException($"The required instance extension was not available: {GraphicsManager.WaylandSurfaceExtensionName}");
                     }
                     return CreateWayland(instance, waylandSource);
                 case Win32SwapchainSource win32Source:
-                    if (!gd.HasSurfaceExtension(VK_KHR_WIN32_SURFACE_EXTENSION_NAME))
+                    if (!gd.Manager.EnabledInstanceExtensions.Contains(GraphicsManager.Win32SurfaceExtensionName))
                     {
-                        throw new GraphicsException($"The required instance extension was not available: {VK_KHR_WIN32_SURFACE_EXTENSION_NAME}");
+                        throw new GraphicsException($"The required instance extension was not available: {GraphicsManager.Win32SurfaceExtensionName}");
                     }
                     return CreateWin32(instance, win32Source);
                 default:

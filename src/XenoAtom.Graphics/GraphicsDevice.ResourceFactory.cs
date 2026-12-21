@@ -14,17 +14,17 @@ namespace XenoAtom.Graphics
         /// <returns>A new <see cref="Pipeline"/> which, when bound to a CommandList, is used to dispatch draw commands.</returns>
         public Pipeline CreateGraphicsPipeline(in GraphicsPipelineDescription description)
         {
-            if (!description.RasterizerState.DepthClipEnabled && !Features.DepthClipDisable)
+            if (!description.RasterizerState.DepthClipEnabled && (Features & GraphicsFeatures.DepthClamp) == 0)
             {
                 throw new GraphicsException(
-                    "RasterizerState.DepthClipEnabled must be true if GraphicsDeviceFeatures.DepthClipDisable is not supported.");
+                    "RasterizerState.DepthClipEnabled must be true when GraphicsFeatures.DepthClamp is not enabled.");
             }
-            if (description.RasterizerState.FillMode == PolygonFillMode.Wireframe && !Features.FillModeWireframe)
+            if (description.RasterizerState.FillMode == PolygonFillMode.Wireframe && (Features & GraphicsFeatures.FillModeNonSolid) == 0)
             {
                 throw new GraphicsException(
-                    "PolygonFillMode.Wireframe requires GraphicsDeviceFeatures.FillModeWireframe.");
+                    "PolygonFillMode.Wireframe requires GraphicsFeatures.FillModeNonSolid.");
             }
-            if (!Features.IndependentBlend)
+            if ((Features & GraphicsFeatures.IndependentBlend) == 0)
             {
                 if (description.BlendState.AttachmentStates.Length > 0)
                 {
@@ -34,7 +34,7 @@ namespace XenoAtom.Graphics
                         if (!attachmentState.Equals(description.BlendState.AttachmentStates[i]))
                         {
                             throw new GraphicsException(
-                                $"If GraphcsDeviceFeatures.IndependentBlend is false, then all members of BlendState.AttachmentStates must be equal.");
+                                "All members of BlendState.AttachmentStates must be equal when GraphicsFeatures.IndependentBlend is not enabled.");
                         }
                     }
                 }
@@ -118,10 +118,6 @@ namespace XenoAtom.Graphics
                 throw new GraphicsException(
                     $"1D and 3D Textures must use {nameof(TextureSampleCount)}.{nameof(TextureSampleCount.Count1)}.");
             }
-            if (description.Kind == TextureKind.Texture1D && !Features.Texture1D)
-            {
-                throw new GraphicsException($"1D Textures are not supported by this device.");
-            }
             if ((description.Usage & TextureUsage.Staging) != 0 && description.Usage != TextureUsage.Staging)
             {
                 throw new GraphicsException($"{nameof(TextureUsage)}.{nameof(TextureUsage.Staging)} cannot be combined with any other flags.");
@@ -179,12 +175,6 @@ namespace XenoAtom.Graphics
                 throw new GraphicsException(
                     "To create a TextureView, the target texture must have either Sampled or Storage usage flags.");
             }
-            if (!Features.SubsetTextureView &&
-                (description.BaseMipLevel != 0 || description.MipLevels != description.Target.MipLevels
-                || description.BaseArrayLayer != 0 || description.ArrayLayers != description.Target.ArrayLayers))
-            {
-                throw new GraphicsException("GraphicsDevice does not support subset TextureViews.");
-            }
             if (description.Format != null && description.Format != description.Target.Format)
             {
                 if (!FormatHelpers.IsFormatViewCompatible(description.Format.Value, description.Target.Format))
@@ -216,11 +206,6 @@ namespace XenoAtom.Graphics
             if ((usage & BufferUsage.StructuredBufferReadOnly) == BufferUsage.StructuredBufferReadOnly
                 || (usage & BufferUsage.StructuredBufferReadWrite) == BufferUsage.StructuredBufferReadWrite)
             {
-                if (!Features.StructuredBuffer)
-                {
-                    throw new GraphicsException("GraphicsDevice does not support structured buffers.");
-                }
-
                 if (description.StructureByteStride == 0)
                 {
                     throw new GraphicsException("Structured Buffer objects must have a non-zero StructureByteStride.");
@@ -268,15 +253,10 @@ namespace XenoAtom.Graphics
         /// <returns>A new <see cref="Sampler"/>.</returns>
         public Sampler CreateSampler(in SamplerDescription description)
         {
-            if (!Features.SamplerLodBias && description.LodBias != 0)
+            if ((Features & GraphicsFeatures.SamplerAnisotropy) == 0 && description.Filter == SamplerFilter.Anisotropic)
             {
                 throw new GraphicsException(
-                    "GraphicsDevice does not support Sampler LOD bias. SamplerDescription.LodBias must be 0.");
-            }
-            if (!Features.SamplerAnisotropy && description.Filter == SamplerFilter.Anisotropic)
-            {
-                throw new GraphicsException(
-                    "SamplerFilter.Anisotropic cannot be used unless GraphicsDeviceFeatures.SamplerAnisotropy is supported.");
+                    "SamplerFilter.Anisotropic requires GraphicsFeatures.SamplerAnisotropy.");
             }
 
             return CreateSamplerCore(description);
@@ -294,19 +274,15 @@ namespace XenoAtom.Graphics
         /// <returns>A new <see cref="Shader"/>.</returns>
         public Shader CreateShader(in ShaderDescription description)
         {
-            if (!Features.ComputeShader && description.Stage == ShaderStages.Compute)
+            if ((Features & GraphicsFeatures.GeometryShader) == 0 && description.Stage == ShaderStages.Geometry)
             {
-                throw new GraphicsException("GraphicsDevice does not support Compute Shaders.");
+                throw new GraphicsException("Geometry shaders require GraphicsFeatures.GeometryShader.");
             }
-            if (!Features.GeometryShader && description.Stage == ShaderStages.Geometry)
-            {
-                throw new GraphicsException("GraphicsDevice does not support Compute Shaders.");
-            }
-            if (!Features.TessellationShaders
+            if ((Features & GraphicsFeatures.TessellationShader) == 0
                 && (description.Stage == ShaderStages.TessellationControl
                     || description.Stage == ShaderStages.TessellationEvaluation))
             {
-                throw new GraphicsException("GraphicsDevice does not support Tessellation Shaders.");
+                throw new GraphicsException("Tessellation shaders require GraphicsFeatures.TessellationShader.");
             }
             return CreateShaderCore(description);
         }

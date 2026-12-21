@@ -1,34 +1,58 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
 using System;
 
-namespace XenoAtom.Graphics
+namespace XenoAtom.Graphics;
+
+/// <summary>
+/// The options used to create a <see cref="GraphicsDevice"/>.
+/// </summary>
+public struct GraphicsDeviceOptions
 {
     /// <summary>
-    /// A structure describing several common properties of a GraphicsDevice.
+    /// Initializes a new instance with the default options: no required feature or extension, and <see cref="GraphicsFeatures.Default"/> as the
+    /// optional features.
     /// </summary>
-    public struct GraphicsDeviceOptions
+    public GraphicsDeviceOptions()
     {
-        /// <summary>
-        /// Indicates whether a bottom-to-top-increasing clip space Y direction is preferred, instead of the top-to-bottom one of
-        /// Vulkan. The viewports are then flipped by the command buffers.
-        /// </summary>
-        public bool PreferStandardClipSpaceYDirection;
-
-        /// <summary>
-        /// A callback that receive objects that have been created. This can be used to track the lifetime of objects created by <see cref="GraphicsDevice"/>.
-        /// </summary>
-        public Action<GraphicsObject>? OnResourceCreated;
-
-        /// <summary>
-        /// Gets or sets Vulkan device specific options.
-        /// </summary>
-        public VulkanDeviceOptions VulkanDeviceOptions;
-
-        /// <summary>
-        /// Default GraphicsDeviceOptions.
-        /// </summary>
-        public GraphicsDeviceOptions()
-        {
-            VulkanDeviceOptions = new();
-        }
+        OptionalFeatures = GraphicsFeatures.Default;
+        RequiredExtensions = [];
+        OptionalExtensions = [];
     }
+
+    /// <summary>
+    /// The features that the device must have. The creation of the device throws when the adapter does not support one of them.
+    /// </summary>
+    public GraphicsFeatures RequiredFeatures;
+
+    /// <summary>
+    /// The features enabled when the adapter supports them. The default is <see cref="GraphicsFeatures.Default"/>.
+    /// <see cref="GraphicsDevice.Features"/> says which ones are enabled.
+    /// </summary>
+    public GraphicsFeatures OptionalFeatures;
+
+    /// <summary>
+    /// The names of the Vulkan device extensions that the device must have, besides the ones of the features. The creation of the device throws when
+    /// the adapter does not support one of them.
+    /// </summary>
+    public string[] RequiredExtensions;
+
+    /// <summary>
+    /// The names of the Vulkan device extensions enabled when the adapter supports them. <see cref="GraphicsDevice.EnabledExtensions"/> says
+    /// which ones are enabled.
+    /// </summary>
+    public string[] OptionalExtensions;
+
+    /// <summary>
+    /// Indicates whether a bottom-to-top-increasing clip space Y direction is preferred, instead of the top-to-bottom one of
+    /// Vulkan. The viewports are then flipped by the command buffers.
+    /// </summary>
+    public bool PreferStandardClipSpaceYDirection;
+
+    /// <summary>
+    /// A callback that receives the objects created by the <see cref="GraphicsDevice"/>. This can be used to track their lifetime.
+    /// </summary>
+    public Action<GraphicsObject>? OnResourceCreated;
 }

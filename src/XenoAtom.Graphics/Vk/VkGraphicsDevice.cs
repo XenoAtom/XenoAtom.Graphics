@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text;
 using XenoAtom.Collections;
@@ -33,6 +34,7 @@ namespace XenoAtom.Graphics.Vk
         private readonly Stack<SharedCommandPool> _sharedGraphicsCommandPools = new Stack<SharedCommandPool>();
         private readonly VkDescriptorPoolManager _descriptorPoolManager;
         private readonly bool _standardClipYDirection;
+        private readonly HashSet<string> _enabledExtensions;
 
         // Staging Resources
         private const uint MinStagingBufferSize = 64;
@@ -49,7 +51,7 @@ namespace XenoAtom.Graphics.Vk
         private readonly Dictionary<VkCommandBuffer, SharedCommandPool> _submittedSharedCommandPools
             = new Dictionary<VkCommandBuffer, SharedCommandPool>();
 
-        public ref readonly VkPhysicalDeviceMemoryProperties PhysicalDeviceMemProperties => ref Adapter.PhysicalDeviceMemProperties;
+        public ref readonly VkPhysicalDeviceMemoryProperties PhysicalDeviceMemProperties => ref Adapter.MemoryProperties;
 
         public override bool IsClipSpaceYInverted => !_standardClipYDirection;
 
@@ -69,7 +71,10 @@ namespace XenoAtom.Graphics.Vk
         public override Sampler? AnisotropicSampler4x { get; }
 
 
-        public override GraphicsDeviceFeatures Features { get; }
+        public override GraphicsFeatures Features { get; }
+
+        public override IReadOnlySet<string> EnabledExtensions => _enabledExtensions;
+
         public override VulkanDeviceInfo VulkanInfo => _vulkanInfo;
 
         public VkInstance VkInstance => _vkInstance;
@@ -84,6 +89,7 @@ namespace XenoAtom.Graphics.Vk
         public readonly PFN_vkQueuePresentKHR _vkQueuePresentKHR;
 
         public readonly PFN_vkAcquireNextImageKHR vkAcquireNextImageKHR;
+        public readonly PFN_vkGetPhysicalDeviceSurfaceSupportKHR vkGetPhysicalDeviceSurfaceSupportKHR;
         public readonly PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR vkGetPhysicalDeviceSurfaceCapabilitiesKHR;
         public readonly PFN_vkGetPhysicalDeviceSurfaceFormatsKHR vkGetPhysicalDeviceSurfaceFormatsKHR;
         public readonly PFN_vkGetPhysicalDeviceSurfacePresentModesKHR vkGetPhysicalDeviceSurfacePresentModesKHR;
@@ -101,302 +107,46 @@ namespace XenoAtom.Graphics.Vk
         public PFN_vkGetInstanceProcAddr _vkGetInstanceProcAddr;
         public PFN_vkGetDeviceProcAddr _vkGetDeviceProcAddr;
 
-        public new VkGraphicsAdapter Adapter => Unsafe.As<GraphicsAdapter, VkGraphicsAdapter>(ref Unsafe.AsRef(in base.Adapter));
+        public GraphicsManager Manager => Adapter.Manager;
 
-        public VkGraphicsManager Manager => Adapter.Manager;
-
-        public VkGraphicsDevice(VkGraphicsAdapter adapter, GraphicsDeviceOptions options) : base(adapter)
+        public VkGraphicsDevice(GraphicsAdapter adapter, in GraphicsDeviceOptions options) : base(adapter)
         {
-            // Just use the first one.
-            _vkPhysicalDevice = Adapter.PhysicalDevice;
-            _vkInstance = Manager.Instance;
-            _isDebugActivated = Manager.IsDebugActivated;
-            _vkSetDebugUtilsObjectNameEXT = Manager._vkSetDebugUtilsObjectNameEXT;
+            _vkPhysicalDevice = Adapter.VkPhysicalDevice;
+            _vkInstance = Manager.VkInstance;
+            _isDebugActivated = Manager.IsDebugEnabled;
+            _vkSetDebugUtilsObjectNameEXT = Manager.vkSetDebugUtilsObjectNameEXT;
             _onResourceCreated = options.OnResourceCreated;
 
-            // ---------------------------------------------------------------
-            // Get QueueFamilyIndices
-            // ---------------------------------------------------------------
-            uint queueFamilyCount = 0;
-            vkGetPhysicalDeviceQueueFamilyProperties(_vkPhysicalDevice, out queueFamilyCount);
-            VkQueueFamilyProperties[] qfp = new VkQueueFamilyProperties[queueFamilyCount];
-            vkGetPhysicalDeviceQueueFamilyProperties(_vkPhysicalDevice, qfp);
-
-            bool foundMainQueue = false;
-            const VkQueueFlags requiredQueue = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
-            for (uint i = 0; i < qfp.Length; i++)
-            {
-                ref var queueFamily = ref qfp[i];
-                var queueFlags = (VkQueueFlags)queueFamily.queueFlags;
-
-                if ((queueFlags & requiredQueue) == requiredQueue)
-                {
-                    _mainQueueFamilyIndex = i;
-                    foundMainQueue = true;
-                    break;
-                }
-            }
-
-            if (!foundMainQueue)
-            {
-                throw new GraphicsException("No suitable queue family found.");
-            }
-
-            // ---------------------------------------------------------------
-            // Create LogicalDevice
-            // ---------------------------------------------------------------
-
-            VkDeviceQueueCreateInfo queueCreateInfo = new VkDeviceQueueCreateInfo();
-            queueCreateInfo.queueFamilyIndex = _mainQueueFamilyIndex;
-            queueCreateInfo.queueCount = 1;
-            float priority = 1f;
-            queueCreateInfo.pQueuePriorities = &priority;
-            
-            VkPhysicalDeviceFeatures deviceFeatures = Adapter.PhysicalDeviceFeatures;
-
-            VkExtensionProperties[] props = GetDeviceExtensionProperties();
-
-            var requiredDeviceExtensions = new HashSet<ReadOnlyMemoryUtf8>(options.VulkanDeviceOptions.DeviceExtensions);
-
-            // Enforce the presence of these extensions
-            requiredDeviceExtensions.Add(VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME);
-            requiredDeviceExtensions.Add(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-
-            var activeExtensions = new nint[props.Length];
-            uint activeExtensionCount = 0;
-
-            bool subgroupSizeControlExtensionFound = false;
-            bool memoryExplicitLayoutExtensionFound = false;
-            bool subgroupRotateExtensionFound = false;
-            bool synchronization2ExtensionFound = false;
-
-            fixed (VkExtensionProperties* properties = props)
-            {
-                for (int property = 0; property < props.Length; property++)
-                {
-                    var extensionName = VulkanUtil.InternName(properties[property].extensionName);
-                    if (extensionName == VK_KHR_SWAPCHAIN_EXTENSION_NAME)
-                    {
-                        activeExtensions[activeExtensionCount++] = (IntPtr)extensionName.Buffer;
-                        requiredDeviceExtensions.Remove(extensionName);
-                    }
-                    else if (options.PreferStandardClipSpaceYDirection && extensionName == VK_KHR_MAINTENANCE1_EXTENSION_NAME)
-                    {
-                        activeExtensions[activeExtensionCount++] = (IntPtr)extensionName.Buffer;
-                        requiredDeviceExtensions.Remove(extensionName);
-                        _standardClipYDirection = true;
-                    }
-                    else if (extensionName == VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME)
-                    {
-                        activeExtensions[activeExtensionCount++] = (IntPtr)extensionName.Buffer;
-                        requiredDeviceExtensions.Remove(extensionName);
-                    }
-                    else if (extensionName == VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME)
-                    {
-                        activeExtensions[activeExtensionCount++] = (IntPtr)extensionName.Buffer;
-                        requiredDeviceExtensions.Remove(extensionName);
-                    }
-                    else if (requiredDeviceExtensions.Remove(extensionName))
-                    {
-                        activeExtensions[activeExtensionCount++] = (IntPtr)extensionName.Buffer;
-                    }
-                    else if (extensionName == VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME)
-                    {
-                        // Compute Shader extensions (Vulkan 1.3)
-                        activeExtensions[activeExtensionCount++] = (IntPtr)extensionName.Buffer;
-                        subgroupSizeControlExtensionFound = true;
-                    }
-                    else if (extensionName == VK_KHR_MAINTENANCE_4_EXTENSION_NAME)
-                    {
-                        // Required for the validation layer in 1.2 while it is 1.3.
-                        activeExtensions[activeExtensionCount++] = (IntPtr)extensionName.Buffer;
-                    }
-                    else if (extensionName == VK_KHR_WORKGROUP_MEMORY_EXPLICIT_LAYOUT_EXTENSION_NAME)
-                    {
-                        // Required for compute shaders threadgroup memory reinterpret cast.
-                        activeExtensions[activeExtensionCount++] = (IntPtr)extensionName.Buffer;
-                        memoryExplicitLayoutExtensionFound = true;
-                    }
-                    else if (extensionName == VK_KHR_SHADER_SUBGROUP_ROTATE_EXTENSION_NAME)
-                    {
-                        // Required by subgroup rotate
-                        activeExtensions[activeExtensionCount++] = (IntPtr)extensionName.Buffer;
-                        subgroupRotateExtensionFound = true;
-                    }
-                    else if (extensionName == VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME)
-                    {
-                        activeExtensions[activeExtensionCount++] = (IntPtr)extensionName.Buffer;
-                        synchronization2ExtensionFound = true;
-                    }
-                }
-            }
-
-            if (requiredDeviceExtensions.Count != 0)
-            {
-                string missingList = string.Join(", ", requiredDeviceExtensions);
-                throw new GraphicsException($"The following Vulkan device extensions were not available: {missingList}");
-            }
-
-
-            StackList<nint> layerNames = new StackList<IntPtr>();
-            if (Adapter.Manager.ValidationSupported)
-            {
-                layerNames.Add((nint)(byte*)VK_LAYER_KHRONOS_VALIDATION_EXTENSION_NAME);
-            }
-
-            var deviceCreateInfo = new VkDeviceCreateInfo
-            {
-                queueCreateInfoCount = 1,
-                pQueueCreateInfos = &queueCreateInfo,
-                pEnabledFeatures = &deviceFeatures,
-                enabledLayerCount = layerNames.Count
-            };
-
-            if (layerNames.Count > 0)
-            {
-                deviceCreateInfo.ppEnabledLayerNames = (byte**)layerNames.Data;
-            }
-
-            // ------------------
-            // TODO: TEMP LIST of features that we are forcing/enabling
-            // BEGIN
-            VkPhysicalDeviceVulkan12Features vulkan12Features = new()
-            {
-                bufferDeviceAddress = Adapter.PhysicalDeviceVulkan12Features.bufferDeviceAddress,
-                shaderFloat16 = Adapter.PhysicalDeviceVulkan12Features.shaderFloat16,
-                shaderInt8 = Adapter.PhysicalDeviceVulkan12Features.shaderInt8,
-                scalarBlockLayout = Adapter.PhysicalDeviceVulkan12Features.scalarBlockLayout,
-                vulkanMemoryModel = Adapter.PhysicalDeviceVulkan12Features.vulkanMemoryModel,
-                vulkanMemoryModelDeviceScope = Adapter.PhysicalDeviceVulkan12Features.vulkanMemoryModelDeviceScope,
-                hostQueryReset = Adapter.PhysicalDeviceVulkan12Features.hostQueryReset
-            };
-            void* pCurrent = &vulkan12Features;
-            
-            VkPhysicalDeviceVulkan11Features vulkan11Features = new()
-            {
-                pNext = pCurrent,
-                storageBuffer16BitAccess = Adapter.PhysicalDeviceVulkan11Features.storageBuffer16BitAccess
-            };
-            pCurrent = &vulkan11Features;
-            
-            VkPhysicalDeviceSynchronization2Features sync2Features = new()
-            {
-                pNext = pCurrent,
-                synchronization2 = VK_TRUE
-            };
-            if (synchronization2ExtensionFound)
-            {
-                pCurrent = &sync2Features;
-            }
-            
-            VkPhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR workgroupMemoryExplicitLayoutFeatures = Adapter.PhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR;
-            workgroupMemoryExplicitLayoutFeatures.pNext = pCurrent;
-            if (memoryExplicitLayoutExtensionFound)
-            {
-                pCurrent = &workgroupMemoryExplicitLayoutFeatures;
-            }
-            
-            VkPhysicalDeviceShaderSubgroupRotateFeaturesKHR subgroupRotateFeatures = new()
-            {
-                pNext = pCurrent,
-                shaderSubgroupRotate = true
-            };
-            if (subgroupRotateExtensionFound)
-            {
-                pCurrent = &subgroupRotateFeatures;
-            }
-
-            VkPhysicalDeviceSubgroupSizeControlFeatures subgroupSizeControlFeatures = new()
-            {
-                pNext = pCurrent,
-                subgroupSizeControl = VK_TRUE,
-                computeFullSubgroups = false // Not sure if this is needed
-            };
-            if (subgroupSizeControlExtensionFound)
-            {
-                pCurrent = &subgroupSizeControlFeatures;
-            }
-            
-            //VkPhysicalDeviceVulkan13Features vulkan13Features = new()
-            //{
-            //    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-            //    maintenance4 = VK_TRUE,
-            //    subgroupSizeControl = VK_TRUE,
-            //    pNext = &vulkan12Features
-            //};
-
-            // END
-            // ------------------
-
-            // Create the logical device
-            fixed (IntPtr* activeExtensionsPtr = activeExtensions)
-            {
-                deviceCreateInfo.enabledExtensionCount = activeExtensionCount;
-                deviceCreateInfo.ppEnabledExtensionNames = (byte**)activeExtensionsPtr;
-                deviceCreateInfo.pNext = pCurrent;
-
-                vkCreateDevice(_vkPhysicalDevice, deviceCreateInfo, null, out _vkDevice)
-                    .VkCheck("Unable to create device.");
-            }
+            _mainQueueFamilyIndex = adapter.QueueFamilyIndex;
+            _standardClipYDirection = options.PreferStandardClipSpaceYDirection;
+            _vkDevice = CreateVkDevice(adapter, options, out var features, out _enabledExtensions);
+            Features = features;
 
             vkGetDeviceQueue(_vkDevice, _mainQueueFamilyIndex, 0, out _vkGraphicsQueue);
 
-            // VK_KHR_surface
-            vkGetPhysicalDeviceSurfaceCapabilitiesKHR = vkGetInstanceProcAddr<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>(VkInstance);
-            vkGetPhysicalDeviceSurfaceFormatsKHR = vkGetInstanceProcAddr<PFN_vkGetPhysicalDeviceSurfaceFormatsKHR>(VkInstance);
-            vkGetPhysicalDeviceSurfacePresentModesKHR = vkGetInstanceProcAddr<PFN_vkGetPhysicalDeviceSurfacePresentModesKHR>(VkInstance);
-            vkDestroySurfaceKHR = vkGetInstanceProcAddr<PFN_vkDestroySurfaceKHR>(VkInstance);
-            
-            // VK_KHR_swapchain
-            vkAcquireNextImageKHR = vkGetDeviceProcAddr<PFN_vkAcquireNextImageKHR>(_vkDevice);
-            vkCreateSwapchainKHR = vkGetDeviceProcAddr<PFN_vkCreateSwapchainKHR>(VkDevice);
-            vkDestroySwapchainKHR = vkGetDeviceProcAddr<PFN_vkDestroySwapchainKHR>(VkDevice);
-            _vkQueuePresentKHR = vkGetDeviceProcAddr<PFN_vkQueuePresentKHR>(VkDevice);
-            vkGetSwapchainImagesKHR = vkGetDeviceProcAddr<PFN_vkGetSwapchainImagesKHR>(VkDevice);
-            
+            if ((features & GraphicsFeatures.Presentation) != 0)
+            {
+                vkGetPhysicalDeviceSurfaceSupportKHR = vkGetInstanceProcAddr<PFN_vkGetPhysicalDeviceSurfaceSupportKHR>(VkInstance);
+                vkGetPhysicalDeviceSurfaceCapabilitiesKHR = vkGetInstanceProcAddr<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>(VkInstance);
+                vkGetPhysicalDeviceSurfaceFormatsKHR = vkGetInstanceProcAddr<PFN_vkGetPhysicalDeviceSurfaceFormatsKHR>(VkInstance);
+                vkGetPhysicalDeviceSurfacePresentModesKHR = vkGetInstanceProcAddr<PFN_vkGetPhysicalDeviceSurfacePresentModesKHR>(VkInstance);
+                vkDestroySurfaceKHR = vkGetInstanceProcAddr<PFN_vkDestroySurfaceKHR>(VkInstance);
+                vkAcquireNextImageKHR = vkGetDeviceProcAddr<PFN_vkAcquireNextImageKHR>(_vkDevice);
+                vkCreateSwapchainKHR = vkGetDeviceProcAddr<PFN_vkCreateSwapchainKHR>(_vkDevice);
+                vkDestroySwapchainKHR = vkGetDeviceProcAddr<PFN_vkDestroySwapchainKHR>(_vkDevice);
+                _vkQueuePresentKHR = vkGetDeviceProcAddr<PFN_vkQueuePresentKHR>(_vkDevice);
+                vkGetSwapchainImagesKHR = vkGetDeviceProcAddr<PFN_vkGetSwapchainImagesKHR>(_vkDevice);
+            }
+
             _memoryManager = new VkDeviceMemoryManager(
                 _vkDevice,
                 _vkPhysicalDevice,
-                Adapter.PhysicalDeviceProperties,
-                Adapter.PhysicalDeviceMemProperties);
-
-            var subgroupSize = Adapter.PhysicalDeviceVulkan11Properties.subgroupSize;
-            var minSubgroupSize = subgroupSize;
-            var maxSubgroupSize = minSubgroupSize;
-            if (Adapter.PhysicalDeviceSubgroupSizeControlFeatures.subgroupSizeControl)
-            {
-                minSubgroupSize = Adapter.PhysicalDeviceSubgroupSizeControlProperties.minSubgroupSize;
-                maxSubgroupSize = Adapter.PhysicalDeviceSubgroupSizeControlProperties.maxSubgroupSize;
-            }
-            
-            ref readonly var physicalDeviceFeatures = ref Adapter.PhysicalDeviceFeatures;
-            Features = new GraphicsDeviceFeatures(
-                computeShader: true,
-                geometryShader: physicalDeviceFeatures.geometryShader,
-                tessellationShaders: physicalDeviceFeatures.tessellationShader,
-                multipleViewports: physicalDeviceFeatures.multiViewport,
-                samplerLodBias: true,
-                drawBaseVertex: true,
-                drawBaseInstance: true,
-                drawIndirect: true,
-                drawIndirectBaseInstance: physicalDeviceFeatures.drawIndirectFirstInstance,
-                fillModeWireframe: physicalDeviceFeatures.fillModeNonSolid,
-                samplerAnisotropy: physicalDeviceFeatures.samplerAnisotropy,
-                depthClipDisable: physicalDeviceFeatures.depthClamp,
-                texture1D: true,
-                independentBlend: physicalDeviceFeatures.independentBlend,
-                structuredBuffer: true,
-                subsetTextureView: true,
-                commandListDebugMarkers: Adapter.Manager.IsDebugActivated,
-                bufferRangeBinding: true,
-                shaderFloat64: physicalDeviceFeatures.shaderFloat64)
-            {
-                SubgroupSize = subgroupSize,
-                MinSubgroupSize = minSubgroupSize,
-                MaxSubgroupSize = maxSubgroupSize
-            };
+                Adapter.Limits,
+                Adapter.Kind == GraphicsAdapterKind.IntegratedGpu,
+                Adapter.MemoryProperties);
 
             _descriptorPoolManager = new VkDescriptorPoolManager(this);
+            Manager.AddReference();
             CreateGraphicsCommandPool(out _graphicsCommandPool);
             for (int i = 0; i < SharedCommandPoolCount; i++)
             {
@@ -410,10 +160,71 @@ namespace XenoAtom.Graphics.Vk
 
             PointSampler = CreateSampler(SamplerDescription.Point);
             LinearSampler = CreateSampler(SamplerDescription.Linear);
-            if (Features.SamplerAnisotropy)
+            if ((features & GraphicsFeatures.SamplerAnisotropy) != 0)
             {
                 AnisotropicSampler4x = CreateSampler(SamplerDescription.Aniso4x);
             }
+        }
+
+        private static VkDevice CreateVkDevice(GraphicsAdapter adapter, in GraphicsDeviceOptions options, out GraphicsFeatures features, out HashSet<string> extensions)
+        {
+            var missingFeatures = options.RequiredFeatures & ~adapter.SupportedFeatures;
+            if (missingFeatures != 0)
+            {
+                throw new GraphicsException($"The adapter `{adapter.DeviceName}` does not support the required features: {missingFeatures}");
+            }
+
+            features = options.RequiredFeatures | (options.OptionalFeatures & adapter.SupportedFeatures);
+            extensions = new HashSet<string>(StringComparer.Ordinal);
+            for (var bits = (ulong)features; bits != 0; bits &= bits - 1)
+            {
+                if (VkFeatureSet.GetRequiredExtension((GraphicsFeatures)(1UL << BitOperations.TrailingZeroCount(bits))) is { } extension)
+                {
+                    extensions.Add(extension);
+                }
+            }
+
+            var requiredExtensions = options.RequiredExtensions ?? [];
+            var missingExtensions = Array.FindAll(requiredExtensions, name => !adapter.SupportedExtensions.Contains(name));
+            if (missingExtensions.Length > 0)
+            {
+                throw new GraphicsException($"The adapter `{adapter.DeviceName}` does not support the required extensions: {string.Join(", ", missingExtensions)}");
+            }
+            extensions.UnionWith(requiredExtensions);
+
+            // The specification asks to enable this one when it is there
+            ReadOnlySpan<string> optionalExtensions = [.. options.OptionalExtensions ?? [], "VK_KHR_portability_subset"];
+            foreach (var extension in optionalExtensions)
+            {
+                if (adapter.SupportedExtensions.Contains(extension))
+                {
+                    extensions.Add(extension);
+                }
+            }
+
+            var priority = 1.0f;
+            var queueInfo = new VkDeviceQueueCreateInfo
+            {
+                queueFamilyIndex = adapter.QueueFamilyIndex,
+                queueCount = 1,
+                pQueuePriorities = &priority
+            };
+
+            var featureSet = new VkFeatureSet();
+            featureSet.Enable(features);
+            using var nativeExtensions = new NativeStringArray(extensions);
+            var createInfo = new VkDeviceCreateInfo
+            {
+                pNext = VkFeatureSet.Chain(&featureSet, features),
+                queueCreateInfoCount = 1,
+                pQueueCreateInfos = &queueInfo,
+                enabledExtensionCount = nativeExtensions.Count,
+                ppEnabledExtensionNames = nativeExtensions.Pointer
+            };
+
+            vkCreateDevice(adapter.VkPhysicalDevice, createInfo, null, out var device)
+                .VkCheck("Unable to create device.");
+            return device;
         }
 
         private protected override void SubmitCommandsCore(CommandBuffer cl, Fence? fence)
@@ -682,21 +493,6 @@ namespace XenoAtom.Graphics.Vk
             nameInfo.pObjectName = utf8Ptr;
             _vkSetDebugUtilsObjectNameEXT.Invoke(_vkDevice, &nameInfo)
                 .VkCheck("Unable to set debug marker object name");
-        }
-
-        public bool HasSurfaceExtension(ReadOnlyMemoryUtf8 extension)
-        {
-            return Manager.HasSurfaceExtension(extension);
-        }
-    
-        public VkExtensionProperties[] GetDeviceExtensionProperties()
-        {
-            vkEnumerateDeviceExtensionProperties(_vkPhysicalDevice, default, out var propertyCount)
-                .VkCheck("Unable to enumerate device extensions");
-            VkExtensionProperties[] props = new VkExtensionProperties[(int)propertyCount];
-            vkEnumerateDeviceExtensionProperties(_vkPhysicalDevice, default, props)
-                .VkCheck("Unable to enumerate device extensions");
-            return props;
         }
 
         private void CreateGraphicsCommandPool(out VkCommandPool commandPool)
@@ -1124,10 +920,10 @@ namespace XenoAtom.Graphics.Vk
         }
 
         internal override uint GetUniformBufferMinOffsetAlignmentCore()
-            => (uint)Adapter.PhysicalDeviceProperties.limits.minUniformBufferOffsetAlignment;
+            => (uint)Adapter.Limits.minUniformBufferOffsetAlignment;
 
         internal override uint GetStructuredBufferMinOffsetAlignmentCore()
-            => (uint)Adapter.PhysicalDeviceProperties.limits.minStorageBufferOffsetAlignment;
+            => (uint)Adapter.Limits.minStorageBufferOffsetAlignment;
 
         public override void Refresh()
         {
@@ -1246,6 +1042,8 @@ namespace XenoAtom.Graphics.Vk
             vkDeviceWaitIdle(_vkDevice)
                 .VkCheck("Unable to wait for idle on device");
             vkDestroyDevice(_vkDevice, null);
+
+            Manager.ReleaseReference();
         }
 
         private readonly struct FenceSubmissionInfo

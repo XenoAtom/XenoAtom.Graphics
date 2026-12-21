@@ -74,7 +74,7 @@ internal class VkGraphicsTimestampQueryPool : VkGraphicsQueryPool<TimeSpan, ulon
 
     protected override void GetQueryData(in ulong gpuTicks, out TimeSpan data)
     {
-        var timestampPeriod = Device.Adapter.PhysicalDeviceProperties.limits.timestampPeriod;
+        var timestampPeriod = Device.Adapter.Limits.timestampPeriod;
         double nanoseconds = gpuTicks * (double)timestampPeriod;
         // Convert nanoseconds to TimeSpan ticks (1 tick = 100 ns)
         long timeSpanTicks = (long)(nanoseconds / 100.0);

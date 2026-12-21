@@ -34,15 +34,12 @@ public class DeviceCreationTests
         {
             for (var i = 0; i < 5; i++)
             {
-                using var manager = GraphicsManager.Create(new GraphicsManagerOptions(true)
+                StringBuilder messages;
+                using (var manager = CreateManager(out messages))
                 {
-                    DebugLog = (level, kind, message) =>
-                    {
-                        if (level == DebugLogLevel.Warning && message.Contains("in ICD")) return;
-                        lock (log) log.AppendLine($"[{level}] {kind} - {message}");
-                    }
-                });
-                using var device = manager.GetBestAdapter().CreateDevice();
+                    using var device = manager.GetBestAdapter().CreateDevice();
+                }
+                log.Append(messages);
             }
         }
         finally
@@ -52,5 +49,89 @@ public class DeviceCreationTests
         }
 
         Assert.AreEqual(string.Empty, log.ToString());
+    }
+
+    [TestMethod]
+    public void CreateDevice_EnablesDefaultFeaturesOfAdapter()
+    {
+        using var manager = GraphicsManager.Create();
+        var adapter = manager.GetBestAdapter();
+        Assert.IsTrue(adapter.IsSupported);
+        using var device = adapter.CreateDevice();
+        Assert.AreEqual(adapter.SupportedFeatures & GraphicsFeatures.Default, device.Features);
+        Assert.AreEqual(GraphicsFeatures.None, device.Features & (GraphicsFeatures.RobustBufferAccess | GraphicsFeatures.RobustImageAccess));
+    }
+
+    [TestMethod]
+    public void CreateDevice_EnablesOnlyWhatIsAsked()
+    {
+        using var manager = CreateManager(out var log);
+        var adapter = manager.GetBestAdapter();
+        using (var device = adapter.CreateDevice(new GraphicsDeviceOptions
+               {
+                   RequiredFeatures = GraphicsFeatures.RobustBufferAccess,
+                   OptionalFeatures = GraphicsFeatures.None,
+                   OptionalExtensions = ["VK_NOT_an_extension"]
+               }))
+        {
+            Assert.AreEqual(GraphicsFeatures.RobustBufferAccess, device.Features);
+            Assert.IsFalse(device.EnabledExtensions.Contains("VK_KHR_swapchain"));
+            Assert.IsFalse(device.EnabledExtensions.Contains("VK_NOT_an_extension"));
+            Assert.IsNull(device.AnisotropicSampler4x);
+            Assert.Throws<GraphicsException>(() => device.CreateSampler(SamplerDescription.Aniso4x));
+        }
+        Assert.AreEqual(string.Empty, log.ToString());
+    }
+
+    [TestMethod]
+    public void CreateDevice_WithEveryFeatureOfEachAdapter()
+    {
+        using var manager = CreateManager(out var log);
+        foreach (var adapter in manager.Adapters)
+        {
+            if (!adapter.IsSupported) continue;
+            using var device = adapter.CreateDevice(new GraphicsDeviceOptions { RequiredFeatures = adapter.SupportedFeatures });
+            Assert.AreEqual(adapter.SupportedFeatures, device.Features);
+        }
+        Assert.AreEqual(string.Empty, log.ToString());
+    }
+
+    [TestMethod]
+    public void CreateDevice_ThrowsWithNamesOfMissingItems()
+    {
+        using var manager = GraphicsManager.Create();
+        var adapter = manager.GetBestAdapter();
+        var exception = Assert.Throws<GraphicsException>(() => adapter.CreateDevice(new GraphicsDeviceOptions { RequiredExtensions = ["VK_NOT_an_extension", "VK_KHR_swapchain"] }));
+        StringAssert.Contains(exception.Message, "VK_NOT_an_extension");
+        Assert.IsFalse(exception.Message.Contains("VK_KHR_swapchain"));
+        Assert.Throws<GraphicsException>(() => adapter.CreateDevice(new GraphicsDeviceOptions { RequiredFeatures = (GraphicsFeatures)(1UL << 63) }));
+        Assert.Throws<GraphicsException>(() => GraphicsManager.Create(new GraphicsManagerOptions { RequiredInstanceExtensions = ["VK_NOT_an_extension"] }));
+    }
+
+    [TestMethod]
+    public void Device_KeepsInstanceAliveAfterDisposeOfManager()
+    {
+        var manager = GraphicsManager.Create();
+        var device = manager.GetBestAdapter().CreateDevice();
+        manager.Dispose();
+        using (device.CreateBuffer(new BufferDescription(256, BufferUsage.VertexBuffer)))
+        {
+            device.WaitForIdle();
+        }
+        device.Dispose();
+        Assert.IsTrue(manager.IsDisposed);
+    }
+
+    private static GraphicsManager CreateManager(out StringBuilder log)
+    {
+        var messages = log = new StringBuilder();
+        return GraphicsManager.Create(new GraphicsManagerOptions(true)
+        {
+            DebugLog = (level, kind, message) =>
+            {
+                if (level == DebugLogLevel.Warning && message.Contains("in ICD")) return;
+                lock (messages) messages.AppendLine($"[{level}] {kind} - {message}");
+            }
+        });
     }
 }

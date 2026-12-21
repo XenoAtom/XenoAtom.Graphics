@@ -29,12 +29,6 @@ namespace XenoAtom.Graphics
                 {
                     DeviceBufferRange range = Util.GetBufferRange(description.BoundResources[i], 0);
 
-                    if (!gd.Features.BufferRangeBinding && (range.Offset != 0 || range.SizeInBytes != range.Buffer.SizeInBytes))
-                    {
-                        throw new GraphicsException($"The {nameof(DeviceBufferRange)} in slot {i} uses a non-zero offset or less-than-full size, " +
-                            $"which requires {nameof(GraphicsDeviceFeatures)}.{nameof(GraphicsDeviceFeatures.BufferRangeBinding)}.");
-                    }
-
                     uint alignment = element.Kind == ResourceKind.UniformBuffer
                        ? gd.UniformBufferMinOffsetAlignment
                        : gd.StructuredBufferMinOffsetAlignment;

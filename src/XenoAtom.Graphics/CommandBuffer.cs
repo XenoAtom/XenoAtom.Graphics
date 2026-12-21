@@ -637,14 +637,6 @@ namespace XenoAtom.Graphics
             ValidateIndexBuffer(indexCount);
             PreDrawValidation();
 
-            if (!Device.Features.DrawBaseVertex && vertexOffset != 0)
-            {
-                throw new GraphicsException("Drawing with a non-zero base vertex is not supported on this device.");
-            }
-            if (!Device.Features.DrawBaseInstance && instanceStart != 0)
-            {
-                throw new GraphicsException("Drawing with a non-zero base instance is not supported on this device.");
-            }
             DrawIndexedCore(indexCount, instanceCount, indexStart, vertexOffset, instanceStart);
         }
 
@@ -663,7 +655,7 @@ namespace XenoAtom.Graphics
         /// be a multiple of four, and must be larger than the size of <see cref="IndirectDrawArguments"/>.</param>
         public unsafe void DrawIndirect(DeviceBuffer indirectBuffer, uint offset, uint drawCount, uint stride)
         {
-            ValidateDrawIndirectSupport();
+            ValidateDrawCount(drawCount);
             ValidateIndirectBuffer(indirectBuffer);
             ValidateIndirectOffset(offset);
             ValidateIndirectStride(stride, sizeof(IndirectDrawArguments));
@@ -695,7 +687,7 @@ namespace XenoAtom.Graphics
         /// be a multiple of four, and must be larger than the size of <see cref="IndirectDrawIndexedArguments"/>.</param>
         public unsafe void DrawIndexedIndirect(DeviceBuffer indirectBuffer, uint offset, uint drawCount, uint stride)
         {
-            ValidateDrawIndirectSupport();
+            ValidateDrawCount(drawCount);
             ValidateIndirectBuffer(indirectBuffer);
             ValidateIndirectOffset(offset);
             ValidateIndirectStride(stride, sizeof(IndirectDrawIndexedArguments));
@@ -721,11 +713,11 @@ namespace XenoAtom.Graphics
             }
         }
 
-        private void ValidateDrawIndirectSupport()
+        private void ValidateDrawCount(uint drawCount)
         {
-            if (!Device.Features.DrawIndirect)
+            if (drawCount > 1 && (Device.Features & GraphicsFeatures.MultiDrawIndirect) == 0)
             {
-                throw new GraphicsException($"Indirect drawing is not supported by this device.");
+                throw new GraphicsException("Indirect draws with a draw count above 1 require GraphicsFeatures.MultiDrawIndirect.");
             }
         }
 

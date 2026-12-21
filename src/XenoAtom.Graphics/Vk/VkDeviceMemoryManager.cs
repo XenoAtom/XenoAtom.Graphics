@@ -24,7 +24,7 @@ internal unsafe class VkDeviceMemoryManager : IDisposable
     private const ulong MinAlignment = 64;
     private readonly VkDevice _device;
     private readonly VkPhysicalDevice _physicalDevice;
-    private readonly VkPhysicalDeviceProperties _physicalDeviceProperties;
+    private readonly VkPhysicalDeviceLimits _limits;
     private readonly VkPhysicalDeviceMemoryProperties _memoryProperties;
     private UnsafeDictionary<VkMemoryAllocatorKey, VkDeviceMemoryChunkAllocator> _chunkAllocators;
     private readonly ulong _bufferImageGranularity;
@@ -36,16 +36,18 @@ internal unsafe class VkDeviceMemoryManager : IDisposable
     public VkDeviceMemoryManager(
         VkDevice device,
         VkPhysicalDevice physicalDevice,
-        in VkPhysicalDeviceProperties physicalDeviceProperties,
+        in VkPhysicalDeviceLimits limits,
+        bool isIntegratedGpu,
         in VkPhysicalDeviceMemoryProperties memoryProperties)
 
     {
         _device = device;
         _physicalDevice = physicalDevice;
-        _physicalDeviceProperties = physicalDeviceProperties;
+        _limits = limits;
+        _isIntegratedGpu = isIntegratedGpu;
         _memoryProperties = memoryProperties;
-        _bufferImageGranularity = physicalDeviceProperties.limits.bufferImageGranularity;
-        _maxMemoryAllocationCount = physicalDeviceProperties.limits.maxMemoryAllocationCount;
+        _bufferImageGranularity = limits.bufferImageGranularity;
+        _maxMemoryAllocationCount = limits.maxMemoryAllocationCount;
 
         var subProps3 = new VkPhysicalDeviceMaintenance3Properties();
         var memoryProperties2 = new VkPhysicalDeviceProperties2
@@ -63,7 +65,7 @@ internal unsafe class VkDeviceMemoryManager : IDisposable
 
     private uint GlobalMemoryTypeBits => CalculateGlobalMemoryTypeBits();
 
-    private bool IsIntegratedGpu => _physicalDeviceProperties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    private readonly bool _isIntegratedGpu;
 
     public void DumpStatistics(StringBuilder writer)
     {
@@ -74,7 +76,7 @@ internal unsafe class VkDeviceMemoryManager : IDisposable
         writer.AppendLine($"  UseAmdDeviceCoherentMemory: {_useAmdDeviceCoherentMemory}");
         writer.AppendLine($"  MemoryTypeCount: {MemoryTypeCount}");
         writer.AppendLine($"  GlobalMemoryTypeBits: {GlobalMemoryTypeBits}");
-        writer.AppendLine($"  IsIntegratedGpu: {IsIntegratedGpu}");
+        writer.AppendLine($"  _isIntegratedGpu: {_isIntegratedGpu}");
         writer.AppendLine($"  MemoryProperties:");
         for (int i = 0; i < MemoryTypeCount; i++)
         {
@@ -332,7 +334,7 @@ internal unsafe class VkDeviceMemoryManager : IDisposable
         memoryTypeBits &= GlobalMemoryTypeBits;
 
         GetMemoryPreferences(
-            IsIntegratedGpu,
+            _isIntegratedGpu,
             in allocationCreateInfo,
             out VkMemoryPropertyFlags requiredFlags, out VkMemoryPropertyFlags preferredFlags, out VkMemoryPropertyFlags notPreferredFlags);
 
@@ -510,7 +512,7 @@ internal unsafe class VkDeviceMemoryManager : IDisposable
     private ulong GetMemoryTypeMinAlignment(int memTypeIndex, ulong alignment)
     {
         return IsMemoryTypeNonCoherent(memTypeIndex)
-            ? Math.Max(alignment, _physicalDeviceProperties.limits.nonCoherentAtomSize.Value)
+            ? Math.Max(alignment, _limits.nonCoherentAtomSize.Value)
             : alignment;
     }
 

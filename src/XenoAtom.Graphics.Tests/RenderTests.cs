@@ -737,11 +737,6 @@ namespace XenoAtom.Graphics.Tests
         [TestMethod]
         public void ComputeGeneratedVertices()
         {
-            if (!GD.Features.ComputeShader)
-            {
-                return;
-            }
-
             uint width = 512;
             uint height = 512;
             Texture output = GD.CreateTexture(
@@ -807,11 +802,6 @@ namespace XenoAtom.Graphics.Tests
         [TestMethod]
         public void ComputeGeneratedTexture()
         {
-            if (!GD.Features.ComputeShader)
-            {
-                Assert.Inconclusive("Compute shaders are not supported on this device.");
-                return;
-            }
             
             uint width = 4;
             uint height = 1;
@@ -881,12 +871,6 @@ namespace XenoAtom.Graphics.Tests
         [DataRow(6u)]
         public void ComputeBindTextureWithArrayLayersAsWriteable(uint ArrayLayers)
         {
-            if (!GD.Features.ComputeShader)
-            {
-                Assert.Inconclusive("Compute shaders are not supported on this device.");
-                return;
-            }
-
             uint TexSize = 32;
             uint MipLevels = 1;
             TextureDescription texDesc = TextureDescription.Texture2D(
@@ -947,7 +931,6 @@ namespace XenoAtom.Graphics.Tests
         [DataRow(true)]
         public void SampleTexture1D(bool arrayTexture)
         {
-            if (!GD.Features.Texture1D) { return; }
 
             Texture target = GD.CreateTexture(TextureDescription.Texture2D(
                 50, 50, 1, 1, PixelFormat.R32_G32_B32_A32_Float, TextureUsage.RenderTarget));

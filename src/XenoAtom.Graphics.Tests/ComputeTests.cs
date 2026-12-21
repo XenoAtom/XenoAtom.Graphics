@@ -161,12 +161,6 @@ namespace XenoAtom.Graphics.Tests
         [TestMethod]
         public void BasicCompute()
         {
-            if (!GD.Features.ComputeShader)
-            {
-                Assert.Inconclusive("Compute shaders are not supported on this device.");
-                return;
-            }
-
             ResourceLayout layout = GD.CreateResourceLayout(new ResourceLayoutDescription(
                 new ResourceLayoutElementDescription("Params", ResourceKind.UniformBuffer, ShaderStages.Compute),
                 new ResourceLayoutElementDescription("Source", ResourceKind.StructuredBufferReadWrite, ShaderStages.Compute),
@@ -227,12 +221,6 @@ namespace XenoAtom.Graphics.Tests
         [TestMethod]
         public void ComputeCubemapGeneration()
         {
-            if (!GD.Features.ComputeShader)
-            {
-                Assert.Inconclusive("Compute shaders are not supported on this device.");
-                return;
-            }
-
             const int TexSize = 32;
             const uint MipLevels = 1;
 
@@ -297,12 +285,6 @@ namespace XenoAtom.Graphics.Tests
         [TestMethod]
         public void ComputeCubemapBindSingleTextureMipLevelOutput()
         {
-            if (!GD.Features.ComputeShader)
-            {
-                Assert.Inconclusive("Compute shaders are not supported on this device.");
-                return;
-            }
-
             const int TexSize = 128;
             const uint MipLevels = 7;
 
@@ -399,18 +381,6 @@ namespace XenoAtom.Graphics.Tests
         [DynamicData(nameof(FillBuffer_WithOffsetsData))]
         public void FillBuffer_WithOffsets(uint srcSetMultiple, uint srcBindingMultiple, uint dstSetMultiple, uint dstBindingMultiple, bool combinedLayout)
         {
-            if (!GD.Features.ComputeShader)
-            {
-                Assert.Inconclusive("Compute shaders are not supported on this device.");
-                return;
-            }
-
-            if (!GD.Features.BufferRangeBinding && (srcSetMultiple != 0 || srcBindingMultiple != 0 || dstSetMultiple != 0 || dstBindingMultiple != 0))
-            {
-                Assert.Inconclusive("Buffer range binding is not supported on this device.");
-                return;
-            }
-
             Debug.Assert((GD.StructuredBufferMinOffsetAlignment % sizeof(uint)) == 0);
 
             uint valueCount = 512;

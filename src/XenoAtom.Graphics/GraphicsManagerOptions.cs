@@ -4,75 +4,85 @@
 
 using System;
 
-namespace XenoAtom.Graphics
+namespace XenoAtom.Graphics;
+
+/// <summary>
+/// The options used to create a <see cref="GraphicsManager"/>.
+/// </summary>
+public struct GraphicsManagerOptions
 {
     /// <summary>
-    /// A structure describing several common properties for initializing a <see cref="GraphicsManager"/>.
+    /// Initializes a new instance with the default options: <see cref="Debug"/> is <c>false</c>.
     /// </summary>
-    public struct GraphicsManagerOptions
+    public GraphicsManagerOptions() : this(false)
     {
-        /// <summary>
-        /// Indicates whether the <see cref="GraphicsManager"/> will support debug features, provided they are supported by the host system.
-        /// </summary>
-        public bool Debug;
-
-        /// <summary>
-        /// Logger used when <see cref="Debug"/> is true. Default is Console.Out.
-        /// </summary>
-        public DebugLogDelegate DebugLog;
-
-        /// <summary>
-        /// Flags used to log messages from the library and the Vulkan validation layers. Default is <see cref="DebugLogLevel.Error"/> and <see cref="DebugLogLevel.Warning"/>.
-        /// </summary>
-        public DebugLogLevel DebugLogLevel;
-
-        /// <summary>
-        /// Indicates the kind of debug messages that should be logged. Default is <see cref="DebugLogKind.General"/> and <see cref="DebugLogKind.Validation"/>.
-        /// </summary>
-        public DebugLogKind DebugLogKind;
-        
-        /// <summary>
-        /// Options for the Vulkan instance.
-        /// </summary>
-        public VulkanManagerOptions VulkanOptions;
-        
-        /// <summary>
-        /// Initializes a new instance of the <see cref="GraphicsManagerOptions"/> structure. Debug is set to false.
-        /// </summary>
-        public GraphicsManagerOptions()
-        {
-            Debug = false;
-            DebugLog = LogToConsole;
-            DebugLogLevel = DebugLogLevel.Warning | DebugLogLevel.Error;
-            DebugLogKind = DebugLogKind.General | DebugLogKind.Validation;
-            VulkanOptions = new();
-        }
-
-        /// <summary>
-        /// Initializes a new instance of the <see cref="GraphicsManagerOptions"/> structure. Debug is set to true with default logging to Console.
-        /// </summary>
-        public GraphicsManagerOptions(bool debug) : this()
-        {
-            Debug = debug;
-            DebugLog = LogToConsole;
-        }
-
-        /// <summary>
-        /// Initializes a new instance of the <see cref="GraphicsManagerOptions"/> structure.
-        /// </summary>
-        /// <param name="debug">A boolean indicating whether the <see cref="GraphicsManager"/> will support debug features.</param>
-        /// <param name="debugLog">Logger used when <see cref="Debug"/> is true.</param>
-        /// <param name="debugLogLevel">Flags used to log messages from the library and the Vulkan validation layers</param>
-        /// <param name="debugLogKind">Indicates the kind of debug messages that should be logged.</param>
-        public GraphicsManagerOptions(bool debug, DebugLogDelegate debugLog, DebugLogLevel debugLogLevel, DebugLogKind debugLogKind)
-        {
-            Debug = debug;
-            DebugLog = debugLog;
-            DebugLogLevel = debugLogLevel;
-            DebugLogKind = debugLogKind;
-            VulkanOptions = new();
-        }
-
-        private static readonly DebugLogDelegate LogToConsole = static (level, kind, message) => Console.WriteLine($"[{level.ToText()}] {kind} - {message}");
     }
+
+    /// <summary>
+    /// Initializes a new instance that logs the warnings and errors to the console when <paramref name="debug"/> is <c>true</c>.
+    /// </summary>
+    /// <param name="debug">The value of <see cref="Debug"/>.</param>
+    public GraphicsManagerOptions(bool debug)
+        : this(debug, LogToConsole, DebugLogLevel.Warning | DebugLogLevel.Error, DebugLogKind.General | DebugLogKind.Validation)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance with the given log.
+    /// </summary>
+    /// <param name="debug">The value of <see cref="Debug"/>.</param>
+    /// <param name="debugLog">The value of <see cref="DebugLog"/>.</param>
+    /// <param name="debugLogLevel">The value of <see cref="DebugLogLevel"/>.</param>
+    /// <param name="debugLogKind">The value of <see cref="DebugLogKind"/>.</param>
+    public GraphicsManagerOptions(bool debug, DebugLogDelegate debugLog, DebugLogLevel debugLogLevel, DebugLogKind debugLogKind)
+    {
+        Debug = debug;
+        DebugLog = debugLog;
+        DebugLogLevel = debugLogLevel;
+        DebugLogKind = debugLogKind;
+        RequiredInstanceExtensions = [];
+    }
+
+    /// <summary>
+    /// Enables the debug names and labels, and the Khronos validation layer when it is installed.
+    /// </summary>
+    public bool Debug;
+
+    /// <summary>
+    /// Receives the messages when <see cref="Debug"/> is <c>true</c>. It can be called from any thread that uses the library. The default writes to the console.
+    /// </summary>
+    public DebugLogDelegate DebugLog;
+
+    /// <summary>
+    /// The levels of the messages to log. The default is <see cref="DebugLogLevel.Error"/> and <see cref="DebugLogLevel.Warning"/>.
+    /// </summary>
+    public DebugLogLevel DebugLogLevel;
+
+    /// <summary>
+    /// The kinds of the messages to log. The default is <see cref="DebugLogKind.General"/> and <see cref="DebugLogKind.Validation"/>.
+    /// </summary>
+    public DebugLogKind DebugLogKind;
+
+    /// <summary>
+    /// Enables also the synchronization validation of the Khronos layer. It is slower and is used only when <see cref="Debug"/> is <c>true</c>.
+    /// </summary>
+    public bool SynchronizationValidation;
+
+    /// <summary>
+    /// The name of the application given to Vulkan, or <c>null</c>.
+    /// </summary>
+    public string? ApplicationName;
+
+    /// <summary>
+    /// The name of the engine given to Vulkan, or <c>null</c>.
+    /// </summary>
+    public string? EngineName;
+
+    /// <summary>
+    /// The names of the Vulkan instance extensions that must be enabled. The creation of the manager throws when one is not available.
+    /// </summary>
+    public string[] RequiredInstanceExtensions;
+
+    private static void LogToConsole(DebugLogLevel level, DebugLogKind kind, string message)
+        => Console.WriteLine($"[{level.ToText()}] {kind} - {message}");
 }

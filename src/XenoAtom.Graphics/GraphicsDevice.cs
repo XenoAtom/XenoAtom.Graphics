@@ -39,9 +39,14 @@ namespace XenoAtom.Graphics
         public abstract bool IsClipSpaceYInverted { get; }
 
         /// <summary>
-        /// Gets a <see cref="GraphicsDeviceFeatures"/> which enumerates the optional features supported by this instance.
+        /// Gets the optional features that are enabled. An API or a shader that needs another one is not valid with this device.
         /// </summary>
-        public abstract GraphicsDeviceFeatures Features { get; }
+        public abstract GraphicsFeatures Features { get; }
+
+        /// <summary>
+        /// Gets the names of the Vulkan device extensions that are enabled, the ones needed by <see cref="Features"/> included.
+        /// </summary>
+        public abstract IReadOnlySet<string> EnabledExtensions { get; }
 
         /// <summary>
         /// Gets the native Vulkan handles of this device.
@@ -701,7 +706,7 @@ namespace XenoAtom.Graphics
         /// <summary>
         /// Gets a simple 4x anisotropic-filtered <see cref="Sampler"/> object owned by this instance.
         /// This object is created with <see cref="SamplerDescription.Aniso4x"/>.
-        /// This property can only be used when <see cref="GraphicsDeviceFeatures.SamplerAnisotropy"/> is supported.
+        /// This property can only be used when <see cref="GraphicsFeatures.SamplerAnisotropy"/> is supported.
         /// </summary>
         public abstract Sampler? AnisotropicSampler4x { get; }
 

@@ -40,7 +40,7 @@ public class GraphicsAdapterTests
                 GraphicsAdapter? adapter = null;
                 foreach (var candidate in manager.Adapters)
                 {
-                    if (candidate.DeviceUUID == uuid) adapter = candidate;
+                    if (candidate.DeviceUuid == uuid) adapter = candidate;
                 }
 
                 Assert.IsNotNull(adapter);

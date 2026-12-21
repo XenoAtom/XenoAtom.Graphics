@@ -16,8 +16,6 @@ namespace XenoAtom.Graphics.Vk
         private VkSwapchainKHR _deviceSwapchain;
         private readonly VkSwapchainFramebuffer _framebuffer;
         private XenoAtom.Interop.vulkan.VkFence _imageAvailableFence;
-        private readonly uint _presentQueueFamilyIndex;
-        private readonly VkQueue _presentQueue;
         private bool _syncToVBlank;
         private readonly SwapchainSource _swapchainSource;
         private readonly bool _colorSrgb;
@@ -49,10 +47,9 @@ namespace XenoAtom.Graphics.Vk
             uint imageIndex = ImageIndex;
             presentInfo.pImageIndices = &imageIndex;
 
-            object presentLock = PresentQueueFamilyIndex == Device.MainQueueFamilyIndex ? Device.GraphicsQueueLock : this;
-            lock (presentLock)
+            lock (Device.GraphicsQueueLock)
             {
-                Device._vkQueuePresentKHR.Invoke(PresentQueue, presentInfo);
+                Device._vkQueuePresentKHR.Invoke(Device.VkGraphicsQueue, presentInfo);
                 if (AcquireNextImage(Device, default, ImageAvailableFence))
                 {
                     XenoAtom.Interop.vulkan.VkFence fence = ImageAvailableFence;
@@ -66,8 +63,6 @@ namespace XenoAtom.Graphics.Vk
         public uint ImageIndex => _currentImageIndex;
         public XenoAtom.Interop.vulkan.VkFence ImageAvailableFence => _imageAvailableFence;
         public VkSurfaceKHR Surface => _surface;
-        public VkQueue PresentQueue => _presentQueue;
-        public uint PresentQueueFamilyIndex => _presentQueueFamilyIndex;
 
         public VkSwapchain(VkGraphicsDevice gd, in SwapchainDescription description) : this(gd, description, default) { }
 
@@ -87,11 +82,12 @@ namespace XenoAtom.Graphics.Vk
                 _surface = existingSurface;
             }
 
-            if (!GetPresentQueueFamilyIndex(out _presentQueueFamilyIndex))
+            Device.vkGetPhysicalDeviceSurfaceSupportKHR.Invoke(Device.VkPhysicalDevice, Device.MainQueueFamilyIndex, _surface, out VkBool32 canPresent)
+                .VkCheck("Unable to query the support of the surface.");
+            if (!canPresent)
             {
-                throw new GraphicsException($"The system does not support presenting the given Vulkan surface.");
+                throw new GraphicsException("The device cannot present to this surface.");
             }
-            vkGetDeviceQueue(Device, _presentQueueFamilyIndex, 0, out _presentQueue);
 
             _framebuffer = new VkSwapchainFramebuffer(gd, this, _surface, description.Width, description.Height, description.DepthFormat);
 
@@ -261,21 +257,8 @@ namespace XenoAtom.Graphics.Vk
             swapchainCI.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
 
-            FixedArray2<uint> queueFamilyIndices = new();
-            queueFamilyIndices[0] = Device.MainQueueFamilyIndex;
-            queueFamilyIndices[1] = _presentQueueFamilyIndex;
-
-            if (Device.MainQueueFamilyIndex != _presentQueueFamilyIndex)
-            {
-                swapchainCI.imageSharingMode = VK_SHARING_MODE_CONCURRENT;
-                swapchainCI.queueFamilyIndexCount = 2;
-                swapchainCI.pQueueFamilyIndices = (uint*)&queueFamilyIndices;
-            }
-            else
-            {
-                swapchainCI.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-                swapchainCI.queueFamilyIndexCount = 0;
-            }
+            swapchainCI.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            swapchainCI.queueFamilyIndexCount = 0;
 
             swapchainCI.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
             swapchainCI.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
@@ -295,42 +278,6 @@ namespace XenoAtom.Graphics.Vk
 
             _framebuffer.SetNewSwapchain(_deviceSwapchain, width, height, surfaceFormat, swapchainCI.imageExtent);
             return true;
-        }
-
-        private bool GetPresentQueueFamilyIndex(out uint queueFamilyIndex)
-        {
-            uint mainQueueFamilyIndex = Device.MainQueueFamilyIndex;
-
-            if (QueueFamilySupportsPresent(mainQueueFamilyIndex, _surface))
-            {
-                queueFamilyIndex = mainQueueFamilyIndex;
-                return true;
-            }
-
-            uint queueFamilyCount = 0;
-            vkGetPhysicalDeviceQueueFamilyProperties(Device.VkPhysicalDevice, out queueFamilyCount);
-            for (uint i = 0; i < queueFamilyCount; i++)
-            {
-                if (mainQueueFamilyIndex != i && QueueFamilySupportsPresent(i, _surface))
-                {
-                    queueFamilyIndex = i;
-                    return true;
-                }
-            }
-
-            queueFamilyIndex = 0;
-            return false;
-        }
-
-        private bool QueueFamilySupportsPresent(uint queueFamilyIndex, VkSurfaceKHR surface)
-        {
-            VkResult result = Device.Manager.vkGetPhysicalDeviceSurfaceSupportKHR.Invoke(
-                Device.VkPhysicalDevice,
-                queueFamilyIndex,
-                surface,
-                out VkBool32 supported);
-            CheckResult(result);
-            return supported;
         }
 
         internal override void Destroy()

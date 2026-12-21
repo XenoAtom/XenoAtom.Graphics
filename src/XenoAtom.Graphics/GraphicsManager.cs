@@ -3,70 +3,375 @@
 // See license.txt file in the project root for full license information.
 
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
 using XenoAtom.Graphics.Vk;
+using XenoAtom.Interop;
+using static XenoAtom.Interop.vulkan;
 
 namespace XenoAtom.Graphics;
 
 /// <summary>
-/// Represents an abstract graphics manager, capable of iterating over <see cref="GraphicsAdapter"/>.
+/// The entry point of the library: it owns the Vulkan instance and lists the <see cref="GraphicsAdapter"/> of the system.
 /// </summary>
-public abstract class GraphicsManager : GraphicsObject
+/// <remarks>
+/// The members of this class can be used from any thread. The devices created from the adapters keep the native instance alive until they are disposed.
+/// No window system is needed: the extensions to present to one are enabled only when they are available.
+/// </remarks>
+public sealed unsafe class GraphicsManager : GraphicsObject
 {
-    internal GraphicsManager()
-    {
-    }
+    /// <summary>
+    /// The version of Vulkan that an adapter needs to create a <see cref="GraphicsDevice"/>.
+    /// </summary>
+    public static readonly GraphicsVersion MinimumApiVersion = new(1, 3, 0, 0);
 
-    /// <summary>
-    /// Gets the list of available <see cref="GraphicsAdapter"/>.
-    /// </summary>
-    public abstract ReadOnlySpan<GraphicsAdapter> Adapters { get; }
-    
-    /// <summary>
-    /// Tries to get the best adapter (first from discrete GPU, then integrated GPU, then virtual GPU, CPU, other).
-    /// </summary>
-    /// <param name="adapter"></param>
-    /// <returns><c>true</c> if an adapter was found; otherwise <c>false</c></returns>
-    public bool TryGetBestAdapter([NotNullWhen(true)] out GraphicsAdapter? adapter)
+    internal const uint VkApiVersion = VK_API_VERSION_1_3;
+
+    private const string ValidationLayerName = "VK_LAYER_KHRONOS_validation";
+    private const string DebugUtilsExtensionName = "VK_EXT_debug_utils";
+    private const string LayerSettingsExtensionName = "VK_EXT_layer_settings";
+    private const string PortabilityEnumerationExtensionName = "VK_KHR_portability_enumeration";
+
+    internal const string SurfaceExtensionName = "VK_KHR_surface";
+    internal const string Win32SurfaceExtensionName = "VK_KHR_win32_surface";
+    internal const string XlibSurfaceExtensionName = "VK_KHR_xlib_surface";
+    internal const string WaylandSurfaceExtensionName = "VK_KHR_wayland_surface";
+
+    private readonly GCHandle _thisHandle;
+    private readonly DebugLogDelegate? _debugLog;
+    private readonly GraphicsAdapter[] _adapters;
+    private readonly HashSet<string> _enabledExtensions = new(StringComparer.Ordinal);
+    private readonly VkDebugUtilsMessengerEXT _debugMessenger;
+
+    internal readonly VkInstance VkInstance;
+
+    // True when VK_EXT_debug_utils is enabled: the function pointers below are null otherwise.
+    internal readonly bool IsDebugEnabled;
+    internal readonly PFN_vkSetDebugUtilsObjectNameEXT vkSetDebugUtilsObjectNameEXT;
+    internal readonly PFN_vkCmdBeginDebugUtilsLabelEXT vkCmdBeginDebugUtilsLabelEXT;
+    internal readonly PFN_vkCmdEndDebugUtilsLabelEXT vkCmdEndDebugUtilsLabelEXT;
+    internal readonly PFN_vkCmdInsertDebugUtilsLabelEXT vkCmdInsertDebugUtilsLabelEXT;
+
+    private GraphicsManager(in GraphicsManagerOptions options)
     {
-        adapter = null;
-        var kind = (int)GraphicsAdapterKind.Other + 1;
-        foreach (var adapter1 in Adapters)
+        if (vkGetGlobalProcAddr<PFN_vkEnumerateInstanceVersion>().IsNull)
         {
-            if ((int)adapter1.Kind < kind)
+            throw new GraphicsException("Vulkan 1.3 is not supported on this system.");
+        }
+
+        _debugLog = options.Debug ? options.DebugLog : null;
+
+        var availableExtensions = EnumerateInstanceExtensions(null);
+        var layers = new List<string>();
+        var flags = (VkInstanceCreateFlags)0;
+
+        foreach (var extension in options.RequiredInstanceExtensions ?? [])
+        {
+            if (!availableExtensions.Contains(extension))
             {
-                adapter = adapter1;
-                kind = (int)adapter1.Kind;
+                throw new GraphicsException($"The required Vulkan instance extension `{extension}` is not available.");
+            }
+            _enabledExtensions.Add(extension);
+        }
+
+        ReadOnlySpan<string> optionalExtensions =
+        [
+            SurfaceExtensionName,
+            OperatingSystem.IsWindows() ? Win32SurfaceExtensionName : XlibSurfaceExtensionName,
+            WaylandSurfaceExtensionName,
+            PortabilityEnumerationExtensionName
+        ];
+        foreach (var extension in optionalExtensions)
+        {
+            if (availableExtensions.Contains(extension))
+            {
+                _enabledExtensions.Add(extension);
             }
         }
 
-        return adapter != null;
+        if (_enabledExtensions.Contains(PortabilityEnumerationExtensionName))
+        {
+            flags |= (VkInstanceCreateFlags)VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+        }
+
+        var enableSynchronizationValidation = false;
+        if (options.Debug && availableExtensions.Contains(DebugUtilsExtensionName))
+        {
+            IsDebugEnabled = true;
+            _enabledExtensions.Add(DebugUtilsExtensionName);
+
+            if (IsValidationLayerAvailable())
+            {
+                layers.Add(ValidationLayerName);
+                if (options.SynchronizationValidation && EnumerateInstanceExtensions(ValidationLayerName).Contains(LayerSettingsExtensionName))
+                {
+                    enableSynchronizationValidation = true;
+                    _enabledExtensions.Add(LayerSettingsExtensionName);
+                }
+            }
+        }
+
+        _thisHandle = GCHandle.Alloc(this, GCHandleType.Weak);
+
+        var messengerInfo = new VkDebugUtilsMessengerCreateInfoEXT
+        {
+            messageSeverity = ToVulkan(options.DebugLogLevel),
+            messageType = ToVulkan(options.DebugLogKind),
+            pfnUserCallback = (delegate* unmanaged[Stdcall]<VkDebugUtilsMessageSeverityFlagsEXT, VkDebugUtilsMessageTypeFlagsEXT, VkDebugUtilsMessengerCallbackDataEXT*, void*, VkBool32>)&DebugCallback,
+            pUserData = (void*)GCHandle.ToIntPtr(_thisHandle)
+        };
+        // A messenger without any level or kind is not valid
+        var hasMessenger = IsDebugEnabled && messengerInfo.messageSeverity != 0 && messengerInfo.messageType != 0;
+
+        using var nativeExtensions = new NativeStringArray(_enabledExtensions);
+        using var nativeLayers = new NativeStringArray(layers);
+        using var names = new NativeStringArray([options.ApplicationName ?? "XenoAtom.Graphics", options.EngineName ?? "XenoAtom.Graphics"]);
+
+        fixed (byte* pLayerName = "VK_LAYER_KHRONOS_validation"u8)
+        fixed (byte* pSettingName = "validate_sync"u8)
+        {
+            VkBool32 enabled = VK_TRUE;
+            var setting = new VkLayerSettingEXT
+            {
+                pLayerName = pLayerName,
+                pSettingName = pSettingName,
+                type = VK_LAYER_SETTING_TYPE_BOOL32_EXT,
+                valueCount = 1,
+                pValues = &enabled
+            };
+            var settings = new VkLayerSettingsCreateInfoEXT { settingCount = 1, pSettings = &setting };
+            var applicationInfo = new VkApplicationInfo
+            {
+                apiVersion = VkApiVersion,
+                applicationVersion = new VkVersion(1, 0, 0),
+                engineVersion = new VkVersion(1, 0, 0),
+                pApplicationName = names.Pointer[0],
+                pEngineName = names.Pointer[1]
+            };
+            var instanceInfo = new VkInstanceCreateInfo
+            {
+                flags = flags,
+                pApplicationInfo = &applicationInfo,
+                enabledExtensionCount = nativeExtensions.Count,
+                ppEnabledExtensionNames = nativeExtensions.Pointer,
+                enabledLayerCount = nativeLayers.Count,
+                ppEnabledLayerNames = nativeLayers.Pointer
+            };
+
+            if (hasMessenger)
+            {
+                instanceInfo.pNext = &messengerInfo;
+            }
+            if (enableSynchronizationValidation)
+            {
+                settings.pNext = instanceInfo.pNext;
+                instanceInfo.pNext = &settings;
+            }
+
+            vkCreateInstance(instanceInfo, null, out VkInstance)
+                .VkCheck("Unable to create a Vulkan instance.");
+        }
+
+        if (IsDebugEnabled)
+        {
+            vkSetDebugUtilsObjectNameEXT = vkGetInstanceProcAddr<PFN_vkSetDebugUtilsObjectNameEXT>(VkInstance);
+            vkCmdBeginDebugUtilsLabelEXT = vkGetInstanceProcAddr<PFN_vkCmdBeginDebugUtilsLabelEXT>(VkInstance);
+            vkCmdEndDebugUtilsLabelEXT = vkGetInstanceProcAddr<PFN_vkCmdEndDebugUtilsLabelEXT>(VkInstance);
+            vkCmdInsertDebugUtilsLabelEXT = vkGetInstanceProcAddr<PFN_vkCmdInsertDebugUtilsLabelEXT>(VkInstance);
+        }
+
+        if (hasMessenger)
+        {
+            // Without this pNext the messages of vkCreateInstance and vkDestroyInstance only go to the messenger chained above
+            VkDebugUtilsMessengerEXT messenger;
+            vkGetInstanceProcAddr<PFN_vkCreateDebugUtilsMessengerEXT>(VkInstance).Invoke(VkInstance, &messengerInfo, null, &messenger)
+                .VkCheck("Unable to create the debug messenger.");
+            _debugMessenger = messenger;
+        }
+
+        vkEnumeratePhysicalDevices(VkInstance, out var deviceCount)
+            .VkCheck("Unable to enumerate the Vulkan devices.");
+        var physicalDevices = new VkPhysicalDevice[deviceCount];
+        vkEnumeratePhysicalDevices(VkInstance, physicalDevices)
+            .VkCheck("Unable to enumerate the Vulkan devices.");
+
+        _adapters = new GraphicsAdapter[physicalDevices.Length];
+        for (var i = 0; i < _adapters.Length; i++)
+        {
+            _adapters[i] = new GraphicsAdapter(this, physicalDevices[i]);
+        }
     }
 
     /// <summary>
-    /// Gets the best adapter (first from discrete GPU, then integrated GPU, then virtual GPU, CPU, other).
+    /// Gets the adapters of the system, in the order of the Vulkan loader. The ones that are too old to create a device are listed too:
+    /// see <see cref="GraphicsAdapter.IsSupported"/>.
     /// </summary>
-    /// <returns>The best adapter</returns>
-    /// <exception cref="GraphicsException">If no adapter were found.</exception>
-    public GraphicsAdapter GetBestAdapter()
-    {
-        if (TryGetBestAdapter(out var adapter))
-        {
-            return adapter;
-        }
+    public ReadOnlySpan<GraphicsAdapter> Adapters => _adapters;
 
-        throw new GraphicsException("No adapter found");
-    }
-    
+    /// <summary>
+    /// Gets the names of the Vulkan instance extensions that are enabled.
+    /// </summary>
+    public IReadOnlySet<string> EnabledInstanceExtensions => _enabledExtensions;
+
     /// <summary>
     /// Creates a new <see cref="GraphicsManager"/> with the default options.
     /// </summary>
+    /// <exception cref="GraphicsException">Vulkan is not available on this system.</exception>
     public static GraphicsManager Create() => Create(new());
-
 
     /// <summary>
     /// Creates a new <see cref="GraphicsManager"/> with the specified options.
     /// </summary>
     /// <param name="options">Options for the graphics manager.</param>
-    public static GraphicsManager Create(in GraphicsManagerOptions options) => new VkGraphicsManager(options);
+    /// <exception cref="GraphicsException">Vulkan or a required instance extension is not available on this system.</exception>
+    public static GraphicsManager Create(in GraphicsManagerOptions options)
+    {
+        try
+        {
+            return new GraphicsManager(options);
+        }
+        catch (DllNotFoundException exception)
+        {
+            throw new GraphicsException("The Vulkan loader is not installed on this system.", exception);
+        }
+    }
+
+    /// <summary>
+    /// Tries to get the best supported adapter: a discrete GPU first, then an integrated GPU, a virtual GPU, a CPU, and any other.
+    /// </summary>
+    /// <param name="adapter">The adapter found, or <c>null</c>.</param>
+    /// <returns><c>true</c> if a supported adapter was found; otherwise <c>false</c>.</returns>
+    public bool TryGetBestAdapter([NotNullWhen(true)] out GraphicsAdapter? adapter)
+    {
+        adapter = null;
+        foreach (var candidate in _adapters)
+        {
+            if (candidate.IsSupported && (adapter is null || candidate.Kind < adapter.Kind))
+            {
+                adapter = candidate;
+            }
+        }
+
+        return adapter is not null;
+    }
+
+    /// <summary>
+    /// Gets the best supported adapter: a discrete GPU first, then an integrated GPU, a virtual GPU, a CPU, and any other.
+    /// </summary>
+    /// <returns>The best adapter</returns>
+    /// <exception cref="GraphicsException">No supported adapter was found.</exception>
+    public GraphicsAdapter GetBestAdapter()
+        => TryGetBestAdapter(out var adapter) ? adapter : throw new GraphicsException("No adapter that supports Vulkan 1.3 was found.");
+
+    internal override void Destroy()
+    {
+        if (_debugMessenger != default)
+        {
+            vkGetInstanceProcAddr<PFN_vkDestroyDebugUtilsMessengerEXT>(VkInstance).Invoke(VkInstance, _debugMessenger, null);
+        }
+
+        vkDestroyInstance(VkInstance, null);
+        _thisHandle.Free();
+    }
+
+    internal static HashSet<string> ToNames(VkExtensionProperties[] properties)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < properties.Length; i++)
+        {
+            fixed (byte* name = properties[i].extensionName)
+            {
+                names.Add(Marshal.PtrToStringUTF8((nint)name)!);
+            }
+        }
+        return names;
+    }
+
+    private static HashSet<string> EnumerateInstanceExtensions(string? layerName)
+    {
+        vkEnumerateInstanceExtensionProperties(layerName, out var count)
+            .VkCheck("Unable to enumerate the Vulkan instance extensions.");
+        var properties = new VkExtensionProperties[count];
+        vkEnumerateInstanceExtensionProperties(layerName, properties)
+            .VkCheck("Unable to enumerate the Vulkan instance extensions.");
+        return ToNames(properties);
+    }
+
+    private static bool IsValidationLayerAvailable()
+    {
+        vkEnumerateInstanceLayerProperties(out var count)
+            .VkCheck("Unable to enumerate the Vulkan layers.");
+        var layers = new VkLayerProperties[count];
+        vkEnumerateInstanceLayerProperties(layers)
+            .VkCheck("Unable to enumerate the Vulkan layers.");
+        for (var i = 0; i < layers.Length; i++)
+        {
+            fixed (byte* name = layers[i].layerName)
+            {
+                if (Marshal.PtrToStringUTF8((nint)name) == ValidationLayerName) return true;
+            }
+        }
+        return false;
+    }
+
+    private static VkDebugUtilsMessageSeverityFlagsEXT ToVulkan(DebugLogLevel level)
+    {
+        var flags = (VkDebugUtilsMessageSeverityFlagsEXT)0;
+        if ((level & DebugLogLevel.Verbose) != 0) flags |= VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT;
+        if ((level & DebugLogLevel.Info) != 0) flags |= VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT;
+        if ((level & DebugLogLevel.Warning) != 0) flags |= VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT;
+        if ((level & DebugLogLevel.Error) != 0) flags |= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+        return flags;
+    }
+
+    private static VkDebugUtilsMessageTypeFlagsEXT ToVulkan(DebugLogKind kind)
+    {
+        var flags = (VkDebugUtilsMessageTypeFlagsEXT)0;
+        if ((kind & DebugLogKind.General) != 0) flags |= VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT;
+        if ((kind & DebugLogKind.Validation) != 0) flags |= VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT;
+        if ((kind & DebugLogKind.Performance) != 0) flags |= VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+        return flags;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static VkBool32 DebugCallback(
+        VkDebugUtilsMessageSeverityFlagsEXT severity,
+        VkDebugUtilsMessageTypeFlagsEXT types,
+        VkDebugUtilsMessengerCallbackDataEXT* pCallbackData,
+        void* pUserData)
+    {
+#if DEBUG
+        if (Debugger.IsAttached)
+        {
+            Debugger.Break();
+        }
+#endif
+        if (GCHandle.FromIntPtr((nint)pUserData).Target is GraphicsManager { _debugLog: { } debugLog })
+        {
+            var level = DebugLogLevel.None;
+            if ((severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT) != 0) level |= DebugLogLevel.Verbose;
+            if ((severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT) != 0) level |= DebugLogLevel.Info;
+            if ((severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) != 0) level |= DebugLogLevel.Warning;
+            if ((severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) != 0) level |= DebugLogLevel.Error;
+
+            var kind = DebugLogKind.None;
+            if ((types & VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT) != 0) kind |= DebugLogKind.General;
+            if ((types & VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT) != 0) kind |= DebugLogKind.Validation;
+            if ((types & VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT) != 0) kind |= DebugLogKind.Performance;
+
+            var message = Marshal.PtrToStringUTF8((nint)pCallbackData->pMessage) ?? string.Empty;
+            if (pCallbackData->objectCount > 0)
+            {
+                message = $"({pCallbackData->pObjects[0].objectType}) {message}";
+            }
+
+            debugLog(level, kind, message);
+        }
+
+        return VK_FALSE;
+    }
 }

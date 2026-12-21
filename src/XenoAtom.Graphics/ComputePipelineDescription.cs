@@ -31,7 +31,7 @@ public readonly struct ComputePipelineDescription
     public PushConstantRangeDescription[] PushConstantRanges { get; init; }
 
     /// <summary>
-    /// This is the requested subgroup size for the compute shader. Must be a power of 2 and be in the range <see cref="GraphicsDeviceFeatures.MinSubgroupSize"/> and <see cref="GraphicsDeviceFeatures.MaxSubgroupSize"/>. Default is 0 means the default subgroup size <see cref="GraphicsDeviceFeatures.SubgroupSize"/>.
+    /// This is the requested subgroup size for the compute shader. Must be a power of 2 and be in the range <see cref="GraphicsAdapter.MinSubgroupSize"/> and <see cref="GraphicsAdapter.MaxSubgroupSize"/>. Default is 0 means the default subgroup size <see cref="GraphicsAdapter.SubgroupSize"/>.
     /// </summary>
     public uint RequestedSubgroupSize { get; init; }
 
