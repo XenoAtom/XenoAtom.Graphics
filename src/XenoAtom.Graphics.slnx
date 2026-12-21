@@ -17,6 +17,7 @@
   </Folder>
   <Project Path="VkCube/VkCube.csproj" />
   <Project Path="XenoAtom.Graphics/XenoAtom.Graphics.csproj" />
+  <Project Path="XenoAtom.Graphics.Benchmarks/XenoAtom.Graphics.Benchmarks.csproj" />
   <Project Path="XenoAtom.Graphics.Tests/XenoAtom.Graphics.Tests.csproj" />
   <Project Path="XenoAtom.Graphics.Utilities/XenoAtom.Graphics.Utilities.csproj" />
 </Solution>
