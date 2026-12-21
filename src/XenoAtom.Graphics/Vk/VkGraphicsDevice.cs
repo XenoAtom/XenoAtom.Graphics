@@ -182,58 +182,58 @@ namespace XenoAtom.Graphics.Vk
             {
                 for (int property = 0; property < props.Length; property++)
                 {
-                    var extensionName = new ReadOnlyMemoryUtf8(properties[property].extensionName);
+                    var extensionName = VulkanUtil.InternName(properties[property].extensionName);
                     if (extensionName == VK_KHR_SWAPCHAIN_EXTENSION_NAME)
                     {
-                        activeExtensions[activeExtensionCount++] = (IntPtr)properties[property].extensionName;
+                        activeExtensions[activeExtensionCount++] = (IntPtr)extensionName.Buffer;
                         requiredDeviceExtensions.Remove(extensionName);
                     }
                     else if (options.PreferStandardClipSpaceYDirection && extensionName == VK_KHR_MAINTENANCE1_EXTENSION_NAME)
                     {
-                        activeExtensions[activeExtensionCount++] = (IntPtr)properties[property].extensionName;
+                        activeExtensions[activeExtensionCount++] = (IntPtr)extensionName.Buffer;
                         requiredDeviceExtensions.Remove(extensionName);
                         _standardClipYDirection = true;
                     }
                     else if (extensionName == VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME)
                     {
-                        activeExtensions[activeExtensionCount++] = (IntPtr)properties[property].extensionName;
+                        activeExtensions[activeExtensionCount++] = (IntPtr)extensionName.Buffer;
                         requiredDeviceExtensions.Remove(extensionName);
                     }
                     else if (extensionName == VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME)
                     {
-                        activeExtensions[activeExtensionCount++] = (IntPtr)properties[property].extensionName;
+                        activeExtensions[activeExtensionCount++] = (IntPtr)extensionName.Buffer;
                         requiredDeviceExtensions.Remove(extensionName);
                     }
                     else if (requiredDeviceExtensions.Remove(extensionName))
                     {
-                        activeExtensions[activeExtensionCount++] = (IntPtr)properties[property].extensionName;
+                        activeExtensions[activeExtensionCount++] = (IntPtr)extensionName.Buffer;
                     }
                     else if (extensionName == VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME)
                     {
                         // Compute Shader extensions (Vulkan 1.3)
-                        activeExtensions[activeExtensionCount++] = (IntPtr)properties[property].extensionName;
+                        activeExtensions[activeExtensionCount++] = (IntPtr)extensionName.Buffer;
                         subgroupSizeControlExtensionFound = true;
                     }
                     else if (extensionName == VK_KHR_MAINTENANCE_4_EXTENSION_NAME)
                     {
                         // Required for the validation layer in 1.2 while it is 1.3.
-                        activeExtensions[activeExtensionCount++] = (IntPtr)properties[property].extensionName;
+                        activeExtensions[activeExtensionCount++] = (IntPtr)extensionName.Buffer;
                     }
                     else if (extensionName == VK_KHR_WORKGROUP_MEMORY_EXPLICIT_LAYOUT_EXTENSION_NAME)
                     {
                         // Required for compute shaders threadgroup memory reinterpret cast.
-                        activeExtensions[activeExtensionCount++] = (IntPtr)properties[property].extensionName;
+                        activeExtensions[activeExtensionCount++] = (IntPtr)extensionName.Buffer;
                         memoryExplicitLayoutExtensionFound = true;
                     }
                     else if (extensionName == VK_KHR_SHADER_SUBGROUP_ROTATE_EXTENSION_NAME)
                     {
                         // Required by subgroup rotate
-                        activeExtensions[activeExtensionCount++] = (IntPtr)properties[property].extensionName;
+                        activeExtensions[activeExtensionCount++] = (IntPtr)extensionName.Buffer;
                         subgroupRotateExtensionFound = true;
                     }
                     else if (extensionName == VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME)
                     {
-                        activeExtensions[activeExtensionCount++] = (IntPtr)properties[property].extensionName;
+                        activeExtensions[activeExtensionCount++] = (IntPtr)extensionName.Buffer;
                         synchronization2ExtensionFound = true;
                     }
                 }

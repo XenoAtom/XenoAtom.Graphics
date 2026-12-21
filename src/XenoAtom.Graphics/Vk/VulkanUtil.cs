@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
 using XenoAtom.Interop;
 using static XenoAtom.Interop.vulkan;
 
@@ -9,6 +12,7 @@ namespace XenoAtom.Graphics.Vk
     internal static unsafe class VulkanUtil
     {
         private static Lazy<bool> s_isVulkanLoaded = new Lazy<bool>(TryLoadVulkan);
+        private static readonly Dictionary<string, ReadOnlyMemoryUtf8> s_internedNames = new();
         
         public static VkPipelineStageFlags ToVkPipelineStage(GraphicsPipelineStage stage)
         {
@@ -42,6 +46,30 @@ namespace XenoAtom.Graphics.Vk
             }
         }
 
+        /// <summary>
+        /// Gets a copy of a null-terminated name in native memory: the arrays filled by Vulkan are managed, and their content
+        /// moves with the GC. A copy is made once per name and lives as long as the process.
+        /// </summary>
+        public static ReadOnlyMemoryUtf8 InternName(byte* namePtr)
+        {
+            ReadOnlySpan<byte> name = MemoryMarshal.CreateReadOnlySpanFromNullTerminated(namePtr);
+
+            lock (s_internedNames)
+            {
+                var key = Encoding.UTF8.GetString(name);
+                if (!s_internedNames.TryGetValue(key, out var internedName))
+                {
+                    var buffer = (byte*)NativeMemory.Alloc((nuint)name.Length + 1);
+                    name.CopyTo(new Span<byte>(buffer, name.Length));
+                    buffer[name.Length] = 0;
+                    internedName = new ReadOnlyMemoryUtf8(buffer, name.Length);
+                    s_internedNames.Add(key, internedName);
+                }
+
+                return internedName;
+            }
+        }
+
         public static ReadOnlyMemoryUtf8[] EnumerateInstanceLayers()
         {
             uint propCount = 0;
@@ -60,7 +88,7 @@ namespace XenoAtom.Graphics.Vk
             {
                 fixed (byte* layerNamePtr = props[i].layerName)
                 {
-                    ret[i] = new ReadOnlyMemoryUtf8(layerNamePtr);
+                    ret[i] = InternName(layerNamePtr);
                 }
             }
 
@@ -97,7 +125,7 @@ namespace XenoAtom.Graphics.Vk
             {
                 fixed (byte* extensionNamePtr = props[i].extensionName)
                 {
-                    ret[i] = new ReadOnlyMemoryUtf8(extensionNamePtr);
+                    ret[i] = InternName(extensionNamePtr);
                 }
             }
 
