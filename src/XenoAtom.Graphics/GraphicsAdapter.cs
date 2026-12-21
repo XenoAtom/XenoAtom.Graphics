@@ -52,7 +52,7 @@ public abstract class GraphicsAdapter : GraphicsObject
     public abstract string VendorName { get; }
 
     /// <summary>
-    /// Gets the version of the API supported by this adapter.
+    /// Gets the version of Vulkan supported by this adapter (major, minor and patch).
     /// </summary>
     public abstract ref readonly GraphicsVersion ApiVersion { get; }
 

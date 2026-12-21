@@ -87,8 +87,8 @@ internal sealed unsafe class VkGraphicsAdapter : GraphicsAdapter
         VendorId = deviceProps.properties.vendorID;
         DeviceId = deviceProps.properties.deviceID;
 
-        VkConformanceVersion conforming = driverProps.conformanceVersion;
-        _apiVersion = new(conforming.major, conforming.minor, conforming.subminor, conforming.patch);
+        var vkApiVersion = new VkVersion(deviceProps.properties.apiVersion);
+        _apiVersion = new((int)vkApiVersion.Major, (int)vkApiVersion.Minor, (int)vkApiVersion.Patch, 0);
 
         var vkDriverVersion = new VkVersion(deviceProps.properties.driverVersion);
         _driverVersion = new(vkDriverVersion.Major, vkDriverVersion.Minor, vkDriverVersion.Patch, 0);
