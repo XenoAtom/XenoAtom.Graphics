@@ -184,25 +184,6 @@ namespace XenoAtom.Graphics.Tests
         }
 
         [TestMethod]
-        public void MapThenUpdate_Fails()
-        {
-            if (GD.BackendType == GraphicsBackend.Vulkan)
-            {
-                return; // TODO
-            }
-
-            if (GD.BackendType == GraphicsBackend.Metal)
-            {
-                return; // TODO
-            }
-
-            DeviceBuffer buffer = GD.CreateBuffer(new BufferDescription(1024, BufferUsage.Staging));
-            MappedResourceView<int> view = GD.Map<int>(buffer, MapMode.ReadWrite);
-            int[] data = Enumerable.Range(0, 256).Select(i => 2 * i).ToArray();
-            Assert.Throws<GraphicsException>(() => GD.UpdateBuffer(buffer, 0, data));
-        }
-
-        [TestMethod]
         public void Map_MultipleTimes_Succeeds()
         {
             DeviceBuffer buffer = GD.CreateBuffer(new BufferDescription(1024, BufferUsage.Staging));
@@ -215,24 +196,6 @@ namespace XenoAtom.Graphics.Tests
             GD.Unmap(buffer);
             GD.Unmap(buffer);
             GD.Unmap(buffer);
-        }
-
-        [TestMethod]
-        public void Map_DifferentMode_Fails()
-        {
-            if (GD.BackendType == GraphicsBackend.Vulkan)
-            {
-                return; // TODO
-            }
-
-            if (GD.BackendType == GraphicsBackend.Metal)
-            {
-                return; // TODO
-            }
-
-            DeviceBuffer buffer = GD.CreateBuffer(new BufferDescription(1024, BufferUsage.Staging));
-            MappedResource map = GD.Map(buffer, MapMode.Read);
-            Assert.Throws<GraphicsException>(() => GD.Map(buffer, MapMode.Write));
         }
 
         [TestMethod]

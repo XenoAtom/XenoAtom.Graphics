@@ -48,7 +48,6 @@ namespace XenoAtom.Graphics
         /// the target <see cref="Texture"/>.</param>
         public FramebufferAttachmentDescription(Texture target, uint arrayLayer, uint mipLevel)
         {
-#if VALIDATE_USAGE
             uint effectiveArrayLayers = target.ArrayLayers;
             if ((target.Usage & TextureUsage.Cubemap) != 0)
             {
@@ -65,7 +64,6 @@ namespace XenoAtom.Graphics
                 throw new GraphicsException(
                     $"{nameof(mipLevel)} must be less than {nameof(target)}.{nameof(Texture.MipLevels)}.");
             }
-#endif
             Target = target;
             ArrayLayer = arrayLayer;
             MipLevel = mipLevel;

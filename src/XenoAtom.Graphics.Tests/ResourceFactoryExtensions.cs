@@ -50,7 +50,6 @@ public static class ResourceFactoryExtensions
         in ShaderDescription fragmentShaderDescription,
         CrossCompileOptions options)
     {
-        GraphicsBackend backend = device.BackendType;
         return new Shader[]
         {
                 device.CreateShader(vertexShaderDescription),
@@ -90,7 +89,6 @@ public static class ResourceFactoryExtensions
         in ShaderDescription computeShaderDescription,
         CrossCompileOptions options)
     {
-        GraphicsBackend backend = device.BackendType;
         return device.CreateShader(computeShaderDescription);
     }
 

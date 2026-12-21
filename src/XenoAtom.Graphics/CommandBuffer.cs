@@ -30,10 +30,8 @@ namespace XenoAtom.Graphics
         private CommandBufferState _previousState;
         private CommandBufferState _state;
 
-#if VALIDATE_USAGE
         private DeviceBuffer? _indexBuffer;
         private IndexFormat _indexFormat;
-#endif
 
         internal CommandBuffer(CommandBufferPool pool) : base(pool.Device)
         {
@@ -45,9 +43,7 @@ namespace XenoAtom.Graphics
             _framebuffer = null;
             _graphicsPipeline = null;
             _computePipeline = null;
-#if VALIDATE_USAGE
             _indexBuffer = null;
-#endif
         }
 
 
@@ -186,13 +182,11 @@ namespace XenoAtom.Graphics
         /// </param>
         public void SetVertexBuffer(uint index, DeviceBuffer buffer, uint offset)
         {
-#if VALIDATE_USAGE
             if ((buffer.Usage & BufferUsage.VertexBuffer) == 0)
             {
                 throw new GraphicsException(
                     $"Buffer cannot be bound as a vertex buffer because it was not created with BufferUsage.VertexBuffer.");
             }
-#endif
             SetVertexBufferCore(index, buffer, offset);
         }
 
@@ -219,7 +213,6 @@ namespace XenoAtom.Graphics
         /// </param>
         public void SetIndexBuffer(DeviceBuffer buffer, IndexFormat format, uint offset)
         {
-#if VALIDATE_USAGE
             if ((buffer.Usage & BufferUsage.IndexBuffer) == 0)
             {
                 throw new GraphicsException(
@@ -227,7 +220,6 @@ namespace XenoAtom.Graphics
             }
             _indexBuffer = buffer;
             _indexFormat = format;
-#endif
             SetIndexBufferCore(buffer, format, offset);
         }
 
@@ -274,7 +266,6 @@ namespace XenoAtom.Graphics
         /// <see cref="GraphicsDevice.StructuredBufferMinOffsetAlignment"/>, depending on the kind of resource.</param>
         public void SetGraphicsResourceSet(uint slot, ResourceSet rs, uint dynamicOffsetsCount, ref uint dynamicOffsets)
         {
-#if VALIDATE_USAGE
             if (_graphicsPipeline == null)
             {
                 throw new GraphicsException($"A graphics Pipeline must be active before {nameof(SetGraphicsResourceSet)} can be called.");
@@ -337,7 +328,6 @@ namespace XenoAtom.Graphics
                 }
             }
 
-#endif
             SetGraphicsResourceSetCore(slot, rs, dynamicOffsetsCount, ref dynamicOffsets);
         }
 
@@ -388,7 +378,6 @@ namespace XenoAtom.Graphics
         /// <see cref="GraphicsDevice.StructuredBufferMinOffsetAlignment"/>, depending on the kind of resource.</param>
         public unsafe void SetComputeResourceSet(uint slot, ResourceSet rs, uint dynamicOffsetsCount, ref uint dynamicOffsets)
         {
-#if VALIDATE_USAGE
             if (_computePipeline == null)
             {
                 throw new GraphicsException($"A compute Pipeline must be active before {nameof(SetComputeResourceSet)} can be called.");
@@ -419,7 +408,6 @@ namespace XenoAtom.Graphics
                         $"Failed to bind ResourceSet to slot {slot}. Resource element {i} was of the incorrect type. The bound Pipeline expects {pipelineKind}, but the ResourceSet contained {setKind}.");
                 }
             }
-#endif
             SetComputeResourceSetCore(slot, rs, dynamicOffsetsCount, ref dynamicOffsets);
         }
 
@@ -463,7 +451,6 @@ namespace XenoAtom.Graphics
         /// <param name="clearColor">The value to clear the target to.</param>
         public void ClearColorTarget(uint index, RgbaFloat clearColor)
         {
-#if VALIDATE_USAGE
             if (_framebuffer == null)
             {
                 throw new GraphicsException($"Cannot use {nameof(ClearColorTarget)}. There is no Framebuffer bound.");
@@ -473,7 +460,6 @@ namespace XenoAtom.Graphics
                 throw new GraphicsException(
                     "ClearColorTarget index must be less than the current Framebuffer's color target count.");
             }
-#endif
             ClearColorTargetCore(index, clearColor);
         }
 
@@ -505,7 +491,6 @@ namespace XenoAtom.Graphics
         /// <param name="stencil">The value to clear the stencil buffer to.</param>
         public void ClearDepthStencil(float depth, byte stencil)
         {
-#if VALIDATE_USAGE
             if (_framebuffer == null)
             {
                 throw new GraphicsException($"Cannot use {nameof(ClearDepthStencil)}. There is no Framebuffer bound.");
@@ -515,7 +500,6 @@ namespace XenoAtom.Graphics
                 throw new GraphicsException(
                     "The current Framebuffer has no depth target, so ClearDepthStencil cannot be used.");
             }
-#endif
 
             ClearDepthStencilCore(depth, stencil);
         }
@@ -653,7 +637,6 @@ namespace XenoAtom.Graphics
             ValidateIndexBuffer(indexCount);
             PreDrawValidation();
 
-#if VALIDATE_USAGE
             if (!Device.Features.DrawBaseVertex && vertexOffset != 0)
             {
                 throw new GraphicsException("Drawing with a non-zero base vertex is not supported on this device.");
@@ -662,7 +645,6 @@ namespace XenoAtom.Graphics
             {
                 throw new GraphicsException("Drawing with a non-zero base instance is not supported on this device.");
             }
-#endif
             DrawIndexedCore(indexCount, instanceCount, indexStart, vertexOffset, instanceStart);
         }
 
@@ -731,7 +713,6 @@ namespace XenoAtom.Graphics
         /// <param name="stride"></param>
         protected abstract void DrawIndexedIndirectCore(DeviceBuffer indirectBuffer, uint offset, uint drawCount, uint stride);
 
-        [Conditional("VALIDATE_USAGE")]
         private static void ValidateIndirectOffset(uint offset)
         {
             if ((offset % 4) != 0)
@@ -740,7 +721,6 @@ namespace XenoAtom.Graphics
             }
         }
 
-        [Conditional("VALIDATE_USAGE")]
         private void ValidateDrawIndirectSupport()
         {
             if (!Device.Features.DrawIndirect)
@@ -749,7 +729,6 @@ namespace XenoAtom.Graphics
             }
         }
 
-        [Conditional("VALIDATE_USAGE")]
         private static void ValidateIndirectBuffer(DeviceBuffer indirectBuffer)
         {
             if ((indirectBuffer.Usage & BufferUsage.IndirectBuffer) != BufferUsage.IndirectBuffer)
@@ -759,7 +738,6 @@ namespace XenoAtom.Graphics
             }
         }
 
-        [Conditional("VALIDATE_USAGE")]
         private static void ValidateIndirectStride(uint stride, int argumentSize)
         {
             if (stride < argumentSize || ((stride % 4) != 0))
@@ -809,7 +787,6 @@ namespace XenoAtom.Graphics
         /// (<see cref="Texture.SampleCount"/> == 1).</param>
         public void ResolveTexture(Texture source, Texture destination)
         {
-#if VALIDATE_USAGE
             if (source.SampleCount == TextureSampleCount.Count1)
             {
                 throw new GraphicsException(
@@ -820,7 +797,6 @@ namespace XenoAtom.Graphics
                 throw new GraphicsException(
                     $"The {nameof(destination)} parameter of {nameof(ResolveTexture)} must be a non-multisample texture. Instead, it is a texture with {FormatHelpers.GetSampleCountUInt32(source.SampleCount)} samples.");
             }
-#endif
 
             ResolveTextureCore(source, destination);
         }
@@ -977,8 +953,6 @@ namespace XenoAtom.Graphics
         /// <param name="sizeInBytes">The number of bytes to copy.</param>
         public void CopyBuffer(DeviceBuffer source, uint sourceOffset, DeviceBuffer destination, uint destinationOffset, uint sizeInBytes)
         {
-#if VALIDATE_USAGE
-#endif
             if (sizeInBytes == 0)
             {
                 return;
@@ -1006,7 +980,6 @@ namespace XenoAtom.Graphics
             uint effectiveSrcArrayLayers = (source.Usage & TextureUsage.Cubemap) != 0
                 ? source.ArrayLayers * 6
                 : source.ArrayLayers;
-#if VALIDATE_USAGE
             uint effectiveDstArrayLayers = (destination.Usage & TextureUsage.Cubemap) != 0
                 ? destination.ArrayLayers * 6
                 : destination.ArrayLayers;
@@ -1017,7 +990,6 @@ namespace XenoAtom.Graphics
             {
                 throw new GraphicsException("Source and destination Textures are not compatible to be copied.");
             }
-#endif
 
             for (uint level = 0; level < source.MipLevels; level++)
             {
@@ -1039,7 +1011,6 @@ namespace XenoAtom.Graphics
         /// <param name="arrayLayer">The array layer to copy.</param>
         public void CopyTexture(Texture source, Texture destination, uint mipLevel, uint arrayLayer)
         {
-#if VALIDATE_USAGE
             uint effectiveSrcArrayLayers = (source.Usage & TextureUsage.Cubemap) != 0
                 ? source.ArrayLayers * 6
                 : source.ArrayLayers;
@@ -1057,7 +1028,6 @@ namespace XenoAtom.Graphics
                 throw new GraphicsException(
                     $"{nameof(mipLevel)} and {nameof(arrayLayer)} must be less than the given Textures' mip level count and array layer count.");
             }
-#endif
 
             Util.GetMipDimensions(source, mipLevel, out uint width, out uint height, out uint depth);
             CopyTexture(
@@ -1098,7 +1068,6 @@ namespace XenoAtom.Graphics
             uint width, uint height, uint depth,
             uint layerCount)
         {
-#if VALIDATE_USAGE
             if (width == 0 || height == 0 || depth == 0)
             {
                 throw new GraphicsException($"The given copy region is empty.");
@@ -1145,7 +1114,6 @@ namespace XenoAtom.Graphics
             {
                 throw new GraphicsException($"An invalid mip range was given for the destination Texture.");
             }
-#endif
             CopyTextureCore(
                 source,
                 srcX, srcY, srcZ,
@@ -1268,10 +1236,8 @@ namespace XenoAtom.Graphics
         /// <param name="color">An optional color used for the marker.</param>
         public abstract void InsertDebugMarker(ReadOnlySpanUtf8 name, in RgbaFloat color = default);
 
-        [Conditional("VALIDATE_USAGE")]
         private void ValidateIndexBuffer(uint indexCount)
         {
-#if VALIDATE_USAGE
             if (_indexBuffer == null)
             {
                 throw new GraphicsException($"An index buffer must be bound before {nameof(CommandBuffer)}.{nameof(DrawIndexed)} can be called.");
@@ -1284,13 +1250,10 @@ namespace XenoAtom.Graphics
                 throw new GraphicsException(
                     $"The active index buffer does not contain enough data to satisfy the given draw command. {bytesNeeded} bytes are needed, but the buffer only contains {_indexBuffer.SizeInBytes}.");
             }
-#endif
         }
 
-        [Conditional("VALIDATE_USAGE")]
         private void PreDrawValidation()
         {
-#if VALIDATE_USAGE
 
             if (_graphicsPipeline == null)
             {
@@ -1304,7 +1267,6 @@ namespace XenoAtom.Graphics
             {
                 throw new GraphicsException($"The {nameof(OutputDescription)} of the current graphics {nameof(Pipeline)} is not compatible with the current {nameof(Framebuffer)}.");
             }
-#endif
         }
     }
 }

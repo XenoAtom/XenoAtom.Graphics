@@ -51,12 +51,10 @@ namespace XenoAtom.Graphics
         internal int AddReference()
         {
             int ret = Interlocked.Increment(ref _refCount);
-#if VALIDATE_USAGE
             if (ret == 0)
             {
                 throw new GraphicsException("An attempt was made to reference a disposed resource.");
             }
-#endif
             return ret;
         }
 

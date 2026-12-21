@@ -27,7 +27,7 @@ namespace XenoAtom.Graphics.Vk
         public readonly object GraphicsQueueLock = new object();
 
         private readonly ConcurrentDictionary<VkFormat, VkFilter> _filters = new ConcurrentDictionary<VkFormat, VkFilter>();
-        private readonly GraphicsDeviceBackendInfoVulkan _vulkanInfo;
+        private readonly VulkanDeviceInfo _vulkanInfo;
 
         private const int SharedCommandPoolCount = 4;
         private readonly Stack<SharedCommandPool> _sharedGraphicsCommandPools = new Stack<SharedCommandPool>();
@@ -51,12 +51,6 @@ namespace XenoAtom.Graphics.Vk
 
         public ref readonly VkPhysicalDeviceMemoryProperties PhysicalDeviceMemProperties => ref Adapter.PhysicalDeviceMemProperties;
 
-        public override GraphicsBackend BackendType => GraphicsBackend.Vulkan;
-
-        public override bool IsUvOriginTopLeft => true;
-
-        public override bool IsDepthRangeZeroToOne => true;
-
         public override bool IsClipSpaceYInverted => !_standardClipYDirection;
 
         /// <summary>
@@ -76,7 +70,7 @@ namespace XenoAtom.Graphics.Vk
 
 
         public override GraphicsDeviceFeatures Features { get; }
-        public override GraphicsDeviceBackendInfo BackendInfo => _vulkanInfo;
+        public override VulkanDeviceInfo VulkanInfo => _vulkanInfo;
 
         public VkInstance VkInstance => _vkInstance;
 
@@ -86,10 +80,8 @@ namespace XenoAtom.Graphics.Vk
         public uint MainQueueFamilyIndex => _mainQueueFamilyIndex;
         public VkDeviceMemoryManager MemoryManager => _memoryManager;
         public VkDescriptorPoolManager DescriptorPoolManager => _descriptorPoolManager;
-        //public PFN_vkCreateMetalSurfaceEXT CreateMetalSurfaceEXT => _createMetalSurfaceEXT;
 
         public readonly PFN_vkQueuePresentKHR _vkQueuePresentKHR;
-        //private readonly PFN_vkCreateMetalSurfaceEXT _createMetalSurfaceEXT;
 
         public readonly PFN_vkAcquireNextImageKHR vkAcquireNextImageKHR;
         public readonly PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR vkGetPhysicalDeviceSurfaceCapabilitiesKHR;
@@ -414,7 +406,7 @@ namespace XenoAtom.Graphics.Vk
             _vkGetInstanceProcAddr = vkGetInstanceProcAddr<PFN_vkGetInstanceProcAddr>(_vkInstance);
             _vkGetDeviceProcAddr = vkGetDeviceProcAddr<PFN_vkGetDeviceProcAddr>(_vkDevice);
 
-            _vulkanInfo = new GraphicsDeviceBackendInfoVulkan(this);
+            _vulkanInfo = new VulkanDeviceInfo(this);
 
             PointSampler = CreateSampler(SamplerDescription.Point);
             LinearSampler = CreateSampler(SamplerDescription.Linear);

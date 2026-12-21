@@ -131,8 +131,8 @@ namespace XenoAtom.Graphics.Tests
                 new VertexLayoutDescription[]
                 {
                     new VertexLayoutDescription(
-                        new VertexElementDescription("Position", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float2),
-                        new VertexElementDescription("Color_UInt", VertexElementSemantic.TextureCoordinate, VertexElementFormat.UInt4))
+                        new VertexElementDescription("Position", VertexElementFormat.Float2),
+                        new VertexElementDescription("Color_UInt", VertexElementFormat.UInt4))
                 },
                 TestShaders.LoadVertexFragment(GD, "UIntVertexAttribs"));
 
@@ -175,8 +175,8 @@ namespace XenoAtom.Graphics.Tests
                 new VertexLayoutDescription[]
                 {
                     new VertexLayoutDescription(
-                        new VertexElementDescription("Position", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float2),
-                        new VertexElementDescription("Color_UInt", VertexElementSemantic.TextureCoordinate, VertexElementFormat.UInt4))
+                        new VertexElementDescription("Position", VertexElementFormat.Float2),
+                        new VertexElementDescription("Color_UInt", VertexElementFormat.UInt4))
                 },
                 TestShaders.LoadVertexFragment(GD, "UIntVertexAttribs"));
 

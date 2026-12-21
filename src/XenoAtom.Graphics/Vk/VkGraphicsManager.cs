@@ -23,7 +23,6 @@ internal sealed unsafe class VkGraphicsManager : GraphicsManager
 
     public VkInstance Instance => _instance;
 
-    public readonly PFN_vkCreateMetalSurfaceEXT vkCreateMetalSurfaceEXT;
 
     public readonly PFN_vkGetPhysicalDeviceSurfaceSupportKHR vkGetPhysicalDeviceSurfaceSupportKHR;
 
@@ -116,12 +115,8 @@ internal sealed unsafe class VkGraphicsManager : GraphicsManager
                 _surfaceExtensions.Add(VK_KHR_WIN32_SURFACE_EXTENSION_NAME);
             }
         }
-        else if (OperatingSystem.IsLinux() || OperatingSystem.IsAndroid())
+        else if (OperatingSystem.IsLinux())
         {
-            if (availableInstanceExtensions.Contains(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME))
-            {
-                _surfaceExtensions.Add(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME);
-            }
             if (availableInstanceExtensions.Contains(VK_KHR_XLIB_SURFACE_EXTENSION_NAME))
             {
                 _surfaceExtensions.Add(VK_KHR_XLIB_SURFACE_EXTENSION_NAME);
@@ -129,13 +124,6 @@ internal sealed unsafe class VkGraphicsManager : GraphicsManager
             if (availableInstanceExtensions.Contains(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME))
             {
                 _surfaceExtensions.Add(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME);
-            }
-        }
-        else if (OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
-        {
-            if (availableInstanceExtensions.Contains(VK_EXT_METAL_SURFACE_EXTENSION_NAME))
-            {
-                _surfaceExtensions.Add(VK_EXT_METAL_SURFACE_EXTENSION_NAME);
             }
         }
 
@@ -260,10 +248,6 @@ internal sealed unsafe class VkGraphicsManager : GraphicsManager
         }
 
 
-        if (HasSurfaceExtension(VK_EXT_METAL_SURFACE_EXTENSION_NAME))
-        {
-            vkCreateMetalSurfaceEXT = vkGetInstanceProcAddr<PFN_vkCreateMetalSurfaceEXT>(_instance);
-        }
 
         // ---------------------------------------------------------------
         // Create PhysicalDevice

@@ -68,8 +68,8 @@ namespace XenoAtom.Graphics.Tests
                 new VertexLayoutDescription[]
                 {
                     new VertexLayoutDescription(
-                        new VertexElementDescription("Position", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float2),
-                        new VertexElementDescription("Color_UInt", VertexElementSemantic.TextureCoordinate, VertexElementFormat.UInt4))
+                        new VertexElementDescription("Position", VertexElementFormat.Float2),
+                        new VertexElementDescription("Color_UInt", VertexElementFormat.UInt4))
                 },
                 TestShaders.LoadVertexFragment(GD, "UIntVertexAttribs"));
 
@@ -165,7 +165,7 @@ namespace XenoAtom.Graphics.Tests
             {
                 uint x = (uint)vertex.Position.X;
                 uint y = (uint)vertex.Position.Y;
-                if (!GD.IsUvOriginTopLeft || GD.IsClipSpaceYInverted)
+                if (GD.IsClipSpaceYInverted)
                 {
                     y = framebuffer.Height - y - 1;
                 }
@@ -204,8 +204,8 @@ namespace XenoAtom.Graphics.Tests
                 new VertexLayoutDescription[]
                 {
                     new VertexLayoutDescription(
-                        new VertexElementDescription("Position", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float2),
-                        new VertexElementDescription("Color", VertexElementSemantic.TextureCoordinate, VertexElementFormat.UShort4_Norm))
+                        new VertexElementDescription("Position", VertexElementFormat.Float2),
+                        new VertexElementDescription("Color", VertexElementFormat.UShort4_Norm))
                 },
                 TestShaders.LoadVertexFragment(GD, "U16NormVertexAttribs"));
 
@@ -285,7 +285,7 @@ namespace XenoAtom.Graphics.Tests
             {
                 uint x = (uint)vertex.Position.X;
                 uint y = (uint)vertex.Position.Y;
-                if (!GD.IsUvOriginTopLeft || GD.IsClipSpaceYInverted)
+                if (GD.IsClipSpaceYInverted)
                 {
                     y = framebuffer.Height - y - 1;
                 }
@@ -349,8 +349,8 @@ namespace XenoAtom.Graphics.Tests
                 new VertexLayoutDescription[]
                 {
                     new VertexLayoutDescription(
-                        new VertexElementDescription("Position", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float2),
-                        new VertexElementDescription("Color_UInt", VertexElementSemantic.TextureCoordinate, VertexElementFormat.UShort4))
+                        new VertexElementDescription("Position", VertexElementFormat.Float2),
+                        new VertexElementDescription("Color_UInt", VertexElementFormat.UShort4))
                 },
                 TestShaders.LoadVertexFragment(GD, "U16VertexAttribs"));
 
@@ -434,7 +434,7 @@ namespace XenoAtom.Graphics.Tests
             {
                 uint x = (uint)vertex.Position.X;
                 uint y = (uint)vertex.Position.Y;
-                if (!GD.IsUvOriginTopLeft || GD.IsClipSpaceYInverted)
+                if (GD.IsClipSpaceYInverted)
                 {
                     y = framebuffer.Height - y - 1;
                 }
@@ -474,8 +474,8 @@ namespace XenoAtom.Graphics.Tests
                 new VertexLayoutDescription[]
                 {
                     new VertexLayoutDescription(
-                        new VertexElementDescription("Position", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float2),
-                        new VertexElementDescription("Color_Half", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Half4))
+                        new VertexElementDescription("Position", VertexElementFormat.Float2),
+                        new VertexElementDescription("Color_Half", VertexElementFormat.Half4))
                 },
                 TestShaders.LoadVertexFragment(GD, "F16VertexAttribs"));
 
@@ -591,7 +591,7 @@ namespace XenoAtom.Graphics.Tests
                 VertexCPU_UShort vertex = vertices[i];
                 uint x = (uint)vertex.Position.X;
                 uint y = (uint)vertex.Position.Y;
-                if (!GD.IsUvOriginTopLeft || GD.IsClipSpaceYInverted)
+                if (GD.IsClipSpaceYInverted)
                 {
                     y = framebuffer.Height - y - 1;
                 }
@@ -641,7 +641,7 @@ namespace XenoAtom.Graphics.Tests
                 new VertexLayoutDescription[]
                 {
                     new VertexLayoutDescription(
-                        new VertexElementDescription("Position", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float2))
+                        new VertexElementDescription("Position", VertexElementFormat.Float2))
                 },
                 TestShaders.LoadVertexFragment(GD, "TexturedPoints"));
 
@@ -724,7 +724,7 @@ namespace XenoAtom.Graphics.Tests
             {
                 uint x = (uint)vertex.X;
                 uint y = (uint)vertex.Y;
-                if (!GD.IsUvOriginTopLeft || GD.IsClipSpaceYInverted)
+                if (GD.IsClipSpaceYInverted)
                 {
                     y = framebuffer.Height - y - 1;
                 }
@@ -752,8 +752,7 @@ namespace XenoAtom.Graphics.Tests
             DeviceBuffer buffer = GD.CreateBuffer(new BufferDescription(
                 vertexSize * 4,
                 BufferUsage.StructuredBufferReadWrite,
-                vertexSize,
-                true));
+                vertexSize));
 
             ResourceLayout computeLayout = GD.CreateResourceLayout(new ResourceLayoutDescription(
                 new ResourceLayoutElementDescription("OutputVertices", ResourceKind.StructuredBufferReadWrite, ShaderStages.Compute)));
@@ -1039,10 +1038,10 @@ namespace XenoAtom.Graphics.Tests
                 new VertexLayoutDescription[]
                 {
                     new VertexLayoutDescription(
-                        new VertexElementDescription("A_V3", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float3),
-                        new VertexElementDescription("B_V4", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float4),
-                        new VertexElementDescription("C_V2", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float2),
-                        new VertexElementDescription("D_V4", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float4)
+                        new VertexElementDescription("A_V3", VertexElementFormat.Float3),
+                        new VertexElementDescription("B_V4", VertexElementFormat.Float4),
+                        new VertexElementDescription("C_V2", VertexElementFormat.Float2),
+                        new VertexElementDescription("D_V4", VertexElementFormat.Float4)
                     )
                 },
                 TestShaders.LoadVertexFragment(GD, "VertexLayoutTestShader"));
@@ -1355,8 +1354,7 @@ namespace XenoAtom.Graphics.Tests
             using var buffer = GD.CreateBuffer(new BufferDescription(
                 vertexSize * (uint)vertices.Length,
                 BufferUsage.StructuredBufferReadOnly,
-                vertexSize,
-                true));
+                vertexSize));
             GD.UpdateBuffer(buffer, 0, vertices);
 
             using var graphicsLayout = GD.CreateResourceLayout(new ResourceLayoutDescription(
@@ -1467,8 +1465,7 @@ namespace XenoAtom.Graphics.Tests
             using var buffer = GD.CreateBuffer(new BufferDescription(
                 vertexSize * (uint)vertices.Length,
                 BufferUsage.StructuredBufferReadOnly,
-                vertexSize,
-                true));
+                vertexSize));
             GD.UpdateBuffer(buffer, 0, vertices);
 
             using var graphicsLayout = GD.CreateResourceLayout(new ResourceLayoutDescription(

@@ -1,4 +1,3 @@
-#if !EXCLUDE_VULKAN_BACKEND
 using System;
 using System.Collections.ObjectModel;
 using XenoAtom.Graphics.Vk;
@@ -8,28 +7,17 @@ using static XenoAtom.Interop.vulkan;
 namespace XenoAtom.Graphics
 {
     /// <summary>
-    /// Exposes device specific backend info.
+    /// Exposes the native Vulkan handles and information of a <see cref="GraphicsDevice"/>, for interoperation with other Vulkan code.
+    /// The handles are owned by the device.
     /// </summary>
-    public abstract class GraphicsDeviceBackendInfo
-    {
-        internal GraphicsDeviceBackendInfo()
-        {
-        }
-    }
-
-    /// <summary>
-    /// Exposes Vulkan-specific functionality,
-    /// useful for interoperating with native components which interface directly with Vulkan.
-    /// Can only be used on <see cref="GraphicsBackend.Vulkan"/>.
-    /// </summary>
-    public class GraphicsDeviceBackendInfoVulkan : GraphicsDeviceBackendInfo
+    public sealed class VulkanDeviceInfo
     {
         private readonly VkGraphicsDevice _gd;
         private readonly Lazy<ReadOnlyCollection<ReadOnlyMemoryUtf8>> _instanceLayers;
         private readonly ReadOnlyCollection<ReadOnlyMemoryUtf8> _instanceExtensions;
         private readonly Lazy<ReadOnlyCollection<ExtensionProperties>> _deviceExtensions;
 
-        internal GraphicsDeviceBackendInfoVulkan(VkGraphicsDevice gd)
+        internal VulkanDeviceInfo(VkGraphicsDevice gd)
         {
             _gd = gd;
             _instanceLayers = new Lazy<ReadOnlyCollection<ReadOnlyMemoryUtf8>>(() => new ReadOnlyCollection<ReadOnlyMemoryUtf8>(VulkanUtil.EnumerateInstanceLayers()));
@@ -159,15 +147,15 @@ namespace XenoAtom.Graphics
         private unsafe ReadOnlyCollection<ExtensionProperties> EnumerateDeviceExtensions()
         {
             VkExtensionProperties[] vkProps = _gd.GetDeviceExtensionProperties();
-            ExtensionProperties[] veldridProps = new ExtensionProperties[vkProps.Length];
+            ExtensionProperties[] properties = new ExtensionProperties[vkProps.Length];
 
             for (int i = 0; i < vkProps.Length; i++)
             {
                 VkExtensionProperties prop = vkProps[i];
-                veldridProps[i] = new ExtensionProperties(Util.GetString(prop.extensionName), prop.specVersion);
+                properties[i] = new ExtensionProperties(Util.GetString(prop.extensionName), prop.specVersion);
             }
 
-            return new ReadOnlyCollection<ExtensionProperties>(veldridProps);
+            return new ReadOnlyCollection<ExtensionProperties>(properties);
         }
 
         public readonly struct ExtensionProperties
@@ -188,4 +176,3 @@ namespace XenoAtom.Graphics
         }
     }
 }
-#endif

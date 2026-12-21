@@ -12,9 +12,7 @@ namespace XenoAtom.Graphics
         internal Pipeline(GraphicsDevice device, in GraphicsPipelineDescription graphicsDescription)
             : this(device, graphicsDescription.ResourceLayouts)
         {
-#if VALIDATE_USAGE
             GraphicsOutputDescription = graphicsDescription.Outputs;
-#endif
         }
 
         internal Pipeline(GraphicsDevice device, in ComputePipelineDescription computeDescription)
@@ -23,9 +21,7 @@ namespace XenoAtom.Graphics
 
         internal Pipeline(GraphicsDevice device, ResourceLayout[] resourceLayouts) : base(device)
         {
-#if VALIDATE_USAGE
             ResourceLayouts = Util.ShallowClone(resourceLayouts);
-#endif
         }
 
         /// <summary>
@@ -42,9 +38,7 @@ namespace XenoAtom.Graphics
         /// </summary>
         public abstract bool IsComputePipeline { get; }
 
-#if VALIDATE_USAGE
         internal OutputDescription GraphicsOutputDescription { get; }
         internal ResourceLayout[] ResourceLayouts { get; }
-#endif
     }
 }

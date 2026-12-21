@@ -22,7 +22,7 @@ namespace XenoAtom.Graphics
         public DebugLogDelegate DebugLog;
 
         /// <summary>
-        /// Flags used to log messages from the graphics backend. Default is <see cref="DebugLogLevel.Error"/> and <see cref="DebugLogLevel.Warning"/>.
+        /// Flags used to log messages from the library and the Vulkan validation layers. Default is <see cref="DebugLogLevel.Error"/> and <see cref="DebugLogLevel.Warning"/>.
         /// </summary>
         public DebugLogLevel DebugLogLevel;
 
@@ -32,7 +32,7 @@ namespace XenoAtom.Graphics
         public DebugLogKind DebugLogKind;
         
         /// <summary>
-        /// Options for the Vulkan backend.
+        /// Options for the Vulkan instance.
         /// </summary>
         public VulkanManagerOptions VulkanOptions;
         
@@ -62,7 +62,7 @@ namespace XenoAtom.Graphics
         /// </summary>
         /// <param name="debug">A boolean indicating whether the <see cref="GraphicsManager"/> will support debug features.</param>
         /// <param name="debugLog">Logger used when <see cref="Debug"/> is true.</param>
-        /// <param name="debugLogLevel">Flags used to log messages from the graphics backend</param>
+        /// <param name="debugLogLevel">Flags used to log messages from the library and the Vulkan validation layers</param>
         /// <param name="debugLogKind">Indicates the kind of debug messages that should be logged.</param>
         public GraphicsManagerOptions(bool debug, DebugLogDelegate debugLog, DebugLogLevel debugLogLevel, DebugLogKind debugLogKind)
         {

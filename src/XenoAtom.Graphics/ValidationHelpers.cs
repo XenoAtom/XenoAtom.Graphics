@@ -4,10 +4,8 @@ namespace XenoAtom.Graphics
 {
     internal static class ValidationHelpers
     {
-        [Conditional("VALIDATE_USAGE")]
         internal static void ValidateResourceSet(GraphicsDevice gd, in ResourceSetDescription description)
         {
-#if VALIDATE_USAGE
             ResourceLayoutElementDescription[] elements = description.Layout.Description.Elements;
             IBindableResource[] resources = description.BoundResources;
 
@@ -48,10 +46,8 @@ namespace XenoAtom.Graphics
                     }
                 }
             }
-#endif
         }
 
-        [Conditional("VALIDATE_USAGE")]
         private static void ValidateResourceKind(ResourceKind kind, IBindableResource resource, uint slot)
         {
             switch (kind)

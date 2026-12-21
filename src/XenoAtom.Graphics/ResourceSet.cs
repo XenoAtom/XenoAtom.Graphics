@@ -11,15 +11,11 @@ namespace XenoAtom.Graphics
     {
         internal ResourceSet(GraphicsDevice device, in ResourceSetDescription description) : base(device)
         {
-#if VALIDATE_USAGE
             Layout = description.Layout;
             Resources = description.BoundResources;
-#endif
         }
 
-#if VALIDATE_USAGE
         internal ResourceLayout Layout { get; }
         internal IBindableResource[] Resources { get; }
-#endif
     }
 }

@@ -14,7 +14,6 @@ namespace XenoAtom.Graphics
         /// <returns>A new <see cref="Pipeline"/> which, when bound to a CommandList, is used to dispatch draw commands.</returns>
         public Pipeline CreateGraphicsPipeline(in GraphicsPipelineDescription description)
         {
-#if VALIDATE_USAGE
             if (!description.RasterizerState.DepthClipEnabled && !Features.DepthClipDisable)
             {
                 throw new GraphicsException(
@@ -68,7 +67,6 @@ namespace XenoAtom.Graphics
                         $"The vertex layout's stride ({layoutDesc.Stride}) is less than the full size of the vertex ({minOffset})");
                 }
             }
-#endif
             return CreateGraphicsPipelineCore(description);
         }
 
@@ -105,7 +103,6 @@ namespace XenoAtom.Graphics
         /// <returns>A new <see cref="Texture"/>.</returns>
         public Texture CreateTexture(in TextureDescription description)
         {
-#if VALIDATE_USAGE
             if (description.Width == 0 || description.Height == 0 || description.Depth == 0)
             {
                 throw new GraphicsException("Width, Height, and Depth must be non-zero.");
@@ -134,24 +131,16 @@ namespace XenoAtom.Graphics
                 throw new GraphicsException(
                     $"{nameof(TextureUsage)}.{nameof(TextureUsage.DepthStencil)} and {nameof(TextureUsage)}.{nameof(TextureUsage.GenerateMipmaps)} cannot be combined.");
             }
-#endif
             return CreateTextureCore(description);
         }
 
         /// <summary>
         /// Creates a new <see cref="Texture"/> from an existing native texture.
         /// </summary>
-        /// <param name="nativeTexture">A backend-specific handle identifying an existing native texture. See remarks.</param>
+        /// <param name="nativeTexture">The handle of an existing VkImage.</param>
         /// <param name="description">The properties of the existing Texture.</param>
         /// <returns>A new <see cref="Texture"/> wrapping the existing native texture.</returns>
         /// <remarks>
-        /// The nativeTexture parameter is backend-specific, and the type of data passed in depends on which graphics API is
-        /// being used.
-        /// When using the Vulkan backend, nativeTexture must be a valid VkImage handle.
-        /// When using the Metal backend, nativeTexture must be a valid MTLTexture pointer.
-        /// When using the D3D11 backend, nativeTexture must be a valid pointer to an ID3D11Texture1D, ID3D11Texture2D, or
-        /// ID3D11Texture3D.
-        /// When using the OpenGL backend, nativeTexture must be a valid OpenGL texture name.
         /// The properties of the Texture will be determined from the <see cref="TextureDescription"/> passed in. These
         /// properties must match the true properties of the existing native texture.
         /// </remarks>
@@ -177,7 +166,6 @@ namespace XenoAtom.Graphics
         /// <returns>A new <see cref="TextureView"/>.</returns>
         public TextureView CreateTextureView(in TextureViewDescription description)
         {
-#if VALIDATE_USAGE
             if (description.MipLevels == 0 || description.ArrayLayers == 0
                 || (description.BaseMipLevel + description.MipLevels) > description.Target.MipLevels
                 || (description.BaseArrayLayer + description.ArrayLayers) > description.Target.ArrayLayers)
@@ -207,7 +195,6 @@ namespace XenoAtom.Graphics
                         $"components as the underlying Texture's format, or the same format.");
                 }
             }
-#endif
 
             return CreateTextureViewCore(description);
         }
@@ -225,7 +212,6 @@ namespace XenoAtom.Graphics
         /// <returns>A new <see cref="DeviceBuffer"/>.</returns>
         public DeviceBuffer CreateBuffer(in BufferDescription description)
         {
-#if VALIDATE_USAGE
             BufferUsage usage = description.Usage;
             if ((usage & BufferUsage.StructuredBufferReadOnly) == BufferUsage.StructuredBufferReadOnly
                 || (usage & BufferUsage.StructuredBufferReadWrite) == BufferUsage.StructuredBufferReadWrite)
@@ -265,7 +251,6 @@ namespace XenoAtom.Graphics
             {
                 throw new GraphicsException($"Uniform buffer size must be a multiple of 16 bytes.");
             }
-#endif
             return CreateBufferCore(description);
         }
 
@@ -283,7 +268,6 @@ namespace XenoAtom.Graphics
         /// <returns>A new <see cref="Sampler"/>.</returns>
         public Sampler CreateSampler(in SamplerDescription description)
         {
-#if VALIDATE_USAGE
             if (!Features.SamplerLodBias && description.LodBias != 0)
             {
                 throw new GraphicsException(
@@ -294,7 +278,6 @@ namespace XenoAtom.Graphics
                 throw new GraphicsException(
                     "SamplerFilter.Anisotropic cannot be used unless GraphicsDeviceFeatures.SamplerAnisotropy is supported.");
             }
-#endif
 
             return CreateSamplerCore(description);
         }
@@ -311,7 +294,6 @@ namespace XenoAtom.Graphics
         /// <returns>A new <see cref="Shader"/>.</returns>
         public Shader CreateShader(in ShaderDescription description)
         {
-#if VALIDATE_USAGE
             if (!Features.ComputeShader && description.Stage == ShaderStages.Compute)
             {
                 throw new GraphicsException("GraphicsDevice does not support Compute Shaders.");
@@ -326,7 +308,6 @@ namespace XenoAtom.Graphics
             {
                 throw new GraphicsException("GraphicsDevice does not support Tessellation Shaders.");
             }
-#endif
             return CreateShaderCore(description);
         }
 

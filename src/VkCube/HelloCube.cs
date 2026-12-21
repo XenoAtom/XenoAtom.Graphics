@@ -60,8 +60,8 @@ public class HelloCube
                 new(
                     (uint)Unsafe.SizeOf<VertexPositionColor>(),
                     0,
-                    new ("Position", VertexElementSemantic.Position, VertexElementFormat.Float3),
-                    new("Color", VertexElementSemantic.Color, VertexElementFormat.Float4)
+                    new ("Position", VertexElementFormat.Float3),
+                    new("Color", VertexElementFormat.Float4)
                 )
             ],
             shaders: shaders);

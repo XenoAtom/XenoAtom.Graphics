@@ -59,7 +59,7 @@ public class CommandBenchmarks : GraphicsBenchmark
             RasterizerStateDescription.CullNone,
             PrimitiveTopology.TriangleList,
             new ShaderSetDescription(
-                [new VertexLayoutDescription(new VertexElementDescription("Position", VertexElementSemantic.Position, VertexElementFormat.Float2))],
+                [new VertexLayoutDescription(new VertexElementDescription("Position", VertexElementFormat.Float2))],
                 [_vertexShader, _fragmentShader]),
             _drawLayout,
             _framebuffer.OutputDescription));

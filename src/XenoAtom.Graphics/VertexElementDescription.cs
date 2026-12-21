@@ -12,12 +12,6 @@ namespace XenoAtom.Graphics
         /// </summary>
         public string Name;
         /// <summary>
-        /// The semantic type of the element.
-        /// NOTE: When using XenoAtom.Graphics.SPIRV, all vertex elements will use
-        /// <see cref="VertexElementSemantic.TextureCoordinate"/>.
-        /// </summary>
-        public VertexElementSemantic Semantic;
-        /// <summary>
         /// The format of the element.
         /// </summary>
         public VertexElementFormat Format;
@@ -27,30 +21,16 @@ namespace XenoAtom.Graphics
         public uint Offset;
 
         /// <summary>
-        /// Constructs a new VertexElementDescription describing a per-vertex element.
-        /// </summary>
-        /// <param name="name">The name of the element.</param>
-        /// <param name="semantic">The semantic type of the element.</param>
-        /// <param name="format">The format of the element.</param>
-        public VertexElementDescription(string name, VertexElementSemantic semantic, VertexElementFormat format)
-            : this(name, format, semantic)
-        {
-        }
-
-        /// <summary>
         /// Constructs a new VertexElementDescription.
         /// </summary>
         /// <param name="name">The name of the element.</param>
-        /// <param name="semantic">The semantic type of the element.</param>
         /// <param name="format">The format of the element.</param>
         public VertexElementDescription(
             string name,
-            VertexElementFormat format,
-            VertexElementSemantic semantic)
+            VertexElementFormat format)
         {
             Name = name;
             Format = format;
-            Semantic = semantic;
             Offset = 0;
         }
 
@@ -58,18 +38,15 @@ namespace XenoAtom.Graphics
         /// Constructs a new VertexElementDescription.
         /// </summary>
         /// <param name="name">The name of the element.</param>
-        /// <param name="semantic">The semantic type of the element.</param>
         /// <param name="format">The format of the element.</param>
         /// <param name="offset">The offset in bytes from the beginning of the vertex.</param>
         public VertexElementDescription(
             string name,
-            VertexElementSemantic semantic,
             VertexElementFormat format,
             uint offset)
         {
             Name = name;
             Format = format;
-            Semantic = semantic;
             Offset = offset;
         }
 
@@ -82,7 +59,6 @@ namespace XenoAtom.Graphics
         {
             return Name.Equals(other.Name)
                 && Format == other.Format
-                && Semantic == other.Semantic
                 && Offset == other.Offset;
         }
 
@@ -95,7 +71,6 @@ namespace XenoAtom.Graphics
             return HashHelper.Combine(
                 Name.GetHashCode(),
                 (int)Format,
-                (int)Semantic,
                 (int)Offset);
         }
     }

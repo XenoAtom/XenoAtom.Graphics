@@ -9,14 +9,11 @@ namespace XenoAtom.Graphics
     /// </summary>
     public abstract class ResourceLayout : GraphicsDeviceObject
     {
-#if VALIDATE_USAGE
         internal readonly ResourceLayoutDescription Description;
         internal readonly uint DynamicBufferCount;
-#endif
 
         internal ResourceLayout(GraphicsDevice device, in ResourceLayoutDescription description) : base(device)
         {
-#if VALIDATE_USAGE
             Description = description;
             foreach (ResourceLayoutElementDescription element in description.Elements)
             {
@@ -25,7 +22,6 @@ namespace XenoAtom.Graphics
                     DynamicBufferCount += 1;
                 }
             }
-#endif
         }
     }
 }

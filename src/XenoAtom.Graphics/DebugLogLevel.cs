@@ -8,7 +8,7 @@ using System.Text;
 namespace XenoAtom.Graphics
 {
     /// <summary>
-    /// Flags used to log messages from the graphics backend.
+    /// Flags used to log messages from the library and the Vulkan validation layers.
     /// </summary>
     [Flags]
     public enum DebugLogLevel
@@ -125,7 +125,7 @@ namespace XenoAtom.Graphics
     }
 
     /// <summary>
-    /// A delegate used to log messages from the graphics backend.
+    /// A delegate used to log messages from the library and the Vulkan validation layers.
     /// </summary>
     /// <param name="debugLogLevel">The kind of debug.</param>
     /// <param name="message">The message.</param>

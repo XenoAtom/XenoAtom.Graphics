@@ -33,24 +33,6 @@ namespace XenoAtom.Graphics
         public CommandBufferPoolManager PoolManager { get; }
 
         /// <summary>
-        /// Gets a value identifying the specific graphics API used by this instance.
-        /// </summary>
-        public abstract GraphicsBackend BackendType { get; }
-
-        /// <summary>
-        /// Gets a value identifying whether texture coordinates begin in the top left corner of a Texture.
-        /// If true, (0, 0) refers to the top-left texel of a Texture. If false, (0, 0) refers to the bottom-left 
-        /// texel of a Texture. This property is useful for determining how the output of a Framebuffer should be sampled.
-        /// </summary>
-        public abstract bool IsUvOriginTopLeft { get; }
-
-        /// <summary>
-        /// Gets a value indicating whether this device's depth values range from 0 to 1.
-        /// If false, depth values instead range from -1 to 1.
-        /// </summary>
-        public abstract bool IsDepthRangeZeroToOne { get; }
-
-        /// <summary>
         /// Gets a value indicating whether this device's clip space Y values increase from top (-1) to bottom (1).
         /// If false, clip space Y values instead increase from bottom (-1) to top (1).
         /// </summary>
@@ -62,9 +44,9 @@ namespace XenoAtom.Graphics
         public abstract GraphicsDeviceFeatures Features { get; }
 
         /// <summary>
-        /// Gets the backend dependent handle to the underlying device object.
+        /// Gets the native Vulkan handles of this device.
         /// </summary>
-        public abstract GraphicsDeviceBackendInfo BackendInfo { get; }
+        public abstract VulkanDeviceInfo VulkanInfo { get; }
 
         /// <summary>
         /// The required alignment, in bytes, for uniform buffer offsets. <see cref="DeviceBufferRange.Offset"/> must be a
@@ -225,7 +207,6 @@ namespace XenoAtom.Graphics
         /// <returns>A <see cref="MappedResource"/> structure describing the mapped data region.</returns>
         public MappedResource Map(IMappableResource resource, MapMode mode, uint subresource)
         {
-#if VALIDATE_USAGE
             if (resource is DeviceBuffer buffer)
             {
                 if ((buffer.Usage & BufferUsage.Dynamic) != BufferUsage.Dynamic
@@ -255,7 +236,6 @@ namespace XenoAtom.Graphics
                         "Subresource must be less than the number of subresources in the Texture being mapped.");
                 }
             }
-#endif
 
             return MapCore(resource, mode, subresource);
         }
@@ -342,9 +322,7 @@ namespace XenoAtom.Graphics
             uint width, uint height, uint depth,
             uint mipLevel, uint arrayLayer)
         {
-#if VALIDATE_USAGE
             ValidateUpdateTextureParameters(texture, sizeInBytes, x, y, z, width, height, depth, mipLevel, arrayLayer);
-#endif
             UpdateTextureCore(texture, source, sizeInBytes, x, y, z, width, height, depth, mipLevel, arrayLayer);
         }
 
@@ -398,9 +376,7 @@ namespace XenoAtom.Graphics
             uint mipLevel, uint arrayLayer) where T : unmanaged
         {
             uint sizeInBytes = (uint)(sizeof(T) * source.Length);
-#if VALIDATE_USAGE
             ValidateUpdateTextureParameters(texture, sizeInBytes, x, y, z, width, height, depth, mipLevel, arrayLayer);
-#endif
 
             fixed (void* pin = &MemoryMarshal.GetReference(source))
             {
@@ -448,7 +424,6 @@ namespace XenoAtom.Graphics
             uint width, uint height, uint depth,
             uint mipLevel, uint arrayLayer);
 
-        [Conditional("VALIDATE_USAGE")]
         private static void ValidateUpdateTextureParameters(
             Texture texture,
             uint sizeInBytes,

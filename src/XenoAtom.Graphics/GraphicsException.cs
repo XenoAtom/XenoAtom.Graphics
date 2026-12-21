@@ -8,14 +8,14 @@ namespace XenoAtom.Graphics
     public class GraphicsException : Exception
     {
         /// <summary>
-        /// Constructs a new VeldridException.
+        /// Constructs a new <see cref="GraphicsException"/>.
         /// </summary>
         public GraphicsException()
         {
         }
 
         /// <summary>
-        /// Constructs a new Veldridexception with the given message.
+        /// Constructs a new <see cref="GraphicsException"/> with the given message.
         /// </summary>
         /// <param name="message">The exception message.</param>
         public GraphicsException(string message) : base(message)
@@ -23,7 +23,7 @@ namespace XenoAtom.Graphics
         }
 
         /// <summary>
-        /// Constructs a new Veldridexception with the given message and inner exception.
+        /// Constructs a new <see cref="GraphicsException"/> with the given message and inner exception.
         /// </summary>
         /// <param name="message">The exception message.</param>
         /// <param name="innerException">The inner exception.</param>
