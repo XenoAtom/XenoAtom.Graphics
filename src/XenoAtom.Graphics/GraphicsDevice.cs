@@ -659,11 +659,10 @@ namespace XenoAtom.Graphics
             TextureUsage usage,
             out PixelFormatProperties properties);
 
-
-        public void DumpStatistics(StringBuilder builder) => DumpStatisticsCore(builder);
-
-        private protected abstract void DumpStatisticsCore(StringBuilder builder);
-
+        /// <summary>
+        /// Gets the device memory used by the resources of this device.
+        /// </summary>
+        public abstract GraphicsMemoryStatistics GetMemoryStatistics();
 
         /// <summary>
         /// Adds the given object to a deferred disposal list, which will be processed when this GraphicsDevice becomes idle.

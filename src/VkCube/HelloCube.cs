@@ -135,9 +135,7 @@ public class HelloCube
     
     public void Dispose()
     {
-        var builder = new System.Text.StringBuilder();
-        _graphicsDevice.DumpStatistics(builder);
-        System.Console.WriteLine(builder.ToString());
+        System.Console.WriteLine(_graphicsDevice.GetMemoryStatistics());
 
         _graphicsDevice.WaitForIdle();
         _vertexBuffer.Dispose();

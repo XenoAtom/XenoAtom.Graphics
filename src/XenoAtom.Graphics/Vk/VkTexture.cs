@@ -12,7 +12,7 @@ namespace XenoAtom.Graphics.Vk
         private new VkGraphicsDevice Device => Unsafe.As<GraphicsDevice, VkGraphicsDevice>(ref Unsafe.AsRef(in base.Device));
 
         private readonly VkImage _optimalImage;
-        private readonly VkDeviceMemoryChunkRange _memoryBlock;
+        private readonly VkMemoryAllocation _memoryBlock;
         private readonly XenoAtom.Interop.vulkan.VkBuffer _stagingBuffer;
         private PixelFormat _format; // Static for regular images -- may change for shared staging images
         private readonly uint _actualImageArrayLayers;
@@ -45,7 +45,7 @@ namespace XenoAtom.Graphics.Vk
 
         public VkImage OptimalDeviceImage => _optimalImage;
         public XenoAtom.Interop.vulkan.VkBuffer StagingBuffer => _stagingBuffer;
-        public VkDeviceMemoryChunkRange Memory => _memoryBlock;
+        public VkMemoryAllocation Memory => _memoryBlock;
 
         public VkFormat VkFormat { get; }
 
@@ -102,13 +102,17 @@ namespace XenoAtom.Graphics.Vk
                 }
 
                 uint subresourceCount = MipLevels * _actualImageArrayLayers * Depth;
-                var allocInfo = new VkDeviceMemoryAllocationCreateInfo
+                vkCreateImage(gd.VkDevice, imageCI, null, out _optimalImage)
+                    .VkCheck("Unable to create an image.");
+                try
                 {
-                    pNext = &imageCI,
-                    Usage = VkDeviceMemoryUsage.PreferDevice,
-                };
-                _memoryBlock = gd.MemoryManager.CreateBufferOrImage(allocInfo, out var optimalImage);
-                _optimalImage = new(new(optimalImage));
+                    _memoryBlock = gd.MemoryAllocator.AllocateFor(_optimalImage, VkMemoryKind.Device);
+                }
+                catch
+                {
+                    vkDestroyImage(gd.VkDevice, _optimalImage, null);
+                    throw;
+                }
 
                 _imageLayouts = new VkImageLayout[subresourceCount];
                 for (int i = 0; i < _imageLayouts.Length; i++)
@@ -140,16 +144,17 @@ namespace XenoAtom.Graphics.Vk
                 bufferCI.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
                 bufferCI.size = stagingSize;
                 
-                //_gd.DebugLog(DebugLogLevel.Info, DebugLogKind.General, $"(StagingBuffer Texture) VkBuffer Created 0x{_stagingBuffer.Value.Handle:X16}");
-
-                var allocInfo = new VkDeviceMemoryAllocationCreateInfo
+                vkCreateBuffer(gd.VkDevice, bufferCI, null, out _stagingBuffer)
+                    .VkCheck("Unable to create the buffer of a staging texture.");
+                try
                 {
-                    pNext = &bufferCI,
-                    Usage = VkDeviceMemoryUsage.PreferHost,
-                    Flags = VkDeviceMemoryAllocationCreateFlags.MappeableForRandomAccess | VkDeviceMemoryAllocationCreateFlags.Mapped,
-                };
-                _memoryBlock = Device.MemoryManager.CreateBufferOrImage(allocInfo, out var stagingBuffer);
-                _stagingBuffer = new(new(stagingBuffer));
+                    _memoryBlock = gd.MemoryAllocator.AllocateFor(_stagingBuffer, VkMemoryKind.Staging);
+                }
+                catch
+                {
+                    vkDestroyBuffer(gd.VkDevice, _stagingBuffer, null);
+                    throw;
+                }
             }
 
             ClearIfRenderTarget();
@@ -379,7 +384,6 @@ namespace XenoAtom.Graphics.Vk
             bool isStaging = (Usage & TextureUsage.Staging) == TextureUsage.Staging;
             if (isStaging)
             {
-                //_gd.DebugLog(DebugLogLevel.Info, DebugLogKind.General, $"(StagingBuffer Texture) VkBuffer Destroyed 0x{_stagingBuffer.Value.Handle:X16}");
                 vkDestroyBuffer(Device, _stagingBuffer, null);
             }
             else
@@ -387,10 +391,7 @@ namespace XenoAtom.Graphics.Vk
                 vkDestroyImage(Device, _optimalImage, null);
             }
 
-            if (_memoryBlock.DeviceMemory.Value.Handle != 0)
-            {
-                Device.MemoryManager.Free(_memoryBlock);
-            }
+            Device.MemoryAllocator.Free(_memoryBlock);
         }
 
         internal void SetImageLayout(uint mipLevel, uint arrayLayer, VkImageLayout layout)

@@ -10,13 +10,13 @@ namespace XenoAtom.Graphics.Vk
         private new VkGraphicsDevice Device => Unsafe.As<GraphicsDevice, VkGraphicsDevice>(ref Unsafe.AsRef(in base.Device));
 
         private readonly XenoAtom.Interop.vulkan.VkBuffer _deviceBuffer;
-        private readonly VkDeviceMemoryChunkRange _memory;
+        private readonly VkMemoryAllocation _memory;
         
         public override uint SizeInBytes { get; }
         public override BufferUsage Usage { get; }
 
         public XenoAtom.Interop.vulkan.VkBuffer DeviceBuffer => _deviceBuffer;
-        public VkDeviceMemoryChunkRange Memory => _memory;
+        public VkMemoryAllocation Memory => _memory;
 
         public VkBuffer(VkGraphicsDevice gd, uint sizeInBytes, BufferUsage usage) : base(gd)
         {
@@ -52,25 +52,27 @@ namespace XenoAtom.Graphics.Vk
                 usage = vkUsage
             };
             
-            var isStaging = (usage & BufferUsage.Staging) == BufferUsage.Staging;
-            var hostVisible = isStaging || (usage & BufferUsage.Dynamic) == BufferUsage.Dynamic;
+            vkCreateBuffer(gd.VkDevice, bufferCI, null, out _deviceBuffer)
+                .VkCheck("Unable to create a buffer.");
 
-            var allocInfo = new VkDeviceMemoryAllocationCreateInfo
+            var kind = (usage & BufferUsage.Staging) != 0 ? VkMemoryKind.Staging
+                : (usage & BufferUsage.Dynamic) != 0 ? VkMemoryKind.Dynamic
+                : VkMemoryKind.Device;
+            try
             {
-                pNext = &bufferCI,
-                Usage = hostVisible ? VkDeviceMemoryUsage.PreferHost : VkDeviceMemoryUsage.PreferDevice,
-                Flags = isStaging ? VkDeviceMemoryAllocationCreateFlags.MappeableForRandomAccess | VkDeviceMemoryAllocationCreateFlags.Mapped : VkDeviceMemoryAllocationCreateFlags.None
-            };
-
-            _memory = gd.MemoryManager.CreateBufferOrImage(allocInfo, out var deviceBuffer);
-            _deviceBuffer = new(new(deviceBuffer));
+                _memory = gd.MemoryAllocator.AllocateFor(_deviceBuffer, kind);
+            }
+            catch
+            {
+                vkDestroyBuffer(gd.VkDevice, _deviceBuffer, null);
+                throw;
+            }
         }
 
         internal override void Destroy()
         {
-            //_gd.DebugLog(DebugLogLevel.Info, DebugLogKind.General,$"VkBuffer Destroyed 0x{_deviceBuffer.Value.Handle:X16}");
             vkDestroyBuffer(Device, _deviceBuffer, null);
-            Device.MemoryManager.Free(Memory);
+            Device.MemoryAllocator.Free(Memory);
         }
     }
 }

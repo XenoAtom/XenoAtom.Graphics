@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Collections.Generic;
 using XenoAtom.Interop;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace XenoAtom.Graphics.Vk;
 
@@ -207,10 +208,9 @@ internal unsafe class VkCommandBufferExt : CommandBuffer
         var texture = Util.AssertSubtype<Texture, VkTexture>(textureArg);
         if ((texture.Usage & TextureUsage.Staging) != 0)
         {
-            var ptr = Device.MemoryManager.Map(texture.Memory);
-            var span = new Span<byte>((byte*)ptr, (int)texture.Memory.Size);
-            span.Clear();
-            Device.MemoryManager.Unmap(texture.Memory);
+            var memory = texture.Memory;
+            NativeMemory.Clear(memory.MappedPointer, (nuint)memory.Size);
+            Device.MemoryAllocator.Flush(memory, 0, memory.Size);
         }
         else
         {

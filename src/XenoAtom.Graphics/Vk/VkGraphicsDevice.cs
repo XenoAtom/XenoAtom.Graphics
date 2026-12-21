@@ -14,10 +14,12 @@ namespace XenoAtom.Graphics.Vk
 {
     internal sealed unsafe partial class VkGraphicsDevice : GraphicsDevice
     {
+        private const string MemoryBudgetExtensionName = "VK_EXT_memory_budget";
+
         private readonly VkPhysicalDevice _vkPhysicalDevice;
         private readonly VkInstance _vkInstance;
         private readonly bool _isDebugActivated;
-        private readonly VkDeviceMemoryManager _memoryManager;
+        private readonly VkMemoryAllocator _memoryAllocator;
         private readonly VkDevice _vkDevice;
         private readonly uint _mainQueueFamilyIndex;
         private readonly VkCommandPool _graphicsCommandPool;
@@ -83,7 +85,7 @@ namespace XenoAtom.Graphics.Vk
         public VkPhysicalDevice VkPhysicalDevice => _vkPhysicalDevice;
         public VkQueue VkGraphicsQueue => _vkGraphicsQueue;
         public uint MainQueueFamilyIndex => _mainQueueFamilyIndex;
-        public VkDeviceMemoryManager MemoryManager => _memoryManager;
+        public VkMemoryAllocator MemoryAllocator => _memoryAllocator;
         public VkDescriptorPoolManager DescriptorPoolManager => _descriptorPoolManager;
 
         public readonly PFN_vkQueuePresentKHR _vkQueuePresentKHR;
@@ -138,12 +140,7 @@ namespace XenoAtom.Graphics.Vk
                 vkGetSwapchainImagesKHR = vkGetDeviceProcAddr<PFN_vkGetSwapchainImagesKHR>(_vkDevice);
             }
 
-            _memoryManager = new VkDeviceMemoryManager(
-                _vkDevice,
-                _vkPhysicalDevice,
-                Adapter.Limits,
-                Adapter.Kind == GraphicsAdapterKind.IntegratedGpu,
-                Adapter.MemoryProperties);
+            _memoryAllocator = new VkMemoryAllocator(_vkDevice, adapter, _enabledExtensions.Contains(MemoryBudgetExtensionName));
 
             _descriptorPoolManager = new VkDescriptorPoolManager(this);
             Manager.AddReference();
@@ -192,8 +189,8 @@ namespace XenoAtom.Graphics.Vk
             }
             extensions.UnionWith(requiredExtensions);
 
-            // The specification asks to enable this one when it is there
-            ReadOnlySpan<string> optionalExtensions = [.. options.OptionalExtensions ?? [], "VK_KHR_portability_subset"];
+            // The specification asks to enable VK_KHR_portability_subset when it is there
+            ReadOnlySpan<string> optionalExtensions = [.. options.OptionalExtensions ?? [], MemoryBudgetExtensionName, "VK_KHR_portability_subset"];
             foreach (var extension in optionalExtensions)
             {
                 if (adapter.SupportedExtensions.Contains(extension))
@@ -508,60 +505,40 @@ namespace XenoAtom.Graphics.Vk
 
         protected override MappedResource MapCore(IMappableResource resource, MapMode mode, uint subresource)
         {
-            VkDeviceMemoryChunkRange memoryBlock;
-            IntPtr mappedPtr = IntPtr.Zero;
-            uint sizeInBytes;
-            uint offset = 0;
-            uint rowPitch = 0;
-            uint depthPitch = 0;
-            if (resource is VkBuffer buffer)
+            GetMappedRegion(resource, subresource, out var memory, out var layout);
+            if (mode != MapMode.Write)
             {
-                memoryBlock = buffer.Memory;
-                sizeInBytes = buffer.SizeInBytes;
-            }
-            else
-            {
-                VkTexture texture = Util.AssertSubtype<IMappableResource, VkTexture>(resource);
-                VkSubresourceLayout layout = texture.GetSubresourceLayout(subresource);
-                memoryBlock = texture.Memory;
-                sizeInBytes = (uint)layout.size;
-                offset = (uint)layout.offset;
-                rowPitch = (uint)layout.rowPitch;
-                depthPitch = (uint)layout.depthPitch;
+                _memoryAllocator.Invalidate(memory, layout.offset, layout.size);
             }
 
-            if (memoryBlock.DeviceMemory.Value.Handle != 0)
-            {
-                mappedPtr = _memoryManager.Map(memoryBlock);
-            }
-
-            byte* dataPtr = (byte*)mappedPtr.ToPointer() + offset;
             return new MappedResource(
                 resource,
                 mode,
-                (IntPtr)dataPtr,
-                sizeInBytes,
+                (IntPtr)(memory.MappedPointer + (ulong)layout.offset),
+                (uint)layout.size,
                 subresource,
-                rowPitch,
-                depthPitch);
+                (uint)layout.rowPitch,
+                (uint)layout.depthPitch);
         }
 
         protected override void UnmapCore(IMappableResource resource, uint subresource)
         {
-            VkDeviceMemoryChunkRange memoryBlock;
+            GetMappedRegion(resource, subresource, out var memory, out var layout);
+            _memoryAllocator.Flush(memory, layout.offset, layout.size);
+        }
+
+        private static void GetMappedRegion(IMappableResource resource, uint subresource, out VkMemoryAllocation memory, out VkSubresourceLayout layout)
+        {
             if (resource is VkBuffer buffer)
             {
-                memoryBlock = buffer.Memory;
+                memory = buffer.Memory;
+                layout = new VkSubresourceLayout { size = buffer.SizeInBytes };
             }
             else
             {
-                VkTexture tex = Util.AssertSubtype<IMappableResource, VkTexture>(resource);
-                memoryBlock = tex.Memory;
-            }
-
-            if (memoryBlock.DeviceMemory.Value.Handle != 0)
-            {
-                _memoryManager.Unmap(memoryBlock);
+                var texture = Util.AssertSubtype<IMappableResource, VkTexture>(resource);
+                memory = texture.Memory;
+                layout = texture.GetSubresourceLayout(subresource);
             }
         }
 
@@ -652,10 +629,7 @@ namespace XenoAtom.Graphics.Vk
             return true;
         }
 
-        private protected override void DumpStatisticsCore(StringBuilder builder)
-        {
-            _memoryManager.DumpStatistics(builder);
-        }
+        public override GraphicsMemoryStatistics GetMemoryStatistics() => _memoryAllocator.GetStatistics();
 
         internal VkFilter GetFormatFilter(VkFormat format)
         {
@@ -677,20 +651,29 @@ namespace XenoAtom.Graphics.Vk
             VkBuffer? copySrcVkBuffer = null;
             IntPtr mappedPtr;
             byte* destPtr;
-            bool isPersistentMapped = vkBuffer.Memory.IsPersistentMapped;
+            // A device buffer can be in mapped memory too (unified memory): only the usage says that the CPU may write it at any time
+            bool isPersistentMapped = (vkBuffer.Usage & (BufferUsage.Dynamic | BufferUsage.Staging)) != 0;
             if (isPersistentMapped)
             {
-                mappedPtr = (IntPtr)vkBuffer.Memory.MappedPointerWithOffset;
+                mappedPtr = (IntPtr)vkBuffer.Memory.MappedPointer;
                 destPtr = (byte*)mappedPtr + bufferOffsetInBytes;
             }
             else
             {
                 copySrcVkBuffer = GetFreeStagingBuffer(sizeInBytes);
-                mappedPtr = (IntPtr)copySrcVkBuffer.Memory.MappedPointerWithOffset;
+                mappedPtr = (IntPtr)copySrcVkBuffer.Memory.MappedPointer;
                 destPtr = (byte*)mappedPtr;
             }
 
-            Unsafe.CopyBlock(destPtr, source.ToPointer(), sizeInBytes);
+            Unsafe.CopyBlockUnaligned(destPtr, source.ToPointer(), sizeInBytes);
+            if (isPersistentMapped)
+            {
+                _memoryAllocator.Flush(vkBuffer.Memory, bufferOffsetInBytes, sizeInBytes);
+            }
+            else
+            {
+                _memoryAllocator.Flush(copySrcVkBuffer!.Memory, 0, sizeInBytes);
+            }
 
             if (!isPersistentMapped)
             {
@@ -725,10 +708,6 @@ namespace XenoAtom.Graphics.Vk
             return sharedPool;
         }
 
-        private IntPtr MapBuffer(VkBuffer buffer, uint numBytes) => MemoryManager.Map(buffer.Memory);
-
-        private void UnmapBuffer(VkBuffer buffer) => MemoryManager.Unmap(buffer.Memory);
-
         private protected override void UpdateTextureCore(
             Texture texture,
             IntPtr source,
@@ -746,10 +725,10 @@ namespace XenoAtom.Graphics.Vk
             bool isStaging = (vkTex.Usage & TextureUsage.Staging) != 0;
             if (isStaging)
             {
-                VkDeviceMemoryChunkRange memBlock = vkTex.Memory;
+                VkMemoryAllocation memBlock = vkTex.Memory;
                 uint subresource = texture.CalculateSubresource(mipLevel, arrayLayer);
                 VkSubresourceLayout layout = vkTex.GetSubresourceLayout(subresource);
-                byte* imageBasePtr = (byte*)memBlock.MappedPointerWithOffset + layout.offset;
+                byte* imageBasePtr = (byte*)memBlock.MappedPointer + layout.offset;
 
                 uint srcRowPitch = FormatHelpers.GetRowPitch(width, texture.Format);
                 uint srcDepthPitch = FormatHelpers.GetDepthPitch(srcRowPitch, height, texture.Format);
@@ -762,6 +741,7 @@ namespace XenoAtom.Graphics.Vk
                     (uint)layout.rowPitch, (uint)layout.depthPitch,
                     width, height, depth,
                     texture.Format);
+                _memoryAllocator.Flush(memBlock, layout.offset, layout.size);
             }
             else
             {
@@ -1037,10 +1017,7 @@ namespace XenoAtom.Graphics.Vk
             }
 
             PoolManager.Dispose();
-            _memoryManager.Dispose();
-
-            vkDeviceWaitIdle(_vkDevice)
-                .VkCheck("Unable to wait for idle on device");
+            _memoryAllocator.Dispose();
             vkDestroyDevice(_vkDevice, null);
 
             Manager.ReleaseReference();

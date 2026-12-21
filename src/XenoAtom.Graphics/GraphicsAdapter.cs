@@ -26,6 +26,7 @@ public sealed unsafe class GraphicsAdapter
     internal readonly VkPhysicalDevice VkPhysicalDevice;
     internal readonly VkPhysicalDeviceLimits Limits;
     internal readonly VkPhysicalDeviceMemoryProperties MemoryProperties;
+    internal readonly ulong MaxMemoryAllocationSize;
 
     // The family with graphics and compute used by the devices, or uint.MaxValue.
     internal readonly uint QueueFamilyIndex = uint.MaxValue;
@@ -60,6 +61,7 @@ public sealed unsafe class GraphicsAdapter
         SubgroupSize = vulkan11.subgroupSize;
         MinSubgroupSize = vulkan13.minSubgroupSize;
         MaxSubgroupSize = vulkan13.maxSubgroupSize;
+        MaxMemoryAllocationSize = vulkan11.maxMemoryAllocationSize;
 
         DeviceName = Marshal.PtrToStringUTF8((nint)properties.properties.deviceName)!;
         DriverName = Marshal.PtrToStringUTF8((nint)driver.driverName)!;
