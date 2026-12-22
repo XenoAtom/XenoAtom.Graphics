@@ -231,6 +231,29 @@ public class SwapchainTests : GraphicsDeviceTestBase
     }
 
     [TestMethod]
+    public void SubmittedFrame_IsAbandoned()
+    {
+        using var semaphore = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Binary));
+        using var swapchain = new FakeSwapchain(GD) { PresentSemaphore = semaphore };
+        RenderFrame(swapchain, RgbaFloat.Red);
+
+        // The target never waits for the signal of this frame, and the next one signals the same semaphore
+        swapchain.Acquire();
+        GD.Submit(Clear(swapchain.Framebuffer, RgbaFloat.Red), swapchain);
+        swapchain.Resize(8, 8);
+        Assert.AreEqual(1, swapchain.CancelCount);
+        RenderFrame(swapchain, RgbaFloat.Green);
+
+        // Another swapchain can use it after the disposal
+        swapchain.Acquire();
+        GD.Submit(Clear(swapchain.Framebuffer, RgbaFloat.Red), swapchain);
+        swapchain.Dispose();
+        using var other = new FakeSwapchain(GD) { PresentSemaphore = semaphore };
+        RenderFrame(other, RgbaFloat.Blue);
+        GD.WaitForIdle();
+    }
+
+    [TestMethod]
     public void Resources_LiveAsLongAsACommandBufferUsesTheImage()
     {
         var swapchain = new FakeSwapchain(GD);
@@ -287,6 +310,7 @@ public class SwapchainTests : GraphicsDeviceTestBase
         public SwapchainStatus PresentStatus { get; set; }
         public Exception? PresentError { get; set; }
         public Exception? ResizeError { get; set; }
+        public GraphicsSemaphore? PresentSemaphore { get; init; }
         public int ImageIndex { get; set; }
         public int CancelCount { get; private set; }
         public int DisposeCount { get; private set; }
@@ -298,7 +322,14 @@ public class SwapchainTests : GraphicsDeviceTestBase
             return AcquireStatus;
         }
 
-        protected override SwapchainStatus PresentCore(int imageIndex, SubmissionToken submission) => PresentError is null ? PresentStatus : throw PresentError;
+        protected override SemaphoreOperation? GetPresentSemaphore(int imageIndex) => PresentSemaphore is null ? null : new SemaphoreOperation(PresentSemaphore);
+
+        protected override SwapchainStatus PresentCore(int imageIndex, SubmissionToken submission)
+        {
+            if (PresentError is not null) throw PresentError;
+            if (PresentSemaphore is not null) Device.Submit(new SubmitDescription { WaitSemaphores = [PresentSemaphore] });
+            return PresentStatus;
+        }
 
         protected override void CancelAcquireCore(int imageIndex, SubmissionToken submission)
         {

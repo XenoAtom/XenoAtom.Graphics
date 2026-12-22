@@ -132,7 +132,7 @@ public abstract class Swapchain : GraphicsDeviceObject
             throw exception;
         }
         _imageIndex = acquisition.ImageIndex;
-        _acquireSemaphore = acquisition.WaitSemaphore;
+        _acquireSemaphore = GetOperation(acquisition.WaitSemaphore);
         State = SwapchainState.Acquired;
         return status;
     }
@@ -327,7 +327,7 @@ public abstract class Swapchain : GraphicsDeviceObject
     /// Takes back an image that was acquired and will not be presented, because of <see cref="Resize"/> or of the disposal.
     /// </summary>
     /// <param name="imageIndex">The index of the image.</param>
-    /// <param name="submission">The submission that waits for the semaphore of the acquisition. The semaphore can be used again when it is completed.</param>
+    /// <param name="submission">The last submission that uses the image, and the semaphores of the acquisition and of the present. They can be used again when it is completed.</param>
     protected virtual void CancelAcquireCore(int imageIndex, SubmissionToken submission)
     {
     }
@@ -362,7 +362,7 @@ public abstract class Swapchain : GraphicsDeviceObject
             _presentCommands.Begin(CommandBufferBeginFlags.OneTime);
             RecordPresentCore(_presentCommands, _imageIndex);
             _presentCommands.End();
-            _presentSemaphore = GetPresentSemaphore(_imageIndex);
+            _presentSemaphore = GetOperation(GetPresentSemaphore(_imageIndex));
 
             LastSubmission = Device.Submit(new SubmitDescription
             {
@@ -413,8 +413,15 @@ public abstract class Swapchain : GraphicsDeviceObject
     {
         var hasImage = State is SwapchainState.Acquired or SwapchainState.Submitted;
 
-        // The signal of the acquisition must be consumed
-        if (State == SwapchainState.Acquired) LastSubmission = _acquireSemaphore is { } semaphore ? Device.Submit(new SubmitDescription { WaitSemaphores = [semaphore] }) : Device.Flush();
+        // What the target would have waited for, or what it signaled, must be consumed: the implementation can then use the semaphore again
+        if (State == SwapchainState.Acquired)
+        {
+            LastSubmission = _acquireSemaphore is { } acquired ? Device.Submit(new SubmitDescription { WaitSemaphores = [acquired] }) : Device.Flush();
+        }
+        else if (State == SwapchainState.Submitted && _presentSemaphore is { Semaphore: { Kind: SemaphoreKind.Binary, IsConsumed: false } } presented)
+        {
+            LastSubmission = Device.Submit(new SubmitDescription { WaitSemaphores = [presented] });
+        }
         State = SwapchainState.NeedsResize;
         if (hasImage) CancelAcquireCore(_imageIndex, LastSubmission);
     }
@@ -424,6 +431,9 @@ public abstract class Swapchain : GraphicsDeviceObject
         ThrowIfDisposed();
         if (_faultReason is not null) throw new GraphicsException("The swapchain is faulted: it can only be disposed.", _faultReason);
     }
+
+    // In C#, "condition ? null : operation" is an operation without a semaphore, because a GraphicsSemaphore is converted to an operation
+    private static SemaphoreOperation? GetOperation(SemaphoreOperation? operation) => operation?.Semaphore is null ? default(SemaphoreOperation?) : operation;
 
     private static ReadOnlySpan<T> Append<T>(ref T[] array, ReadOnlySpan<T> values, T last, bool hasLast)
     {
