@@ -17,7 +17,7 @@ namespace XenoAtom.Graphics
         /// An array of color textures, all of which must have been created with <see cref="TextureUsage.RenderTarget"/>
         /// usage flags. May be null or empty.
         /// </summary>
-        public FramebufferAttachmentDescription[] ColorTargets;
+        public FramebufferAttachmentDescription[]? ColorTargets;
 
         /// <summary>
         /// Constructs a new <see cref="FramebufferDescription"/>.
@@ -26,8 +26,10 @@ namespace XenoAtom.Graphics
         /// <see cref="TextureUsage.DepthStencil"/> usage flags. May be null.</param>
         /// <param name="colorTargets">An array of color textures, all of which must have been created with
         /// <see cref="TextureUsage.RenderTarget"/> usage flags. May be null or empty.</param>
-        public FramebufferDescription(Texture? depthTarget, params Texture[] colorTargets)
+        /// <exception cref="ArgumentNullException">One of the color textures is null.</exception>
+        public FramebufferDescription(Texture? depthTarget, params Texture[]? colorTargets)
         {
+            colorTargets ??= [];
             if (depthTarget != null)
             {
                 DepthTarget = new FramebufferAttachmentDescription(depthTarget, 0);
@@ -47,11 +49,11 @@ namespace XenoAtom.Graphics
         /// Constructs a new <see cref="FramebufferDescription"/>.
         /// </summary>
         /// <param name="depthTarget">A description of the depth attachment. May be null if no depth attachment will be used.</param>
-        /// <param name="colorTargets">An array of descriptions of color attachments. May be empty if no color attachments will
-        /// be used.</param>
+        /// <param name="colorTargets">An array of descriptions of color attachments. May be null or empty if no color
+        /// attachments will be used.</param>
         public FramebufferDescription(
             FramebufferAttachmentDescription? depthTarget,
-            FramebufferAttachmentDescription[] colorTargets)
+            FramebufferAttachmentDescription[]? colorTargets)
         {
             DepthTarget = depthTarget;
             ColorTargets = colorTargets;

@@ -419,6 +419,7 @@ public class LifetimeTests : GraphicsDeviceTestBase
         AssertDisposed(() => _ = info.Device);
         AssertDisposed(() => _ = info.GraphicsQueue);
         AssertDisposed(() => _ = info.GetDeviceProcAddr);
+        AssertDisposed(() => _ = info.ApiVersion);
 
         static void AssertDisposed(Action action) => Assert.Throws<ObjectDisposedException>(action);
 

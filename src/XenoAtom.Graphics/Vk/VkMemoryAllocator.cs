@@ -285,7 +285,7 @@ internal sealed unsafe class VkMemoryAllocator : IDisposable
     {
         var block = allocation.Block!;
         var start = AlignDown(allocation.Offset + offset, _nonCoherentAtomSize);
-        var end = Math.Min(AlignUp(allocation.Offset + offset + size, _nonCoherentAtomSize), block.Size);
+        var end = Math.Min(Util.AlignUp(allocation.Offset + offset + size, _nonCoherentAtomSize), block.Size);
         return new VkMappedMemoryRange { memory = block.Memory, offset = start, size = end - start };
     }
 
@@ -337,7 +337,7 @@ internal sealed unsafe class VkMemoryAllocator : IDisposable
             {
                 largest = Math.Max(largest, block.Size);
             }
-            var minimumSize = BitOperations.RoundUpToPowerOf2(AlignUp(size, pool.Alignment));
+            var minimumSize = BitOperations.RoundUpToPowerOf2(Util.AlignUp(size, pool.Alignment));
             var blockSize = pool.BlockSize;
             for (var i = 0; i < 3 && blockSize / 2 > largest && blockSize / 2 >= minimumSize * 2; i++)
             {
@@ -569,7 +569,6 @@ internal sealed unsafe class VkMemoryAllocator : IDisposable
 
     private VkMemoryPropertyFlags GetFlags(uint typeIndex) => _properties.memoryTypes[(int)typeIndex].propertyFlags;
 
-    private static ulong AlignUp(ulong value, ulong alignment) => (value + alignment - 1) & ~(alignment - 1);
 
     private static ulong AlignDown(ulong value, ulong alignment) => value & ~(alignment - 1);
 }

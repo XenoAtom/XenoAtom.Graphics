@@ -67,8 +67,7 @@ namespace XenoAtom.Graphics
         }
 
         /// <summary>
-        /// Constructs a new <see cref="DepthStencilStateDescription"/>. This describes a depth-stencil state with no stencil
-        /// testing enabled.
+        /// Constructs a new <see cref="DepthStencilStateDescription"/>, with the depth and the stencil tests.
         /// </summary>
         /// <param name="depthTestEnabled">Controls whether depth testing is enabled.</param>
         /// <param name="depthWriteEnabled">Controls whether new depth values are written to the depth buffer.</param>

@@ -33,6 +33,14 @@ namespace XenoAtom.Graphics
             SampleCount = sampleCount;
         }
 
+        // The array is not copied: nothing else can have it
+        private OutputDescription(TextureSampleCount sampleCount, OutputAttachmentDescription? depthAttachment, OutputAttachmentDescription[] colorAttachments)
+        {
+            DepthAttachment = depthAttachment;
+            _colorAttachments = colorAttachments;
+            SampleCount = sampleCount;
+        }
+
         /// <summary>
         /// Gets the description of the depth attachment, or null if none exists.
         /// </summary>
@@ -64,7 +72,7 @@ namespace XenoAtom.Graphics
                 sampleCount = fb.ColorTargets[i].Target.SampleCount;
             }
 
-            return new OutputDescription(depthAttachment, colorAttachments, sampleCount);
+            return new OutputDescription(sampleCount, depthAttachment, colorAttachments);
         }
 
         /// <summary>
@@ -78,6 +86,9 @@ namespace XenoAtom.Graphics
                 && ColorAttachments.SequenceEqual(other.ColorAttachments)
                 && SampleCount == other.SampleCount;
         }
+
+        /// <inheritdoc />
+        public override bool Equals(object? obj) => obj is OutputDescription other && Equals(other);
 
         /// <summary>
         /// Returns the hash code for this instance.

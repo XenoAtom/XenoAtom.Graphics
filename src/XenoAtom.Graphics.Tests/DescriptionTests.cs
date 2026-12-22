@@ -79,6 +79,25 @@ public class DescriptionTests : GraphicsDeviceTestBase
         Assert.AreNotEqual(outputs.GetHashCode(), depthOutputs.GetHashCode());
         Assert.AreEqual(outputs, new OutputDescription(null, new OutputAttachmentDescription(Color)));
         Assert.AreEqual(outputs.GetHashCode(), new OutputDescription(null, new OutputAttachmentDescription(Color)).GetHashCode());
+        Assert.IsTrue(outputs.Equals((object)new OutputDescription(null, new OutputAttachmentDescription(Color))));
+        Assert.IsFalse(outputs.Equals((object)depthOutputs));
+        Assert.IsFalse(outputs.Equals(null));
+    }
+
+    [TestMethod]
+    public void Descriptions_OfNullTextures_AreRefused()
+    {
+        Assert.Throws<ArgumentNullException>(() => new TextureViewDescription(null!));
+        Assert.Throws<ArgumentNullException>(() => new TextureViewDescription(null!, Color));
+        Assert.Throws<ArgumentNullException>(() => new TextureViewDescription(null!, 0, 1, 0, 1));
+        Assert.Throws<ArgumentNullException>(() => new TextureViewDescription(null!, Color, 0, 1, 0, 1));
+        Assert.Throws<ArgumentNullException>(() => new FramebufferAttachmentDescription(null!, 0));
+        Assert.Throws<ArgumentNullException>(() => new FramebufferDescription(null, [(Texture)null!]));
+
+        // A framebuffer can have no color target
+        var depth = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R16_UNorm, TextureUsage.DepthStencil));
+        Assert.AreEqual(0, GD.CreateFramebuffer(new FramebufferDescription(depth, (Texture[]?)null)).ColorTargets.Length);
+        Assert.AreEqual(0, GD.CreateFramebuffer(new FramebufferDescription(new FramebufferAttachmentDescription(depth, 0), null)).ColorTargets.Length);
     }
 
     [TestMethod]

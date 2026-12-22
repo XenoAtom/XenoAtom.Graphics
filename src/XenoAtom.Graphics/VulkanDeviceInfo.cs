@@ -110,7 +110,14 @@ public sealed unsafe class VulkanDeviceInfo
     /// <summary>
     /// Gets the version of Vulkan used by the library, as encoded by Vulkan. The device can support a newer one: see <see cref="GraphicsAdapter.ApiVersion"/>.
     /// </summary>
-    public uint ApiVersion => GraphicsManager.VkApiVersion;
+    public uint ApiVersion
+    {
+        get
+        {
+            _device.ThrowIfDisposed();
+            return GraphicsManager.VkApiVersion;
+        }
+    }
 
     /// <summary>
     /// Gets the layout, a <c>VkImageLayout</c>, that an image has between the submissions of the library. Other Vulkan code finds the image in this layout, and must give it back in the same one.

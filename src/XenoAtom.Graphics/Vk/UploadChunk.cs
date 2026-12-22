@@ -143,16 +143,20 @@ internal sealed class UploadChunkList(UploadChunkPool pool)
     {
         Debug.Assert(BitOperations.IsPow2(alignment));
         var chunk = _current;
-        if (chunk is null || (ulong)Util.AlignUp(chunk.Used, alignment) + size > chunk.Size)
+
+        // In 64 bits: a chunk made for one large upload can end near 4 GB
+        var start = chunk is null ? 0 : Util.AlignUp((ulong)chunk.Used, alignment);
+        if (chunk is null || start + size > chunk.Size)
         {
             chunk = pool.Rent(size);
             _chunks.Add(chunk);
 
             // A chunk made for one large upload does not replace the current one
             if (_current is null || chunk.Size == UploadChunkPool.ChunkSize) _current = chunk;
+            start = 0;
         }
 
-        offset = Util.AlignUp(chunk.Used, alignment);
+        offset = (uint)start;
         chunk.Used = offset + size;
         return chunk;
     }

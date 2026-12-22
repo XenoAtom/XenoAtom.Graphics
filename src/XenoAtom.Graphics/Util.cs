@@ -32,6 +32,9 @@ internal static unsafe class Util
     /// </summary>
     internal static uint AlignUp(uint value, uint alignment) => (value + alignment - 1) & ~(alignment - 1);
 
+    /// <inheritdoc cref="AlignUp(uint, uint)" />
+    internal static ulong AlignUp(ulong value, ulong alignment) => (value + alignment - 1) & ~(alignment - 1);
+
     internal static void GetMipDimensions(Texture texture, uint mipLevel, out uint width, out uint height, out uint depth)
     {
         width = GetDimension(texture.Width, mipLevel);

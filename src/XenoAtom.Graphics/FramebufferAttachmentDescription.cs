@@ -32,6 +32,8 @@ namespace XenoAtom.Graphics
         /// with the <see cref="TextureUsage.DepthStencil"/> flag.</param>
         /// <param name="arrayLayer">The array layer to render to. This value must be less than <see cref="Texture.ArrayLayers"/>
         /// in the target <see cref="Texture"/>.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="target"/> is null.</exception>
+        /// <exception cref="GraphicsException">The target does not have this array layer or this mip level.</exception>
         public FramebufferAttachmentDescription(Texture target, uint arrayLayer)
             : this(target, arrayLayer, 0)
         { }
@@ -46,8 +48,11 @@ namespace XenoAtom.Graphics
         /// in the target <see cref="Texture"/>.</param>
         /// <param name="mipLevel">The mip level to render to. This value must be less than <see cref="Texture.MipLevels"/> in
         /// the target <see cref="Texture"/>.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="target"/> is null.</exception>
+        /// <exception cref="GraphicsException">The target does not have this array layer or this mip level.</exception>
         public FramebufferAttachmentDescription(Texture target, uint arrayLayer, uint mipLevel)
         {
+            ArgumentNullException.ThrowIfNull(target);
             uint effectiveArrayLayers = target.ArrayLayers;
             if ((target.Usage & TextureUsage.Cubemap) != 0)
             {

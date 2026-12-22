@@ -41,8 +41,10 @@ namespace XenoAtom.Graphics
         /// </summary>
         /// <param name="target">The desired target <see cref="Texture"/>. This <see cref="Texture"/> must have been created
         /// with the <see cref="TextureUsage.Sampled"/> usage flag.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="target"/> is null.</exception>
         public TextureViewDescription(Texture target)
         {
+            ArgumentNullException.ThrowIfNull(target);
             Target = target;
             BaseMipLevel = 0;
             MipLevels = target.MipLevels;
@@ -60,8 +62,10 @@ namespace XenoAtom.Graphics
         /// This format must be "compatible" with the target Texture's. For uncompressed formats, the overall size and number of
         /// components in this format must be equal to the underlying format. For compressed formats, it is only possible to use
         /// the same PixelFormat or its sRGB/non-sRGB counterpart.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="target"/> is null.</exception>
         public TextureViewDescription(Texture target, PixelFormat format)
         {
+            ArgumentNullException.ThrowIfNull(target);
             Target = target;
             BaseMipLevel = 0;
             MipLevels = target.MipLevels;
@@ -79,8 +83,10 @@ namespace XenoAtom.Graphics
         /// <param name="mipLevels">The number of mip levels visible in the view.</param>
         /// <param name="baseArrayLayer">The base array layer visible in the view.</param>
         /// <param name="arrayLayers">The number of array layers visible in the view.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="target"/> is null.</exception>
         public TextureViewDescription(Texture target, uint baseMipLevel, uint mipLevels, uint baseArrayLayer, uint arrayLayers)
         {
+            ArgumentNullException.ThrowIfNull(target);
             Target = target;
             BaseMipLevel = baseMipLevel;
             MipLevels = mipLevels;
@@ -102,8 +108,10 @@ namespace XenoAtom.Graphics
         /// <param name="mipLevels">The number of mip levels visible in the view.</param>
         /// <param name="baseArrayLayer">The base array layer visible in the view.</param>
         /// <param name="arrayLayers">The number of array layers visible in the view.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="target"/> is null.</exception>
         public TextureViewDescription(Texture target, PixelFormat format, uint baseMipLevel, uint mipLevels, uint baseArrayLayer, uint arrayLayers)
         {
+            ArgumentNullException.ThrowIfNull(target);
             Target = target;
             BaseMipLevel = baseMipLevel;
             MipLevels = mipLevels;
