@@ -540,9 +540,19 @@ What is renamed or removed:
 
 | Before | Now |
 |---|---|
+| `CommandBufferPool`, `PoolManager` | `GraphicsDevice.CreateCommandBuffer`: there is no pool to manage |
+| `SubmitCommands` | `Submit` |
 | `Fence`, `ResetFence`, `WaitForFence` | `SubmissionToken`, or a timeline `GraphicsSemaphore` |
 | `SwapBuffers` | `Swapchain.Acquire`, `GraphicsDevice.Submit(commands, swapchain)` and `Swapchain.Present` |
+| `BackendInfo` | `VulkanInfo` |
 | `GetVkImageLayout` | `VulkanInfo.GetRestingImageLayout` |
+| `OverrideImageLayout`, `TransitionImageLayout` | removed, see **Layouts** above. For a shared texture, `SubmitDescription.AcquiredTextures` and `ReleasedTextures` |
+| `CreateTexture` with a native image | `WrapTexture` |
+| `GraphicsDeviceFeatures`, a class | the flags `GraphicsFeatures`. The sizes of the subgroups are in `GraphicsAdapter` |
+| `VulkanManagerOptions`, `VulkanDeviceOptions` | the fields of `GraphicsManagerOptions` and `GraphicsDeviceOptions` |
+| `GraphicsQueryPool`, `WriteTimestampQuery` | `TimestampQueryPool`, `WriteTimestamp` |
+| `DumpStatistics` | `GetMemoryStatistics` |
+| `VertexElementSemantic` | removed: Vulkan uses the location of the element |
 | `OutputDescription.ColorAttachments`, an array | a read-only span: the description never changes |
 | `BlendStateDescription.SingleOverrideBlend` and the others, fields | properties, which give a new value at each call |
 | `BlendAttachmentDescription.Disabled`, `BlendStateDescription.SingleDisabled` | `OverrideBlend`, `SingleOverrideBlend`: they give the same result, and no longer enable the blending |
