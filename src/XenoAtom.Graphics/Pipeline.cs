@@ -47,12 +47,34 @@ public sealed unsafe class Pipeline : GraphicsDeviceObject
         VkPipeline = CreateWithShaders([description.ComputeShader], description, static (Pipeline pipeline, in ComputePipelineDescription description) => pipeline.Create(description));
     }
 
+    /// <summary>
+    /// Checks an update of the push constants: Vulkan wants a range that has each byte for each stage, and all the stages of the ranges that it changes.
+    /// </summary>
+    internal void ThrowIfInvalidPushConstants(ShaderStages stages, uint offset, uint size)
+    {
+        var end = (ulong)offset + size;
+        var foundStages = ShaderStages.None;
+        foreach (ref readonly var range in PushConstantRanges.AsSpan())
+        {
+            var rangeEnd = (ulong)range.Offset + range.Size;
+            if (offset >= rangeEnd || end <= range.Offset) continue;
+
+            var isValid = (range.ShaderStage & ~stages) == 0 && ((range.ShaderStage & stages) == 0 || (offset >= range.Offset && end <= rangeEnd));
+            if (!isValid) break;
+            foundStages |= range.ShaderStage;
+        }
+        if (size == 0 || size % 4 != 0 || offset % 4 != 0 || foundStages != stages)
+        {
+            throw new GraphicsException($"The {size} bytes of push constants at the offset {offset} for {stages} must be aligned to 4 bytes, and in the ranges of the {nameof(Pipeline)} with these stages.");
+        }
+    }
+
     private vulkan.VkPipeline Create(in GraphicsPipelineDescription description)
     {
         var device = Device;
 
-        // Blending
-        var blendAttachments = description.BlendState.AttachmentStates;
+        // Blending: there must be as many attachments as color targets, also when there is none
+        var blendAttachments = description.BlendState.AttachmentStates.AsSpan(0, Outputs.ColorAttachments.Length);
         var vkBlendAttachments = stackalloc VkPipelineColorBlendAttachmentState[blendAttachments.Length];
         for (var i = 0; i < blendAttachments.Length; i++)
         {

@@ -28,6 +28,7 @@ public sealed unsafe partial class GraphicsDevice
     /// <exception cref="ObjectDisposedException">A shader or a layout is disposed.</exception>
     public Pipeline CreateGraphicsPipeline(in GraphicsPipelineDescription description)
     {
+        ThrowIfDisposed();
         if (!description.RasterizerState.DepthClipEnabled && (Features & GraphicsFeatures.DepthClamp) == 0)
         {
             throw new GraphicsException(
@@ -43,7 +44,7 @@ public sealed unsafe partial class GraphicsDevice
             throw new GraphicsException(
                 "RasterizerState.DepthBiasClamp requires GraphicsFeatures.DepthBiasClamp.");
         }
-        // Without color targets, Vulkan ignores the blend state
+        // Without color targets, the pipeline has no blend attachment, whatever the description has
         if (description.Outputs.ColorAttachments.Length != 0 && description.BlendState.AttachmentStates.Length != description.Outputs.ColorAttachments.Length)
         {
             throw new GraphicsException(
@@ -122,6 +123,7 @@ public sealed unsafe partial class GraphicsDevice
     /// <exception cref="ObjectDisposedException">The shader or a layout is disposed.</exception>
     public Pipeline CreateComputePipeline(in ComputePipelineDescription description)
     {
+        ThrowIfDisposed();
         ThrowIfCannotUse(description.ComputeShader);
         foreach (var layout in description.ResourceLayouts) ThrowIfCannotUse(layout);
         if (description.RequestedSubgroupSize is not 0 and var subgroupSize)
@@ -148,6 +150,7 @@ public sealed unsafe partial class GraphicsDevice
     /// <exception cref="ObjectDisposedException">A texture is disposed.</exception>
     public Framebuffer CreateFramebuffer(in FramebufferDescription description)
     {
+        ThrowIfDisposed();
         if (description.DepthTarget is null && (description.ColorTargets is null || description.ColorTargets.Length == 0))
         {
             throw new ArgumentException("A framebuffer must have at least one color or depth target.", nameof(description));
@@ -186,6 +189,7 @@ public sealed unsafe partial class GraphicsDevice
     /// </summary>
     internal void ThrowIfInvalid(in TextureDescription description)
     {
+        ThrowIfDisposed();
         if (description.Width == 0 || description.Height == 0 || description.Depth == 0 || description.MipLevels == 0 || description.ArrayLayers == 0)
         {
             throw new GraphicsException("The size, the mip levels and the array layers of a texture cannot be 0.");
@@ -213,6 +217,7 @@ public sealed unsafe partial class GraphicsDevice
         var maxMipLevels = 32 - BitOperations.LeadingZeroCount(Math.Max(description.Width, Math.Max(description.Height, description.Depth)));
         if (description.MipLevels > maxMipLevels) throw new GraphicsException($"A texture of this size cannot have more than {maxMipLevels} mip levels.");
         if (description.SampleCount != TextureSampleCount.Count1 && description.MipLevels != 1) throw new GraphicsException("A texture with several samples has only one mip level.");
+        if (description.SampleCount != TextureSampleCount.Count1 && (description.Usage & TextureUsage.Storage) != 0) throw new GraphicsException("A texture with several samples cannot be a storage one.");
         if ((description.Usage & (TextureUsage.RenderTarget | TextureUsage.DepthStencil)) != 0
             && (description.Width > Adapter.Limits.maxFramebufferWidth || description.Height > Adapter.Limits.maxFramebufferHeight))
         {
@@ -323,6 +328,7 @@ public sealed unsafe partial class GraphicsDevice
     /// <exception cref="GraphicsException">The description is not valid, or the driver failed.</exception>
     public DeviceBuffer CreateBuffer(in BufferDescription description)
     {
+        ThrowIfDisposed();
         BufferUsage usage = description.Usage;
         if ((usage & BufferUsage.StructuredBufferReadWrite) != 0 && (usage & BufferUsage.Dynamic) != 0)
         {
@@ -349,6 +355,7 @@ public sealed unsafe partial class GraphicsDevice
     /// <exception cref="GraphicsException">The description needs a feature that is not enabled, or the driver failed.</exception>
     public Sampler CreateSampler(in SamplerDescription description)
     {
+        ThrowIfDisposed();
         if ((Features & GraphicsFeatures.SamplerAnisotropy) == 0 && description.Filter == SamplerFilter.Anisotropic)
         {
             throw new GraphicsException(
@@ -366,6 +373,7 @@ public sealed unsafe partial class GraphicsDevice
     /// <exception cref="GraphicsException">The stage needs a feature that is not enabled, or the driver failed.</exception>
     public Shader CreateShader(in ShaderDescription description)
     {
+        ThrowIfDisposed();
         if ((Features & GraphicsFeatures.GeometryShader) == 0 && description.Stage == ShaderStages.Geometry)
         {
             throw new GraphicsException("Geometry shaders require GraphicsFeatures.GeometryShader.");
@@ -388,6 +396,7 @@ public sealed unsafe partial class GraphicsDevice
     /// <exception cref="GraphicsException">An element that is not a buffer has <see cref="ResourceLayoutElementOptions.DynamicBinding"/>, or the driver failed.</exception>
     public ResourceLayout CreateResourceLayout(in ResourceLayoutDescription description)
     {
+        ThrowIfDisposed();
         foreach (var element in description.Elements)
         {
             if ((element.Options & ResourceLayoutElementOptions.DynamicBinding) != 0 && !ValidationHelpers.IsBuffer(element.Kind))
@@ -421,6 +430,7 @@ public sealed unsafe partial class GraphicsDevice
     /// <exception cref="GraphicsException">The adapter has no timestamp, or the driver failed.</exception>
     public TimestampQueryPool CreateTimestampQueryPool(uint queryCount)
     {
+        ThrowIfDisposed();
         ArgumentOutOfRangeException.ThrowIfZero(queryCount);
         if (!Adapter.SupportsTimestamps) throw new GraphicsException("The adapter does not support the timestamps.");
         return OnCreated(new TimestampQueryPool(this, queryCount));
@@ -434,6 +444,7 @@ public sealed unsafe partial class GraphicsDevice
     /// <exception cref="GraphicsException"><see cref="GraphicsFeatures.Presentation"/> is not enabled, the device cannot present to the surface, or the driver failed.</exception>
     public SurfaceSwapchain CreateSwapchain(in SwapchainDescription description)
     {
+        ThrowIfDisposed();
         if ((Features & GraphicsFeatures.Presentation) == 0) throw new GraphicsException($"{nameof(CreateSwapchain)} requires {nameof(GraphicsFeatures)}.{nameof(GraphicsFeatures.Presentation)}.");
         return OnCreated(new SurfaceSwapchain(this, description));
     }

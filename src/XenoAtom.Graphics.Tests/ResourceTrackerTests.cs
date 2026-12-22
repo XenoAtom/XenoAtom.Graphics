@@ -428,4 +428,22 @@ public class ResourceTrackerTests
         Assert.AreEqual(2, ids.Allocate());
         Assert.AreEqual(4, ids.Allocate());
     }
+
+    [TestMethod]
+    public void WriteOfTheSamePass_HidesTheEarlierRead()
+    {
+        // A draw that reads and writes the buffer, declared twice because it had to end the pass
+        _tracker.UseBuffer(1, null, DrawRead);
+        _tracker.UseBuffer(1, null, DrawWrite);
+        _tracker.UseBuffer(1, null, DrawRead);
+        var version = _tracker.Version;
+        _tracker.UseBuffer(1, null, DrawWrite);
+        Assert.AreNotEqual(version, _tracker.Version, "What was checked before must be checked again");
+        Record();
+        _tracker.BeginPass();
+
+        _tracker.UseBuffer(1, null, DrawRead);
+        Assert.IsFalse(_tracker.IsInPass);
+        Assert.AreEqual(Fragment, _tracker.Barriers.SourceStages);
+    }
 }

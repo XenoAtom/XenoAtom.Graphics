@@ -74,7 +74,7 @@ internal sealed class SoftwareSwapchain : Swapchain
         return SwapchainStatus.Success;
     }
 
-    protected override void RecordPresentCore(CommandBuffer commandBuffer, int imageIndex) => commandBuffer.CopyTexture(GetImage(imageIndex), _staging[imageIndex]);
+    protected override void RecordPresentCore(int imageIndex) => GetPresentCommandBuffer().CopyTexture(GetImage(imageIndex), _staging[imageIndex]);
 
     protected override unsafe SwapchainStatus PresentCore(int imageIndex, SubmissionToken submission)
     {

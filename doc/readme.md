@@ -225,7 +225,7 @@ The base class checks the order of the calls, creates the framebuffers and the d
 | `ResizeCore` | Creates the images, prepares the target, then calls `SetImages` |
 | `AcquireCore` | Finds a free image, and the semaphore to wait for if the target may still read it |
 | `GetPresentSemaphore` | Optional: the semaphore that the frame signals for the target |
-| `RecordPresentCore` | Optional: commands after the ones of the frame, for example a copy |
+| `RecordPresentCore` | Optional: commands after the ones of the frame, for example a copy, in the command buffer of `GetPresentCommandBuffer` |
 | `PresentCore` | Gives the image to the target |
 | `CancelAcquireCore` | Optional: takes back an image that is not presented |
 | `DisposeCore` | Optional: disposes what the derived class owns |
@@ -270,8 +270,8 @@ sealed class MemorySwapchain : Swapchain
         return SwapchainStatus.Success;
     }
 
-    protected override void RecordPresentCore(CommandBuffer commandBuffer, int imageIndex)
-        => commandBuffer.CopyTexture(GetImage(imageIndex), _staging[imageIndex]!);
+    protected override void RecordPresentCore(int imageIndex)
+        => GetPresentCommandBuffer().CopyTexture(GetImage(imageIndex), _staging[imageIndex]!);
 
     protected override SwapchainStatus PresentCore(int imageIndex, SubmissionToken submission)
     {

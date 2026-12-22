@@ -8,6 +8,8 @@
 
   <ItemGroup>
     <PackageReference Include="MSTest" />
+    <!-- For the native commands that a swapchain can record itself -->
+    <PackageReference Include="XenoAtom.Interop.vulkan" />
   </ItemGroup>
 
   <ItemGroup>

@@ -54,34 +54,26 @@ namespace XenoAtom.Graphics
         /// <summary>
         /// Describes a blend state in which a single color target is blended with <see cref="BlendAttachmentDescription.OverrideBlend"/>.
         /// </summary>
-        public static readonly BlendStateDescription SingleOverrideBlend = new BlendStateDescription
-        {
-            AttachmentStates = new BlendAttachmentDescription[] { BlendAttachmentDescription.OverrideBlend }
-        };
+        /// <remarks>It has a new array at each call: read it once for several pipelines.</remarks>
+        public static BlendStateDescription SingleOverrideBlend => new(default, BlendAttachmentDescription.OverrideBlend);
 
         /// <summary>
         /// Describes a blend state in which a single color target is blended with <see cref="BlendAttachmentDescription.AlphaBlend"/>.
         /// </summary>
-        public static readonly BlendStateDescription SingleAlphaBlend = new BlendStateDescription
-        {
-            AttachmentStates = new BlendAttachmentDescription[] { BlendAttachmentDescription.AlphaBlend }
-        };
+        /// <remarks>It has a new array at each call: read it once for several pipelines.</remarks>
+        public static BlendStateDescription SingleAlphaBlend => new(default, BlendAttachmentDescription.AlphaBlend);
 
         /// <summary>
         /// Describes a blend state in which a single color target is blended with <see cref="BlendAttachmentDescription.AdditiveBlend"/>.
         /// </summary>
-        public static readonly BlendStateDescription SingleAdditiveBlend = new BlendStateDescription
-        {
-            AttachmentStates = new BlendAttachmentDescription[] { BlendAttachmentDescription.AdditiveBlend }
-        };
+        /// <remarks>It has a new array at each call: read it once for several pipelines.</remarks>
+        public static BlendStateDescription SingleAdditiveBlend => new(default, BlendAttachmentDescription.AdditiveBlend);
 
         /// <summary>
         /// Describes a blend state in which a single color target is blended with <see cref="BlendAttachmentDescription.Disabled"/>.
         /// </summary>
-        public static readonly BlendStateDescription SingleDisabled = new BlendStateDescription
-        {
-            AttachmentStates = new BlendAttachmentDescription[] { BlendAttachmentDescription.Disabled }
-        };
+        /// <remarks>It has a new array at each call: read it once for several pipelines.</remarks>
+        public static BlendStateDescription SingleDisabled => new(default, BlendAttachmentDescription.Disabled);
 
         /// <summary>
         /// Describes an empty blend state in which no color targets are used.

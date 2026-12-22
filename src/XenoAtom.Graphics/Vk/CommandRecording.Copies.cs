@@ -140,13 +140,14 @@ internal sealed unsafe partial class CommandRecording
 
     public void ResolveTexture(Texture source, Texture destination)
     {
-        UseImage(source, 0, 0, 1, ResourceAccess.CopySource);
-        UseImage(destination, 0, 0, 1, ResourceAccess.CopyDestination);
+        var layers = new VkImageSubresourceLayers { aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, layerCount = source.ActualArrayLayers };
+        UseImage(source, 0, 0, layers.layerCount, ResourceAccess.CopySource);
+        UseImage(destination, 0, 0, layers.layerCount, ResourceAccess.CopyDestination);
         FlushBarriers();
         var region = new VkImageResolve
         {
-            srcSubresource = new VkImageSubresourceLayers { aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, layerCount = 1 },
-            dstSubresource = new VkImageSubresourceLayers { aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, layerCount = 1 },
+            srcSubresource = layers,
+            dstSubresource = layers,
             extent = new VkExtent3D(source.Width, source.Height, source.Depth)
         };
         vkCmdResolveImage(CommandBuffer, source.VkImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination.VkImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
@@ -223,10 +224,16 @@ internal sealed unsafe partial class CommandRecording
     {
         var rowSize = FormatHelpers.GetRowPitch(width, source.Format);
         var rowCount = FormatHelpers.GetNumRows(height, source.Format);
-        var regions = ArrayPool<VkBufferCopy>.Shared.Rent(checked((int)(layerCount * depth * rowCount)));
+
+        // The rows of a slice are one region when nothing separates them
+        var isContiguous = source.GetStagingLayout(srcMipLevel, srcBaseArrayLayer).RowPitch == rowSize && destination.GetStagingLayout(dstMipLevel, dstBaseArrayLayer).RowPitch == rowSize;
+        var regionCount = checked((int)(layerCount * depth * (isContiguous ? 1 : rowCount)));
+        const int MaxStackRegions = 32;
+        var rented = regionCount > MaxStackRegions ? ArrayPool<VkBufferCopy>.Shared.Rent(regionCount) : null;
+        Span<VkBufferCopy> regions = rented ?? stackalloc VkBufferCopy[MaxStackRegions];
         try
         {
-            var count = 0u;
+            var count = 0;
             for (var layer = 0u; layer < layerCount; layer++)
             {
                 var srcLayout = source.GetStagingLayout(srcMipLevel, srcBaseArrayLayer + layer);
@@ -235,7 +242,7 @@ internal sealed unsafe partial class CommandRecording
                 {
                     var srcOffset = srcLayout.Offset + srcLayout.GetTexelOffset(source.Format, srcX, srcY, srcZ + z);
                     var dstOffset = dstLayout.Offset + dstLayout.GetTexelOffset(destination.Format, dstX, dstY, dstZ + z);
-                    if (srcLayout.RowPitch == rowSize && dstLayout.RowPitch == rowSize)
+                    if (isContiguous)
                     {
                         regions[count++] = new VkBufferCopy { srcOffset = srcOffset, dstOffset = dstOffset, size = rowSize * rowCount };
                         continue;
@@ -250,11 +257,11 @@ internal sealed unsafe partial class CommandRecording
             Resources.UseBuffer(source.Id, source, ResourceAccess.CopySource);
             WriteStagingTexture(destination);
             FlushBarriers();
-            fixed (VkBufferCopy* pRegions = regions) vkCmdCopyBuffer(CommandBuffer, source.VkStagingBuffer, destination.VkStagingBuffer, count, pRegions);
+            fixed (VkBufferCopy* pRegions = regions) vkCmdCopyBuffer(CommandBuffer, source.VkStagingBuffer, destination.VkStagingBuffer, (uint)count, pRegions);
         }
         finally
         {
-            ArrayPool<VkBufferCopy>.Shared.Return(regions);
+            if (rented is not null) ArrayPool<VkBufferCopy>.Shared.Return(rented);
         }
     }
 

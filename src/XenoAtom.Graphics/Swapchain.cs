@@ -23,7 +23,9 @@ namespace XenoAtom.Graphics;
 /// </remarks>
 public abstract class Swapchain : GraphicsDeviceObject
 {
-    private readonly CommandBuffer _presentCommands;
+    // Created by the first call of GetPresentCommandBuffer
+    private CommandBuffer? _presentCommands;
+    private bool _isRecordingPresent;
     private ImageSet? _images;
     private Exception? _faultReason;
 
@@ -45,7 +47,6 @@ public abstract class Swapchain : GraphicsDeviceObject
     /// <param name="device">The device that renders to the images. It must be disposed after the swapchain.</param>
     protected Swapchain(GraphicsDevice device) : base(device)
     {
-        _presentCommands = new CommandBuffer(device);
     }
 
     /// <summary>
@@ -298,12 +299,25 @@ public abstract class Swapchain : GraphicsDeviceObject
     protected abstract SwapchainStatus AcquireCore(TimeSpan timeout, out SwapchainAcquisition acquisition);
 
     /// <summary>
-    /// Records commands after the ones of the frame, for example a copy of the image to a staging texture. The image must be in no other command buffer of the implementation.
+    /// Records commands after the ones of the frame, for example a copy of the image to a staging texture, in the command buffer of <see cref="GetPresentCommandBuffer"/>. The image must be in no
+    /// other command buffer of the implementation. By default, there is no command.
     /// </summary>
-    /// <param name="commandBuffer">The command buffer, whose recording has begun and is ended by the caller.</param>
     /// <param name="imageIndex">The index of the image.</param>
-    protected virtual void RecordPresentCore(CommandBuffer commandBuffer, int imageIndex)
+    protected virtual void RecordPresentCore(int imageIndex)
     {
+    }
+
+    /// <summary>
+    /// Gets the command buffer submitted after the ones of the frame, for the implementation of <see cref="RecordPresentCore"/>. A frame that does not call this method submits nothing more.
+    /// </summary>
+    /// <returns>The command buffer, whose recording has begun and is ended by the base class. All that is recorded is submitted, commands of other Vulkan code included.</returns>
+    /// <exception cref="InvalidOperationException">The caller is not in <see cref="RecordPresentCore"/>.</exception>
+    protected CommandBuffer GetPresentCommandBuffer()
+    {
+        if (!_isRecordingPresent) throw new InvalidOperationException($"The command buffer is available only in {nameof(RecordPresentCore)}.");
+        _presentCommands ??= new CommandBuffer(Device);
+        if (_presentCommands.State == CommandBufferState.Ready) _presentCommands.Begin(CommandBufferBeginFlags.OneTime);
+        return _presentCommands;
     }
 
     /// <summary>
@@ -365,14 +379,16 @@ public abstract class Swapchain : GraphicsDeviceObject
         var isFirstUse = !_images.IsUsed[_imageIndex];
         try
         {
-            _presentCommands.Begin(CommandBufferBeginFlags.OneTime);
-            RecordPresentCore(_presentCommands, _imageIndex);
-            _presentCommands.End();
+            _isRecordingPresent = true;
+            RecordPresentCore(_imageIndex);
+            _isRecordingPresent = false;
+            var hasPresentCommands = _presentCommands is { State: not CommandBufferState.Ready };
+            if (_presentCommands is { State: CommandBufferState.Recording }) _presentCommands.End();
             _presentSemaphore = GetOperation(GetPresentSemaphore(_imageIndex));
 
             LastSubmission = Device.Submit(new SubmitDescription
             {
-                CommandBuffers = Append(ref _commandBuffers, description.CommandBuffers, _presentCommands, hasLast: !_presentCommands.IsEmpty),
+                CommandBuffers = Append(ref _commandBuffers, description.CommandBuffers, _presentCommands!, hasPresentCommands),
                 WaitSemaphores = Append(ref _waits, description.WaitSemaphores, _acquireSemaphore.GetValueOrDefault(), _acquireSemaphore is not null),
                 SignalSemaphores = Append(ref _signals, description.SignalSemaphores, _presentSemaphore.GetValueOrDefault(), _presentSemaphore is not null),
                 AcquiredTextures = Append(ref _acquired, description.AcquiredTextures, new(image.Texture, isFirstUse ? ExternalTextureState.Discarded : image.AcquireState), image.Texture.IsExternal),
@@ -390,7 +406,8 @@ public abstract class Swapchain : GraphicsDeviceObject
         }
         finally
         {
-            if (_presentCommands.State != CommandBufferState.Ready) _presentCommands.Reset();
+            _isRecordingPresent = false;
+            if (_presentCommands is not null && _presentCommands.State != CommandBufferState.Ready) _presentCommands.Reset();
             Array.Clear(_commandBuffers);
         }
     }
@@ -414,7 +431,7 @@ public abstract class Swapchain : GraphicsDeviceObject
             finally
             {
                 _images?.ReleaseAll();
-                _presentCommands.Dispose();
+                _presentCommands?.Dispose();
             }
         }
     }

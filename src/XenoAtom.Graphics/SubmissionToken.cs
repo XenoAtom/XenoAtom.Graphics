@@ -10,7 +10,8 @@ namespace XenoAtom.Graphics;
 /// Identifies a submission to a <see cref="GraphicsDevice"/>, to know when the GPU has completed it.
 /// </summary>
 /// <remarks>
-/// The submissions of a device complete in order: a token that is completed says the same of all the submissions before it. The default value is always completed.
+/// The submissions of a device complete in order: a token that is completed says the same of all the submissions before it. The default value is always completed, and so are
+/// all the tokens of a device that is disposed.
 /// All the members can be used from any thread.
 /// </remarks>
 public readonly record struct SubmissionToken

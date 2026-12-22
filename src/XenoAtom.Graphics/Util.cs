@@ -4,6 +4,7 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using System.Text;
 
 namespace XenoAtom.Graphics;
 
@@ -83,6 +84,33 @@ internal static unsafe class Util
                 Unsafe.CopyBlockUnaligned(destination + (nuint)destinationDepthPitch * z + (nuint)destinationRowPitch * y, source + (nuint)sourceDepthPitch * z + (nuint)sourceRowPitch * y, rowSize);
             }
         }
+    }
+
+    /// <summary>
+    /// The size of the buffers on the stack for <see cref="GetNativeString(string, Span{byte})"/>.
+    /// </summary>
+    internal const int MaxStackString = 256;
+
+    /// <summary>
+    /// Gets a UTF-8 string that ends with a zero.
+    /// </summary>
+    /// <param name="value">The string.</param>
+    /// <param name="buffer">The memory for the result, replaced by an array when it is too small.</param>
+    internal static ReadOnlySpan<byte> GetNativeString(string value, Span<byte> buffer)
+    {
+        var maxSize = Encoding.UTF8.GetMaxByteCount(value.Length) + 1;
+        if (maxSize > buffer.Length) buffer = new byte[maxSize];
+        buffer[Encoding.UTF8.GetBytes(value, buffer)] = 0;
+        return buffer;
+    }
+
+    /// <inheritdoc cref="GetNativeString(string, Span{byte})" />
+    internal static ReadOnlySpan<byte> GetNativeString(ReadOnlySpan<byte> value, Span<byte> buffer)
+    {
+        if (value.Length >= buffer.Length) buffer = new byte[value.Length + 1];
+        value.CopyTo(buffer);
+        buffer[value.Length] = 0;
+        return buffer;
     }
 
     /// <summary>

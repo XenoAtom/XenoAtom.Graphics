@@ -20,6 +20,9 @@ public sealed unsafe partial class CommandBuffer
         public readonly VkPipelineBindPoint Kind = kind;
         public Pipeline? Pipeline;
         public bool IsPipelineDirty;
+
+        // True once all that the pipeline needs was found: only another pipeline can unbind something
+        public bool IsComplete;
         public SetSlot[] Slots = CreateSlots(4);
 
         public void EnsureSlots(int count)
@@ -39,6 +42,7 @@ public sealed unsafe partial class CommandBuffer
         {
             Pipeline = null;
             IsPipelineDirty = false;
+            IsComplete = false;
             foreach (ref var slot in Slots.AsSpan())
             {
                 slot.Unbind();
@@ -110,7 +114,10 @@ public sealed unsafe partial class CommandBuffer
     private uint _indexBufferOffset;
     private ulong _indexBufferEnd;
     private bool _areInputsDirty;
+
+    // The versions of the resources for which the vertex buffers and the index buffer need no barrier
     private uint _inputsCheckedVersion;
+    private uint _indexCheckedVersion;
 
     private Framebuffer? _framebuffer;
     private bool _isOutputChecked;
@@ -199,6 +206,7 @@ public sealed unsafe partial class CommandBuffer
         _recording!.Resources.Retain(pipeline);
         point.Pipeline = pipeline;
         point.IsPipelineDirty = true;
+        point.IsComplete = false;
         if (!pipeline.IsComputePipeline)
         {
             _isOutputChecked = false;
@@ -355,7 +363,7 @@ public sealed unsafe partial class CommandBuffer
         _indexBuffer = buffer;
         _indexFormat = format;
         _indexBufferOffset = offset;
-        _areInputsDirty = true;
+        _indexCheckedVersion = 0;
         vkCmdBindIndexBuffer(_cb, buffer.VkBuffer, offset, VkFormats.VdToVkIndexFormat(format));
     }
 
@@ -433,12 +441,22 @@ public sealed unsafe partial class CommandBuffer
 
     private void ClearColorTargetCore(uint index, RgbaFloat color)
     {
-        var value = new VkClearValue();
-        value.color.float32[0] = color.R;
-        value.color.float32[1] = color.G;
-        value.color.float32[2] = color.B;
-        value.color.float32[3] = color.A;
+        var value = new VkClearValue { color = GetClearColor(color, _framebuffer!.ColorTargets[(int)index].Target.Format) };
         ClearAttachment((int)index, VK_IMAGE_ASPECT_COLOR_BIT, value);
+    }
+
+    // Vulkan reads the value with the type of the target
+    private static VkClearColorValue GetClearColor(RgbaFloat color, PixelFormat format)
+    {
+        var value = new VkClearColorValue();
+        for (var i = 0; i < 4; i++)
+        {
+            var channel = color.ToVector4()[i];
+            if (FormatHelpers.IsUnsignedIntegerFormat(format)) value.uint32[i] = (uint)channel;
+            else if (FormatHelpers.IsSignedIntegerFormat(format)) value.int32[i] = (int)channel;
+            else value.float32[i] = channel;
+        }
+        return value;
     }
 
     private void ClearDepthStencilCore(float depth, byte stencil)
@@ -470,7 +488,7 @@ public sealed unsafe partial class CommandBuffer
         _hasPendingClears = false;
     }
 
-    private void PrepareDraw(DeviceBuffer? indirectBuffer)
+    private void PrepareDraw(bool isIndexed, DeviceBuffer? indirectBuffer)
     {
         EnsureRecording();
         var pipeline = _graphics.Pipeline ?? throw new GraphicsException($"A graphics {nameof(Pipeline)} must be set in order to issue draw commands.");
@@ -483,17 +501,27 @@ public sealed unsafe partial class CommandBuffer
             }
             _isOutputChecked = true;
         }
+        if (!_graphics.IsComplete) FindBindings(_graphics);
 
-        // The targets are the first, so that their use by a shader is seen
-        if (!_isRendering) UseAttachments();
-        UseSets(_graphics, isDraw: true, indirectBuffer);
-        if (_isRendering && !_recording!.Resources.IsInPass)
+        try
         {
-            // Something needs a barrier: the draw goes to a new pass after it, and what was declared before the break belongs to this pass too
-            vkCmdEndRendering(_cb);
-            _isRendering = false;
-            UseAttachments();
-            UseSets(_graphics, isDraw: true, indirectBuffer);
+            // The targets are the first, so that their use by a shader is seen
+            if (!_isRendering) UseAttachments();
+            UseBindings(_graphics, isIndexed, indirectBuffer);
+            if (_isRendering && !_recording!.Resources.IsInPass)
+            {
+                // Something needs a barrier: the draw goes to a new pass after it, and what was declared before the break belongs to this pass too
+                vkCmdEndRendering(_cb);
+                _isRendering = false;
+                UseAttachments();
+                UseBindings(_graphics, isIndexed, indirectBuffer);
+            }
+        }
+        catch
+        {
+            // A part of the uses is declared, for a draw that does not exist
+            ReleaseRecording();
+            throw;
         }
         if (!_isRendering) BeginPass();
 
@@ -527,28 +555,49 @@ public sealed unsafe partial class CommandBuffer
     private void PrepareDispatch(DeviceBuffer? indirectBuffer)
     {
         if (_compute.Pipeline is null) throw new GraphicsException($"A compute {nameof(Pipeline)} must be set in order to issue dispatch commands.");
+        if (!_compute.IsComplete) FindBindings(_compute);
 
         // The shader may use a texture that is still to be cleared
         EndPass();
-        UseSets(_compute, isDraw: false, indirectBuffer);
+        try
+        {
+            UseBindings(_compute, isIndexed: false, indirectBuffer);
+        }
+        catch
+        {
+            ReleaseRecording();
+            throw;
+        }
         _recording!.FlushBarriers();
         BindPipelineAndSets(_compute);
     }
 
+    // Checks that nothing is missing, before the uses are declared
+    private void FindBindings(BindPoint point)
+    {
+        var pipeline = point.Pipeline!;
+        for (var i = 0; i < pipeline.ResourceLayouts.Length; i++)
+        {
+            if (point.Slots[i].Layout is null && pipeline.ResourceLayouts[i].Elements.Length > 0) throw new GraphicsException($"The {nameof(Pipeline)} needs a {nameof(ResourceSet)} in the slot {i}.");
+        }
+        for (var i = 0; i < pipeline.VertexBufferCount; i++)
+        {
+            if (i >= _vertexBuffers.Length || _vertexBuffers[i].Buffer is null) throw new GraphicsException($"The {nameof(Pipeline)} needs a vertex buffer at the index {i}.");
+        }
+        point.IsComplete = true;
+    }
+
     // Declares all that a draw or a dispatch uses. The reads are before the writes: otherwise, a read of what the same command writes would hide the write from the next commands.
-    private void UseSets(BindPoint point, bool isDraw, DeviceBuffer? indirectBuffer)
+    private void UseBindings(BindPoint point, bool isIndexed, DeviceBuffer? indirectBuffer)
     {
         var resources = _recording!.Resources;
+        var isDraw = point == _graphics;
         var hasWrites = false;
         var slots = point.Slots.AsSpan(0, point.Pipeline!.ResourceLayouts.Length);
         for (var i = 0; i < slots.Length; i++)
         {
             ref var slot = ref slots[i];
-            if (slot.Layout is null)
-            {
-                if (point.Pipeline.ResourceLayouts[i].Elements.Length == 0) continue;
-                throw new GraphicsException($"The {nameof(Pipeline)} needs a {nameof(ResourceSet)} in the slot {i}.");
-            }
+            if (slot.Layout is null) continue;
 
             hasWrites |= slot.Uses.Writes.Length > 0;
             if (slot.CheckedVersion == resources.Version) continue;
@@ -558,15 +607,17 @@ public sealed unsafe partial class CommandBuffer
 
         if (isDraw && (_areInputsDirty || _inputsCheckedVersion != resources.Version))
         {
-            var vertexBufferCount = point.Pipeline.VertexBufferCount;
-            for (var i = 0; i < vertexBufferCount; i++)
+            foreach (ref readonly var slot in _vertexBuffers.AsSpan(0, point.Pipeline.VertexBufferCount))
             {
-                if (i >= _vertexBuffers.Length || _vertexBuffers[i].Buffer is not { } buffer) throw new GraphicsException($"The {nameof(Pipeline)} needs a vertex buffer at the index {i}.");
-                resources.UseBuffer(buffer.Id, buffer, ResourceAccess.VertexInput);
+                resources.UseBuffer(slot.Buffer!.Id, slot.Buffer, ResourceAccess.VertexInput);
             }
-            if (_indexBuffer is not null) resources.UseBuffer(_indexBuffer.Id, _indexBuffer, ResourceAccess.IndexInput);
             _areInputsDirty = false;
             _inputsCheckedVersion = resources.Version;
+        }
+        if (isIndexed && _indexCheckedVersion != resources.Version)
+        {
+            resources.UseBuffer(_indexBuffer!.Id, _indexBuffer, ResourceAccess.IndexInput);
+            _indexCheckedVersion = resources.Version;
         }
 
         if (indirectBuffer is not null) resources.UseBuffer(indirectBuffer.Id, indirectBuffer, ResourceAccess.Indirect);
@@ -708,25 +759,33 @@ public sealed unsafe partial class CommandBuffer
 
     private void WriteTimestampCore(TimestampQueryPool pool, uint index, GraphicsPipelineStage stage)
     {
+        var vkStage = VulkanUtil.ToVkPipelineStage(stage);
+        if (stage == GraphicsPipelineStage.GeometryShader && (Device.Features & GraphicsFeatures.GeometryShader) == 0)
+        {
+            throw new GraphicsException($"{nameof(GraphicsPipelineStage)}.{stage} requires {nameof(GraphicsFeatures)}.{nameof(GraphicsFeatures.GeometryShader)}.");
+        }
+
         // A query cannot be reset in a pass
         EndPass();
         _recording!.Resources.Retain(pool);
         vkCmdResetQueryPool(_cb, pool.VkQueryPool, index, 1);
-        vkCmdWriteTimestamp2(_cb, VulkanUtil.ToVkPipelineStage(stage), pool.VkQueryPool, index);
+        vkCmdWriteTimestamp2(_cb, vkStage, pool.VkQueryPool, index);
     }
 
     private void PushConstantCore(ShaderStages stages, ReadOnlySpan<byte> data, uint offset)
     {
         var pipeline = (stages == ShaderStages.Compute ? _compute : _graphics).Pipeline
             ?? throw new GraphicsException($"{nameof(SetPipeline)} must be called before {nameof(PushConstant)}.");
+        pipeline.ThrowIfInvalidPushConstants(stages, offset, (uint)data.Length);
         fixed (byte* pData = data) vkCmdPushConstants(_cb, pipeline.VkPipelineLayout, VkFormats.VdToVkShaderStages(stages), offset, (uint)data.Length, pData);
     }
 
+    // The names of the debug labels end with a zero
     private void PushDebugGroupCore(ReadOnlySpan<byte> name, in RgbaFloat color)
     {
         var begin = Device.Adapter.Manager.vkCmdBeginDebugUtilsLabelEXT;
         if (begin == default) return;
-        fixed (byte* pName = Terminate(name, stackalloc byte[MaxStackName]))
+        fixed (byte* pName = name)
         {
             var label = GetLabel(pName, color);
             begin.Invoke(_cb, &label);
@@ -743,22 +802,11 @@ public sealed unsafe partial class CommandBuffer
     {
         var insert = Device.Adapter.Manager.vkCmdInsertDebugUtilsLabelEXT;
         if (insert == default) return;
-        fixed (byte* pName = Terminate(name, stackalloc byte[MaxStackName]))
+        fixed (byte* pName = name)
         {
             var label = GetLabel(pName, color);
             insert.Invoke(_cb, &label);
         }
-    }
-
-    private const int MaxStackName = 256;
-
-    // Copies a name with a zero after it
-    private static ReadOnlySpan<byte> Terminate(ReadOnlySpan<byte> name, Span<byte> buffer)
-    {
-        if (name.Length >= buffer.Length) buffer = new byte[name.Length + 1];
-        name.CopyTo(buffer);
-        buffer[name.Length] = 0;
-        return buffer;
     }
 
     private static VkDebugUtilsLabelEXT GetLabel(byte* name, in RgbaFloat color)

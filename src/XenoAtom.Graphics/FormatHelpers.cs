@@ -5,50 +5,6 @@ namespace XenoAtom.Graphics
 {
     internal static class FormatHelpers
     {
-        public static int GetElementCount(VertexElementFormat format)
-        {
-            switch (format)
-            {
-                case VertexElementFormat.Float1:
-                case VertexElementFormat.UInt1:
-                case VertexElementFormat.Int1:
-                case VertexElementFormat.Half1:
-                    return 1;
-                case VertexElementFormat.Float2:
-                case VertexElementFormat.Byte2_Norm:
-                case VertexElementFormat.Byte2:
-                case VertexElementFormat.SByte2_Norm:
-                case VertexElementFormat.SByte2:
-                case VertexElementFormat.UShort2_Norm:
-                case VertexElementFormat.UShort2:
-                case VertexElementFormat.Short2_Norm:
-                case VertexElementFormat.Short2:
-                case VertexElementFormat.UInt2:
-                case VertexElementFormat.Int2:
-                case VertexElementFormat.Half2:
-                    return 2;
-                case VertexElementFormat.Float3:
-                case VertexElementFormat.UInt3:
-                case VertexElementFormat.Int3:
-                    return 3;
-                case VertexElementFormat.Float4:
-                case VertexElementFormat.Byte4_Norm:
-                case VertexElementFormat.Byte4:
-                case VertexElementFormat.SByte4_Norm:
-                case VertexElementFormat.SByte4:
-                case VertexElementFormat.UShort4_Norm:
-                case VertexElementFormat.UShort4:
-                case VertexElementFormat.Short4_Norm:
-                case VertexElementFormat.Short4:
-                case VertexElementFormat.UInt4:
-                case VertexElementFormat.Int4:
-                case VertexElementFormat.Half4:
-                    return 4;
-                default:
-                    throw Illegal.Value<VertexElementFormat>();
-            }
-        }
-
         internal static uint GetSampleCountUInt32(TextureSampleCount sampleCount)
         {
             switch (sampleCount)
@@ -82,6 +38,19 @@ namespace XenoAtom.Graphics
                 || format == PixelFormat.R16_UNorm
                 || format == PixelFormat.R32_Float;
         }
+
+        // The formats that a shader reads and writes as unsigned integers
+        internal static bool IsUnsignedIntegerFormat(PixelFormat format) => format
+            is PixelFormat.R8_UInt or PixelFormat.R8_G8_UInt or PixelFormat.R8_G8_B8_A8_UInt
+            or PixelFormat.R16_UInt or PixelFormat.R16_G16_UInt or PixelFormat.R16_G16_B16_A16_UInt
+            or PixelFormat.R32_UInt or PixelFormat.R32_G32_UInt or PixelFormat.R32_G32_B32_A32_UInt
+            or PixelFormat.R10_G10_B10_A2_UInt;
+
+        // The formats that a shader reads and writes as signed integers
+        internal static bool IsSignedIntegerFormat(PixelFormat format) => format
+            is PixelFormat.R8_SInt or PixelFormat.R8_G8_SInt or PixelFormat.R8_G8_B8_A8_SInt
+            or PixelFormat.R16_SInt or PixelFormat.R16_G16_SInt or PixelFormat.R16_G16_B16_A16_SInt
+            or PixelFormat.R32_SInt or PixelFormat.R32_G32_SInt or PixelFormat.R32_G32_B32_A32_SInt;
 
         internal static bool IsCompressedFormat(PixelFormat format)
         {

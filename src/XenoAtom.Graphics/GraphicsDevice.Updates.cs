@@ -96,9 +96,21 @@ public sealed unsafe partial class GraphicsDevice
     /// <summary>
     /// Gives a typed access to the memory of a subresource.
     /// </summary>
-    /// <typeparam name="T">The type of the elements.</typeparam>
+    /// <typeparam name="T">The type of the elements. There cannot be more than <see cref="int.MaxValue"/> of them.</typeparam>
     /// <inheritdoc cref="Map(IMappableResource, MapMode, uint)" />
-    public MappedResourceView<T> Map<T>(IMappableResource resource, MapMode mode, uint subresource) where T : unmanaged => new(Map(resource, mode, subresource));
+    public MappedResourceView<T> Map<T>(IMappableResource resource, MapMode mode, uint subresource) where T : unmanaged
+    {
+        var mapped = Map(resource, mode, subresource);
+        try
+        {
+            return new MappedResourceView<T>(mapped);
+        }
+        catch
+        {
+            Unmap(resource, subresource);
+            throw;
+        }
+    }
 
     /// <summary>
     /// Ends the access to a buffer, or to the first subresource of a texture. The GPU sees what was written.
@@ -113,9 +125,11 @@ public sealed unsafe partial class GraphicsDevice
     /// <param name="resource">The mapped resource.</param>
     /// <param name="subresource">The mapped subresource.</param>
     /// <exception cref="GraphicsException">The subresource is not mapped.</exception>
+    /// <exception cref="ObjectDisposedException">The device is disposed.</exception>
     public void Unmap(IMappableResource resource, uint subresource)
     {
         ArgumentNullException.ThrowIfNull(resource);
+        ThrowIfDisposed();
         var mapped = (GraphicsDeviceObject)resource;
         ref var mapCount = ref GetMapCount(resource, subresource);
         var count = Volatile.Read(ref mapCount);
@@ -258,7 +272,9 @@ public sealed unsafe partial class GraphicsDevice
     /// <param name="depth">The depth of the region.</param>
     /// <param name="mipLevel">The mip level.</param>
     /// <param name="arrayLayer">The array layer. An element of a cube map has 6 of them.</param>
-    /// <exception cref="GraphicsException">The region is empty or not in the texture, the data is too small, or the texture is external or belongs to another device.</exception>
+    /// <exception cref="GraphicsException">
+    /// The region is empty or not in the texture, the data is too small, or the texture has several samples, is external or belongs to another device.
+    /// </exception>
     /// <exception cref="ObjectDisposedException">The texture is disposed.</exception>
     /// <remarks>
     /// <para>The data is copied before this method returns. The commands submitted before the call do not see it, those submitted after do.</para>
@@ -344,6 +360,7 @@ public sealed unsafe partial class GraphicsDevice
         }
 
         if (width == 0 || height == 0 || depth == 0) throw new GraphicsException("The given region is empty.");
+        if (texture.SampleCount != TextureSampleCount.Count1) throw new GraphicsException("A texture with several samples cannot be updated: only a draw can write its samples.");
 
         // The size of a compressed mip level does not have to be a multiple of the size of a block, but its data is
         Util.GetMipDimensions(texture, mipLevel, out var mipWidth, out var mipHeight, out var mipDepth);

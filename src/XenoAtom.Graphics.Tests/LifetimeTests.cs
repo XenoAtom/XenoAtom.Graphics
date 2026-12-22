@@ -357,4 +357,62 @@ public class LifetimeTests : GraphicsDeviceTestBase
         Assert.IsFalse(manager.TryAddReference(), "The devices have released the manager");
         Assert.AreEqual(string.Empty, log.ToString());
     }
+
+    [TestMethod]
+    public void Disposal_WaitsForTheCommandsOfOtherCode()
+    {
+        // The library has submitted nothing, but other code can have used the queue
+        var device = GD.Adapter.CreateDevice();
+        device.FailingCall = NativeCall.WaitDeviceIdle;
+        try
+        {
+            Assert.Throws<GraphicsException>(device.Dispose);
+        }
+        finally
+        {
+            device.Dispose();
+        }
+    }
+
+    [TestMethod]
+    public void DisposedDevice_IsNotUsed()
+    {
+        var device = GD.Adapter.CreateDevice();
+        var staging = device.CreateBuffer(new BufferDescription(256, BufferUsage.Staging));
+        var token = device.Submit(new SubmitDescription { SignalSemaphores = [CreateSignal(out var semaphore)] });
+        semaphore.Dispose();
+        var info = device.VulkanInfo;
+        var cb = device.CreateCommandBuffer();
+        cb.Dispose();
+        staging.Dispose();
+        device.Dispose();
+
+        Assert.IsTrue(token.IsCompleted);
+        Assert.IsTrue(token.Wait(TimeSpan.Zero));
+        token.Wait();
+
+        AssertDisposed(device.Refresh);
+        AssertDisposed(device.WaitForIdle);
+        AssertDisposed(() => device.Flush());
+        AssertDisposed(() => device.CreateBuffer(new BufferDescription(256, BufferUsage.Staging)));
+        AssertDisposed(() => device.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_UNorm, TextureUsage.Sampled)));
+        AssertDisposed(() => device.CreateSampler(SamplerDescription.Point));
+        AssertDisposed(() => device.CreateResourceLayout(new ResourceLayoutDescription()));
+        AssertDisposed(() => device.CreateCommandBuffer());
+        AssertDisposed(() => device.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline)));
+        AssertDisposed(() => device.CreateTimestampQueryPool(1));
+        AssertDisposed(() => device.Map(staging, MapMode.Read));
+        AssertDisposed(() => device.Unmap(staging));
+        AssertDisposed(() => device.UpdateBuffer(staging, 0, 1u));
+        AssertDisposed(() => device.GetMemoryStatistics());
+        AssertDisposed(() => device.GetPixelFormatSupport(PixelFormat.R8_UNorm, TextureKind.Texture2D, TextureUsage.Sampled));
+        AssertDisposed(() => device.GetSampleCountLimit(PixelFormat.R8_UNorm, false));
+        AssertDisposed(() => _ = info.Device);
+        AssertDisposed(() => _ = info.GraphicsQueue);
+        AssertDisposed(() => _ = info.GetDeviceProcAddr);
+
+        static void AssertDisposed(Action action) => Assert.Throws<ObjectDisposedException>(action);
+
+        SemaphoreOperation CreateSignal(out GraphicsSemaphore signal) => new(signal = device.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline)), 1);
+    }
 }

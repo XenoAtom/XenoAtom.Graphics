@@ -45,4 +45,9 @@ public readonly ref struct SubmitDescription
     /// The acquired image, set only by its swapchain.
     /// </summary>
     internal Texture? SwapchainTexture { get; init; }
+
+    /// <summary>
+    /// True to submit something even when all the rest is empty.
+    /// </summary>
+    internal bool IsMarker { get; init; }
 }

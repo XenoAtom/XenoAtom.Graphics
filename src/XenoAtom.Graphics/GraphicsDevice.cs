@@ -67,6 +67,7 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
             {
                 AnisotropicSampler4x = CreateSampler(SamplerDescription.Aniso4x);
             }
+            _isCreated = true;
         }
         catch
         {
@@ -146,8 +147,10 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
     /// <param name="format">The format of the texture.</param>
     /// <param name="depthFormat"><c>true</c> for a depth target, <c>false</c> for a color target.</param>
     /// <returns>The maximum count of samples.</returns>
+    /// <exception cref="ObjectDisposedException">The device is disposed.</exception>
     public TextureSampleCount GetSampleCountLimit(PixelFormat format, bool depthFormat)
     {
+        ThrowIfDisposed();
         var usage = VK_IMAGE_USAGE_SAMPLED_BIT | (depthFormat ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
         var result = vkGetPhysicalDeviceImageFormatProperties(Adapter.VkPhysicalDevice, VkFormats.VdToVkPixelFormat(format, depthFormat), VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
             usage, default, out var properties);
@@ -176,8 +179,10 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
     /// <param name="properties">The limits of the texture, when the combination is supported.</param>
     /// <returns><c>true</c> if this combination is supported.</returns>
     /// <exception cref="GraphicsException">The driver failed to answer.</exception>
+    /// <exception cref="ObjectDisposedException">The device is disposed.</exception>
     public bool GetPixelFormatSupport(PixelFormat format, TextureKind kind, TextureUsage usage, out PixelFormatProperties properties)
     {
+        ThrowIfDisposed();
         var result = vkGetPhysicalDeviceImageFormatProperties(
             Adapter.VkPhysicalDevice,
             VkFormats.VdToVkPixelFormat(format, (usage & TextureUsage.DepthStencil) != 0),
@@ -207,7 +212,12 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
     /// Gets the device memory used by the resources of this device.
     /// </summary>
     /// <returns>The statistics at the time of the call.</returns>
-    public GraphicsMemoryStatistics GetMemoryStatistics() => MemoryAllocator.GetStatistics();
+    /// <exception cref="ObjectDisposedException">The device is disposed.</exception>
+    public GraphicsMemoryStatistics GetMemoryStatistics()
+    {
+        ThrowIfDisposed();
+        return MemoryAllocator.GetStatistics();
+    }
 
     /// <summary>
     /// Gets what the driver has compiled for the pipelines of this device, to give it to <see cref="GraphicsDeviceOptions.PipelineCacheData"/> in the next run.
@@ -252,9 +262,7 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
     /// </summary>
     internal void SetNativeName(VkObjectType type, nint handle, string name)
     {
-        var utf8Name = new byte[Encoding.UTF8.GetByteCount(name) + 1];
-        Encoding.UTF8.GetBytes(name, utf8Name);
-        fixed (byte* pName = utf8Name)
+        fixed (byte* pName = Util.GetNativeString(name, stackalloc byte[Util.MaxStackString]))
         {
             var info = new VkDebugUtilsObjectNameInfoEXT { objectType = type, objectHandle = (ulong)handle, pObjectName = pName };
             Adapter.Manager.vkSetDebugUtilsObjectNameEXT.Invoke(VkDevice, &info).VkCheck("Unable to name an object.");
@@ -282,11 +290,12 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
     }
 
     /// <summary>
-    /// Checks that a resource can be used by this device.
+    /// Checks that a resource can be used by this device, which is not disposed.
     /// </summary>
     internal void ThrowIfCannotUse([NotNull] GraphicsDeviceObject? resource)
     {
         ArgumentNullException.ThrowIfNull(resource);
+        ThrowIfDisposed();
         if (resource.Device != this) throw new GraphicsException($"A {resource.GetType().Name} can be used only by the device that created it.");
         resource.ThrowIfDisposed();
     }

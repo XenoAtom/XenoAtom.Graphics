@@ -4,6 +4,8 @@
 
 using System;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using XenoAtom.Interop;
+using static XenoAtom.Interop.vulkan;
 
 namespace XenoAtom.Graphics.Tests;
 
@@ -474,6 +476,34 @@ public class SwapchainTests : GraphicsDeviceTestBase
         Assert.AreEqual(2, swapchain.ResourcesDisposedCount);
     }
 
+    [TestMethod]
+    public unsafe void PresentCommands_OfOtherCode_AreSubmitted()
+    {
+        var device = new VkDevice(new VkDevice_T(GD.VulkanInfo.Device));
+        Assert.AreEqual(VkResult.VK_SUCCESS, vkCreateEvent(device, new VkEventCreateInfo(), null, out var isExecuted));
+        try
+        {
+            using var swapchain = new FakeSwapchain(GD);
+            Assert.Throws<InvalidOperationException>(() => swapchain.PresentCommandBuffer);
+
+            // The library sees no resource in this recording
+            swapchain.RecordPresent = commands => vkCmdSetEvent(new VkCommandBuffer(new VkCommandBuffer_T(commands.Handle)), isExecuted, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+            RenderFrame(swapchain, RgbaFloat.Red);
+            swapchain.WaitForLastFrame();
+            Assert.AreEqual(VkResult.VK_EVENT_SET, vkGetEventStatus(device, isExecuted));
+            Assert.Throws<InvalidOperationException>(() => swapchain.PresentCommandBuffer);
+
+            // The next frame records nothing
+            swapchain.RecordPresent = null;
+            RenderFrame(swapchain, RgbaFloat.Red);
+            swapchain.WaitForLastFrame();
+        }
+        finally
+        {
+            vkDestroyEvent(device, isExecuted, null);
+        }
+    }
+
     private Compositor CreateCompositor(ExternalMemoryHandleType memory)
     {
         var description = TextureDescription.Texture2D(64, 64, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget | TextureUsage.TransferSource);
@@ -529,6 +559,15 @@ public class SwapchainTests : GraphicsDeviceTestBase
         {
             acquisition = new SwapchainAcquisition(ImageIndex);
             return AcquireStatus;
+        }
+
+        public Action<CommandBuffer>? RecordPresent { get; set; }
+        public CommandBuffer PresentCommandBuffer => GetPresentCommandBuffer();
+        public void WaitForLastFrame() => LastSubmission.Wait();
+
+        protected override void RecordPresentCore(int imageIndex)
+        {
+            if (RecordPresent is not null) RecordPresent(GetPresentCommandBuffer());
         }
 
         protected override SemaphoreOperation? GetPresentSemaphore(int imageIndex) => PresentSemaphore is null ? default(SemaphoreOperation?) : PresentSemaphore;

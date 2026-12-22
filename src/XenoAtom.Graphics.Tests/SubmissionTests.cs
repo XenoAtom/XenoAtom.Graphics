@@ -7,6 +7,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using XenoAtom.Graphics.Vk;
+using XenoAtom.Interop;
 
 namespace XenoAtom.Graphics.Tests;
 
@@ -642,5 +643,102 @@ public class SubmissionTests : GraphicsDeviceTestBase
         description.Usage |= TextureUsage.MutableFormat;
         using var view = GD.CreateTextureView(new TextureViewDescription(GD.CreateTexture(description), PixelFormat.R8_G8_B8_A8_UNorm_SRgb));
         Assert.AreEqual(PixelFormat.R8_G8_B8_A8_UNorm_SRgb, view.Format);
+    }
+
+    [TestMethod]
+    public void BufferReadAndWrittenByADraw_IsReadByTheNextOne()
+    {
+        var target = GD.CreateTexture(TextureDescription.Texture2D(1, 1, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget));
+        var framebuffer = GD.CreateFramebuffer(new FramebufferDescription(null, target));
+        var source = GD.CreateResourceLayout(new ResourceLayoutDescription(new ResourceLayoutElementDescription("Source", ResourceKind.StructuredBufferReadOnly, ShaderStages.Fragment)));
+        var destination = GD.CreateResourceLayout(new ResourceLayoutDescription(new ResourceLayoutElementDescription("Destination", ResourceKind.StructuredBufferReadWrite, ShaderStages.Fragment)));
+        var pipeline = GD.CreateGraphicsPipeline(new GraphicsPipelineDescription(
+            BlendStateDescription.SingleOverrideBlend, DepthStencilStateDescription.Disabled, RasterizerStateDescription.CullNone, PrimitiveTopology.TriangleList,
+            new ShaderSetDescription([], TestShaders.LoadVertexFragment(GD, "StorageCopy")), [source, destination], framebuffer.OutputDescription));
+        var buffer = GD.CreateBuffer(new BufferDescription(ValueCount * sizeof(uint), BufferUsage.StructuredBufferReadOnly | BufferUsage.StructuredBufferReadWrite));
+        GD.UpdateBuffer(buffer, 0, new uint[ValueCount]);
+        var result = CreateStorage();
+        var read = GD.CreateResourceSet(new ResourceSetDescription(source, buffer));
+        var write = GD.CreateResourceSet(new ResourceSetDescription(destination, buffer));
+        var writeResult = GD.CreateResourceSet(new ResourceSetDescription(destination, result));
+
+        using var cb = GD.CreateCommandBuffer();
+        cb.Begin();
+        cb.SetFramebuffer(framebuffer);
+        cb.SetPipeline(pipeline);
+        cb.SetGraphicsResourceSet(0, read);
+        cb.SetGraphicsResourceSet(1, writeResult);
+        cb.Draw(3);
+        cb.SetGraphicsResourceSet(1, write);
+        cb.Draw(3);
+
+        // It needs a barrier. The validation layers do not see when it is missing: ResourceTrackerTests checks it.
+        cb.SetGraphicsResourceSet(1, writeResult);
+        cb.Draw(3);
+        cb.End();
+        GD.Submit(cb);
+        Assert.AreEqual(2u, Read(result)[0]);
+    }
+
+    [TestMethod]
+    public void RefusedDraw_LeavesNothingBehind()
+    {
+        var description = TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget | TextureUsage.Sampled);
+        var first = GD.CreateTexture(description);
+        var second = GD.CreateTexture(description);
+        var framebuffer = GD.CreateFramebuffer(new FramebufferDescription(null, first));
+        var layout = GD.CreateResourceLayout(new ResourceLayoutDescription(
+            new ResourceLayoutElementDescription("Tex", ResourceKind.TextureReadOnly, ShaderStages.Fragment),
+            new ResourceLayoutElementDescription("Smp", ResourceKind.Sampler, ShaderStages.Fragment)));
+        var pipeline = GD.CreateGraphicsPipeline(new GraphicsPipelineDescription(
+            BlendStateDescription.SingleOverrideBlend, DepthStencilStateDescription.Disabled, RasterizerStateDescription.CullNone, PrimitiveTopology.TriangleList,
+            new ShaderSetDescription([], TestShaders.LoadVertexFragment(GD, "FullScreenTriSampleTexture2D")), layout, framebuffer.OutputDescription));
+
+        using var cb = GD.CreateCommandBuffer();
+        cb.Begin();
+        cb.SetFramebuffer(framebuffer);
+        cb.SetPipeline(pipeline);
+        Assert.Throws<GraphicsException>(() => cb.Draw(3));
+        Assert.AreEqual(CommandBufferState.Recording, cb.State);
+
+        // The first texture is not a target of a pass: nothing was drawn
+        cb.SetFramebuffer(GD.CreateFramebuffer(new FramebufferDescription(null, second)));
+        cb.SetGraphicsResources(0, first, GD.PointSampler);
+        cb.Draw(3);
+
+        // This one is found too late to go on
+        cb.SetGraphicsResources(0, second, GD.PointSampler);
+        Assert.Throws<GraphicsException>(() => cb.Draw(3));
+        Assert.AreEqual(CommandBufferState.Ready, cb.State);
+        Assert.Throws<GraphicsException>(() => cb.Draw(3));
+        cb.Begin();
+        cb.End();
+        GD.Submit(cb);
+    }
+
+    [TestMethod]
+    public unsafe void WaitForIdle_WaitsForTheCommandsOfOtherCode()
+    {
+        var gate = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
+        var wait = new vulkan.VkSemaphoreSubmitInfo { semaphore = gate.VkSemaphore, value = 1, stageMask = vulkan.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT };
+        var submit = new vulkan.VkSubmitInfo2 { waitSemaphoreInfoCount = 1, pWaitSemaphoreInfos = &wait };
+        Assert.AreEqual(vulkan.VkResult.VK_SUCCESS, vulkan.vkQueueSubmit2(GD.VkQueue, 1, &submit, default));
+        var idle = Task.Run(GD.WaitForIdle);
+        var isTooEarly = idle.Wait(50);
+        gate.Signal(1);
+        Assert.IsTrue(idle.Wait(TimeSpan.FromSeconds(10)));
+        Assert.IsFalse(isTooEarly);
+    }
+
+    [TestMethod]
+    public void GraphicsQueue_IsLockedForOtherCode()
+    {
+        Task submission;
+        using (GD.VulkanInfo.LockGraphicsQueue())
+        {
+            submission = Task.Run(() => GD.Submit(new SubmitDescription()));
+            Assert.IsFalse(submission.Wait(50));
+        }
+        Assert.IsTrue(submission.Wait(TimeSpan.FromSeconds(10)));
     }
 }

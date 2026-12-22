@@ -20,6 +20,7 @@ public sealed unsafe partial class GraphicsDevice
 
     private readonly VkSemaphore _timeline;
     private readonly Lock _disposeLock = new();
+    private readonly bool _isCreated;
     private volatile bool _isIdleForDispose;
 
     // The submissions that the GPU has not completed, and the last value of the timeline
@@ -140,26 +141,34 @@ public sealed unsafe partial class GraphicsDevice
     public SubmissionToken Flush() => Submit(ReadOnlySpan<CommandBuffer>.Empty);
 
     /// <summary>
-    /// Waits until the GPU has completed all that was submitted, and the updates made by this device until now.
+    /// Waits until the GPU has completed all that was submitted, and the updates made by this device until now. This includes what other Vulkan code has submitted to
+    /// <see cref="VulkanDeviceInfo.GraphicsQueue"/>.
     /// </summary>
     /// <inheritdoc cref="Flush" path="/exception" />
-    public void WaitForIdle() => Flush().Wait();
+    public void WaitForIdle() => Submit(new SubmitDescription { IsMarker = true }).Wait();
 
     /// <summary>
     /// Releases what the completed submissions used. Each submission does it: a call is useful only when nothing is submitted for some time.
     /// </summary>
     /// <exception cref="GraphicsDeviceLostException">The device is lost.</exception>
-    public void Refresh() => ReleaseCompleted(GetCompletedValue());
+    /// <exception cref="ObjectDisposedException">The device is disposed.</exception>
+    public void Refresh()
+    {
+        ThrowIfDisposed();
+        ReleaseCompleted(GetCompletedValue());
+    }
 
     internal void ThrowIfLost()
     {
         if (_isLost) throw new GraphicsDeviceLostException();
     }
 
-    internal bool IsCompleted(ulong value) => value <= Volatile.Read(ref _completedValue) || value <= GetCompletedValue();
+    // The disposal has waited for everything
+    internal bool IsCompleted(ulong value) => _isIdleForDispose || value <= Volatile.Read(ref _completedValue) || value <= GetCompletedValue();
 
     internal bool Wait(ulong value, ulong nanoseconds)
     {
+        if (_isIdleForDispose) return true;
         if (!IsCompleted(value))
         {
             var semaphore = _timeline;
@@ -336,7 +345,7 @@ public sealed unsafe partial class GraphicsDevice
         {
             // Another thread may have seen that the device is lost since the first check
             if (_isLost) throw new GraphicsDeviceLostException();
-            if (recordings.IsEmpty && waits.IsEmpty && signals.IsEmpty) return new SubmissionToken(this, _submittedValue);
+            if (recordings.IsEmpty && waits.IsEmpty && signals.IsEmpty && !description.IsMarker) return new SubmissionToken(this, _submittedValue);
 
             var value = _submittedValue + 1;
             var retainedCount = 0;
@@ -603,8 +612,8 @@ public sealed unsafe partial class GraphicsDevice
             // Another thread may already be destroying the device
             if (_isIdleForDispose || VkDevice == default) return;
 
-            // Without a submission there is nothing to wait for. A constructor that fails then has nothing else that can fail.
-            var result = _submittedValue == 0 ? VK_SUCCESS : IsFailing(NativeCall.WaitDeviceIdle) ? VK_ERROR_OUT_OF_HOST_MEMORY : vkDeviceWaitIdle(VkDevice);
+            // A constructor that fails has submitted nothing, and nobody could call this again if the wait failed. Later, other Vulkan code can have used the queue.
+            var result = !_isCreated ? VK_SUCCESS : IsFailing(NativeCall.WaitDeviceIdle) ? VK_ERROR_OUT_OF_HOST_MEMORY : vkDeviceWaitIdle(VkDevice);
             if (result != VK_ERROR_DEVICE_LOST) result.VkCheck("Unable to wait for the end of the commands: the device is not disposed.");
             _isIdleForDispose = true;
         }

@@ -5,7 +5,6 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Text;
 using XenoAtom.Graphics.Vk;
 using XenoAtom.Interop;
 
@@ -54,10 +53,11 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// <param name="flags">How the recording will be submitted.</param>
     /// <exception cref="ArgumentException">The flags are unknown, or are both <see cref="CommandBufferBeginFlags.OneTime"/> and <see cref="CommandBufferBeginFlags.Simultaneous"/>.</exception>
     /// <exception cref="GraphicsException">A recording is not ended, or the driver failed.</exception>
-    /// <exception cref="ObjectDisposedException">This command buffer is disposed.</exception>
+    /// <exception cref="ObjectDisposedException">This command buffer or the device is disposed.</exception>
     public void Begin(CommandBufferBeginFlags flags)
     {
         ThrowIfDisposed();
+        Device.ThrowIfDisposed();
         if (flags is not (CommandBufferBeginFlags.None or CommandBufferBeginFlags.OneTime or CommandBufferBeginFlags.Simultaneous))
         {
             throw new ArgumentException($"The flags {flags} are not valid: a recording is submitted once, or several times at once, or none of them.", nameof(flags));
@@ -118,15 +118,26 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// <summary>
     /// Updates the push constants of the current pipeline: the compute one for <see cref="ShaderStages.Compute"/>, the graphics one otherwise.
     /// </summary>
-    /// <param name="shaderStages">The stages of the range that is updated.</param>
+    /// <param name="shaderStages">All the stages of the <see cref="PushConstantRangeDescription"/> that is updated.</param>
     /// <param name="data">The data. Its size is a multiple of 4.</param>
-    /// <param name="offset">The offset of the first byte to update.</param>
-    /// <exception cref="GraphicsException">No recording has begun, or no pipeline is set.</exception>
+    /// <param name="offset">The offset of the first byte to update, a multiple of 4.</param>
+    /// <exception cref="GraphicsException">No recording has begun, no pipeline is set, or it has no range with these stages that contains the data.</exception>
     public void PushConstant(ShaderStages shaderStages, ReadOnlySpan<byte> data, uint offset = 0)
     {
         EnsureRecording();
         PushConstantCore(shaderStages, data, offset);
     }
+
+    /// <summary>
+    /// Updates the push constants of the current pipeline with one value: the compute one for <see cref="ShaderStages.Compute"/>, the graphics one otherwise.
+    /// </summary>
+    /// <typeparam name="T">The type of the value. Its size is a multiple of 4.</typeparam>
+    /// <param name="shaderStages">All the stages of the <see cref="PushConstantRangeDescription"/> that is updated.</param>
+    /// <param name="value">The value.</param>
+    /// <param name="offset">The offset of the first byte to update, a multiple of 4.</param>
+    /// <inheritdoc cref="PushConstant(ShaderStages, ReadOnlySpan{byte}, uint)" path="/exception" />
+    public void PushConstant<T>(ShaderStages shaderStages, in T value, uint offset = 0) where T : unmanaged
+        => PushConstant(shaderStages, MemoryMarshal.AsBytes(new ReadOnlySpan<T>(in value)), offset);
 
     /// <summary>
     /// Sets a vertex buffer.
@@ -142,7 +153,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// <param name="index">The index of the vertex layout that reads the buffer.</param>
     /// <param name="buffer">The buffer.</param>
     /// <param name="offset">The offset of the first vertex, in bytes.</param>
-    /// <exception cref="GraphicsException">No recording has begun, or the buffer does not have <see cref="BufferUsage.VertexBuffer"/>.</exception>
+    /// <exception cref="GraphicsException">No recording has begun, or the buffer does not have <see cref="BufferUsage.VertexBuffer"/>, or the offset is not in the buffer.</exception>
     /// <exception cref="ObjectDisposedException">The buffer is disposed.</exception>
     public void SetVertexBuffer(uint index, DeviceBuffer buffer, uint offset)
     {
@@ -152,6 +163,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
         {
             throw new GraphicsException("Buffer cannot be bound as a vertex buffer because it was not created with BufferUsage.VertexBuffer.");
         }
+        if (offset >= buffer.SizeInBytes) throw new GraphicsException($"The offset of the vertices ({offset}) is not in the buffer of {buffer.SizeInBytes} bytes.");
         SetVertexBufferCore(index, buffer, offset);
     }
 
@@ -347,7 +359,9 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// Clears a color target of the framebuffer. It costs the least before the first draw.
     /// </summary>
     /// <param name="index">The index of the target.</param>
-    /// <param name="color">The color.</param>
+    /// <param name="color">
+    /// The color. When the target has an integer format, each component is converted to an integer, which must fit in the format. A <see cref="float"/> is exact until 16777216.
+    /// </param>
     /// <exception cref="GraphicsException">No recording has begun, no framebuffer is set, or it does not have this target.</exception>
     public void ClearColorTarget(uint index, RgbaFloat color)
     {
@@ -481,6 +495,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// <param name="instanceCount">The count of instances.</param>
     /// <param name="vertexStart">The first vertex.</param>
     /// <param name="instanceStart">The first instance.</param>
+    /// <remarks>If a texture is both a target and used by a shader, or if another thread has disposed a resource, the recording is lost: another one must begin.</remarks>
     /// <exception cref="GraphicsException">
     /// No recording has begun, something that the pipeline needs is not set, or a texture is both a target and used by a shader. Or <paramref name="instanceStart"/> is not 0, the pipeline
     /// has a <see cref="VertexLayoutDescription.InstanceStepRate"/> above 1, and the adapter does not support both.
@@ -488,7 +503,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     public void Draw(uint vertexCount, uint instanceCount, uint vertexStart, uint instanceStart)
     {
         ValidateInstanceStart(instanceStart);
-        PrepareDraw(null);
+        PrepareDraw(isIndexed: false, null);
         DrawCore(vertexCount, instanceCount, vertexStart, instanceStart);
     }
 
@@ -508,6 +523,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// <param name="vertexOffset">The value added to each index.</param>
     /// <param name="instanceStart">The first instance.</param>
     /// <inheritdoc cref="Draw(uint, uint, uint, uint)" path="/exception" />
+    /// <inheritdoc cref="Draw(uint, uint, uint, uint)" path="/remarks" />
     public void DrawIndexed(uint indexCount, uint instanceCount, uint indexStart, int vertexOffset, uint instanceStart)
     {
         EnsureRecording();
@@ -520,7 +536,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
                 $"The active index buffer does not contain enough data to satisfy the given draw command. {bytesNeeded} bytes are needed, but there are only {availableBytes}.");
         }
         ValidateInstanceStart(instanceStart);
-        PrepareDraw(null);
+        PrepareDraw(isIndexed: true, null);
         DrawIndexedCore(indexCount, instanceCount, indexStart, vertexOffset, instanceStart);
     }
 
@@ -531,14 +547,14 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// <param name="offset">The offset of the first arguments, in bytes. It is a multiple of 4.</param>
     /// <param name="drawCount">The count of draws. More than one requires <see cref="GraphicsFeatures.MultiDrawIndirect"/>.</param>
     /// <param name="stride">The distance between the arguments, in bytes. It is a multiple of 4.</param>
-    /// <exception cref="GraphicsException">An argument is not valid, no recording has begun, something that the pipeline needs is not set, or a texture is both a target and used by a shader.</exception>
+    /// <inheritdoc cref="Draw(uint, uint, uint, uint)" path="/remarks" />
+    /// <exception cref="GraphicsException">An argument is not valid or not in the buffer, the adapter does not support this count of draws, no recording has begun, something that the pipeline needs is not set, or a texture is both a target and used by a shader.</exception>
     /// <exception cref="ObjectDisposedException">The buffer is disposed.</exception>
     public void DrawIndirect(DeviceBuffer indirectBuffer, uint offset, uint drawCount, uint stride)
     {
         EnsureCanUse(indirectBuffer);
-        ValidateIndirect(indirectBuffer, offset);
-        ValidateIndirectDraws(drawCount, stride, Unsafe.SizeOf<IndirectDrawArguments>());
-        PrepareDraw(indirectBuffer);
+        ValidateIndirectDraws(indirectBuffer, offset, drawCount, stride, (uint)Unsafe.SizeOf<IndirectDrawArguments>());
+        PrepareDraw(isIndexed: false, indirectBuffer);
         DrawIndirectCore(indirectBuffer, offset, drawCount, stride);
     }
 
@@ -553,10 +569,9 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     public void DrawIndexedIndirect(DeviceBuffer indirectBuffer, uint offset, uint drawCount, uint stride)
     {
         EnsureCanUse(indirectBuffer);
-        ValidateIndirect(indirectBuffer, offset);
-        ValidateIndirectDraws(drawCount, stride, Unsafe.SizeOf<IndirectDrawIndexedArguments>());
+        ValidateIndirectDraws(indirectBuffer, offset, drawCount, stride, (uint)Unsafe.SizeOf<IndirectDrawIndexedArguments>());
         EnsureIndexBuffer();
-        PrepareDraw(indirectBuffer);
+        PrepareDraw(isIndexed: true, indirectBuffer);
         DrawIndexedIndirectCore(indirectBuffer, offset, drawCount, stride);
     }
 
@@ -592,22 +607,24 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// </summary>
     /// <param name="indirectBuffer">The buffer that contains the arguments: an <see cref="IndirectDispatchArguments"/>.</param>
     /// <param name="offset">The offset of the arguments, in bytes. It is a multiple of 4.</param>
-    /// <exception cref="GraphicsException">An argument is not valid, no recording has begun, or something that the pipeline needs is not set.</exception>
+    /// <exception cref="GraphicsException">An argument is not valid or not in the buffer, no recording has begun, or something that the pipeline needs is not set.</exception>
     /// <exception cref="ObjectDisposedException">The buffer is disposed.</exception>
     public void DispatchIndirect(DeviceBuffer indirectBuffer, uint offset)
     {
         EnsureCanUse(indirectBuffer);
-        ValidateIndirect(indirectBuffer, offset);
+        ValidateIndirect(indirectBuffer, offset, (uint)Unsafe.SizeOf<IndirectDispatchArguments>());
         PrepareDispatch(indirectBuffer);
         DispatchIndirectCore(indirectBuffer, offset);
     }
 
     /// <summary>
-    /// Resolves the samples of a color texture into another one.
+    /// Resolves the samples of all the array layers of a color texture into the first mip level of another one.
     /// </summary>
     /// <param name="source">The multisample texture.</param>
-    /// <param name="destination">The texture with one sample per texel.</param>
-    /// <exception cref="GraphicsException">A texture has the wrong count of samples or is a depth texture, or no recording has begun.</exception>
+    /// <param name="destination">The texture with one sample per texel, and the same size, format and count of array layers.</param>
+    /// <exception cref="GraphicsException">
+    /// A texture has the wrong count of samples, is a depth or a staging texture, the textures have not the same size, format or count of array layers, or no recording has begun.
+    /// </exception>
     /// <exception cref="ObjectDisposedException">A texture is disposed.</exception>
     public void ResolveTexture(Texture source, Texture destination)
     {
@@ -622,9 +639,13 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
             throw new GraphicsException(
                 $"The {nameof(destination)} parameter of {nameof(ResolveTexture)} must be a non-multisample texture. Instead, it is a texture with {FormatHelpers.GetSampleCountUInt32(destination.SampleCount)} samples.");
         }
-        if ((source.Usage & TextureUsage.DepthStencil) != 0)
+        if (((source.Usage | destination.Usage) & (TextureUsage.DepthStencil | TextureUsage.Staging)) != 0)
         {
-            throw new GraphicsException($"A depth texture cannot be resolved with {nameof(ResolveTexture)}.");
+            throw new GraphicsException($"A depth or a staging texture cannot be used with {nameof(ResolveTexture)}.");
+        }
+        if (source.Width != destination.Width || source.Height != destination.Height || source.ActualArrayLayers != destination.ActualArrayLayers || source.VkFormat != destination.VkFormat)
+        {
+            throw new GraphicsException($"The textures of {nameof(ResolveTexture)} must have the same size, format and count of array layers.");
         }
         EnsureTransfer(source, TextureUsage.TransferSource);
         EnsureTransfer(destination, TextureUsage.TransferDestination);
@@ -699,7 +720,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// <param name="destination">The destination.</param>
     /// <param name="destinationOffset">The offset of the first byte to write.</param>
     /// <param name="sizeInBytes">The count of bytes.</param>
-    /// <exception cref="GraphicsException">A part is not in its buffer, or no recording has begun.</exception>
+    /// <exception cref="GraphicsException">A part is not in its buffer, the parts of one buffer overlap, or no recording has begun.</exception>
     /// <exception cref="ObjectDisposedException">A buffer is disposed.</exception>
     public void CopyBuffer(DeviceBuffer source, uint sourceOffset, DeviceBuffer destination, uint destinationOffset, uint sizeInBytes)
     {
@@ -710,6 +731,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
             throw new GraphicsException($"The copy of {sizeInBytes} bytes, from the offset {sourceOffset} of a buffer of {source.SizeInBytes} bytes to the offset {destinationOffset} of a buffer of {destination.SizeInBytes} bytes, is out of bounds.");
         }
         if (sizeInBytes == 0) return;
+        if (source == destination && Overlap(sourceOffset, destinationOffset, sizeInBytes)) throw new GraphicsException("The parts of a copy in one buffer cannot overlap.");
 
         LeavePass(null);
         _recording!.CopyBuffer(source, sourceOffset, destination, destinationOffset, sizeInBytes);
@@ -826,11 +848,6 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
         if (texture.IsExternal && (texture.Usage & usage) != usage) throw new GraphicsException($"This command requires an external texture created with {nameof(TextureUsage)}.{usage}.");
     }
 
-    /// <summary>
-    /// True when the recording uses no resource.
-    /// </summary>
-    internal bool IsEmpty => _recording is null || _recording.Resources.ResourceCount == 0;
-
     private static bool HaveSameShape(Texture source, Texture destination)
         => source.SampleCount == destination.SampleCount && source.Width == destination.Width && source.Height == destination.Height && source.Depth == destination.Depth
            && source.Format == destination.Format;
@@ -918,14 +935,15 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     public void PushDebugGroup(string name, in RgbaFloat color = default)
     {
         EnsureRecording();
-        if (Device.Adapter.Manager.IsDebugEnabled) PushDebugGroupCore(Encoding.UTF8.GetBytes(name), color);
+        ArgumentNullException.ThrowIfNull(name);
+        if (Device.Adapter.Manager.IsDebugEnabled) PushDebugGroupCore(Util.GetNativeString(name, stackalloc byte[Util.MaxStackString]), color);
     }
 
     /// <inheritdoc cref="PushDebugGroup(string, in RgbaFloat)" />
     public void PushDebugGroup(ReadOnlySpanUtf8 name, in RgbaFloat color = default)
     {
         EnsureRecording();
-        PushDebugGroupCore(name.Bytes, color);
+        if (Device.Adapter.Manager.IsDebugEnabled) PushDebugGroupCore(Util.GetNativeString(name.Bytes, stackalloc byte[Util.MaxStackString]), color);
     }
 
     /// <summary>
@@ -947,14 +965,15 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     public void InsertDebugMarker(string name, in RgbaFloat color = default)
     {
         EnsureRecording();
-        if (Device.Adapter.Manager.IsDebugEnabled) InsertDebugMarkerCore(Encoding.UTF8.GetBytes(name), color);
+        ArgumentNullException.ThrowIfNull(name);
+        if (Device.Adapter.Manager.IsDebugEnabled) InsertDebugMarkerCore(Util.GetNativeString(name, stackalloc byte[Util.MaxStackString]), color);
     }
 
     /// <inheritdoc cref="InsertDebugMarker(string, in RgbaFloat)" />
     public void InsertDebugMarker(ReadOnlySpanUtf8 name, in RgbaFloat color = default)
     {
         EnsureRecording();
-        InsertDebugMarkerCore(name.Bytes, color);
+        if (Device.Adapter.Manager.IsDebugEnabled) InsertDebugMarkerCore(Util.GetNativeString(name.Bytes, stackalloc byte[Util.MaxStackString]), color);
     }
 
     private void EnsureRecording()
@@ -997,13 +1016,17 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
         throw new GraphicsException($"{nameof(CommandBuffer)}.{nameof(Begin)} must be called before the commands.");
     }
 
-    private static void ValidateIndirect(DeviceBuffer indirectBuffer, uint offset)
+    private static void ValidateIndirect(DeviceBuffer indirectBuffer, uint offset, ulong size)
     {
         if ((indirectBuffer.Usage & BufferUsage.IndirectBuffer) == 0)
         {
             throw new GraphicsException($"{nameof(indirectBuffer)} parameter must have been created with BufferUsage.IndirectBuffer. Instead, it was {indirectBuffer.Usage}.");
         }
         if (offset % 4 != 0) throw new GraphicsException($"{nameof(offset)} must be a multiple of 4.");
+        if (offset + size > indirectBuffer.SizeInBytes)
+        {
+            throw new GraphicsException($"The {size} bytes of arguments at the offset {offset} are not in the buffer of {indirectBuffer.SizeInBytes} bytes.");
+        }
     }
 
     private void ValidateInstanceStart(uint instanceStart)
@@ -1014,7 +1037,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
         }
     }
 
-    private void ValidateIndirectDraws(uint drawCount, uint stride, int argumentSize)
+    private void ValidateIndirectDraws(DeviceBuffer indirectBuffer, uint offset, uint drawCount, uint stride, uint argumentSize)
     {
         if (drawCount > 1 && (Device.Features & GraphicsFeatures.MultiDrawIndirect) == 0)
         {
@@ -1022,7 +1045,12 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
         }
         if (stride < argumentSize || stride % 4 != 0)
         {
-            throw new GraphicsException($"{nameof(stride)} parameter must be a multiple of 4, and must be larger than the size of the corresponding argument structure.");
+            throw new GraphicsException($"{nameof(stride)} parameter must be a multiple of 4, and cannot be smaller than the size of the corresponding argument structure.");
         }
+        if (drawCount > Device.Adapter.Limits.maxDrawIndirectCount)
+        {
+            throw new GraphicsException($"The adapter cannot execute more than {Device.Adapter.Limits.maxDrawIndirectCount} indirect draws at once.");
+        }
+        ValidateIndirect(indirectBuffer, offset, drawCount == 0 ? 0 : (ulong)(drawCount - 1) * stride + argumentSize);
     }
 }

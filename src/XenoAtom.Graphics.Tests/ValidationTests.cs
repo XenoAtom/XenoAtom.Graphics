@@ -476,4 +476,21 @@ public class ValidationTests : GraphicsDeviceTestBase
         Assert.AreEqual(layers, GD.CreateTexture(description).ArrayLayers);
         Assert.Throws<GraphicsException>(() => GD.CreateTexture(description with { Usage = TextureUsage.Sampled }));
     }
+
+    [TestMethod]
+    public void OutputDescriptions_CannotBeChanged()
+    {
+        var attachments = new[] { new OutputAttachmentDescription(PixelFormat.R8_G8_B8_A8_UNorm) };
+        var outputs = new OutputDescription(null, attachments);
+        attachments[0] = new OutputAttachmentDescription(PixelFormat.R8_UNorm);
+        Assert.IsTrue(outputs.Equals(new OutputDescription(null, new OutputAttachmentDescription(PixelFormat.R8_G8_B8_A8_UNorm))));
+        Assert.IsTrue(default(OutputDescription).Equals(default));
+    }
+
+    [TestMethod]
+    public void BlendPresets_CannotBeChanged()
+    {
+        BlendStateDescription.SingleAdditiveBlend.AttachmentStates[0] = BlendAttachmentDescription.Disabled;
+        Assert.AreEqual(BlendAttachmentDescription.AdditiveBlend, BlendStateDescription.SingleAdditiveBlend.AttachmentStates[0]);
+    }
 }

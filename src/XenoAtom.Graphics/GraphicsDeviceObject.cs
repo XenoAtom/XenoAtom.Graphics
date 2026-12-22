@@ -25,6 +25,7 @@ public abstract class GraphicsDeviceObject : GraphicsObject
     internal GraphicsDeviceObject(GraphicsDevice device)
     {
         ArgumentNullException.ThrowIfNull(device);
+        device.ThrowIfDisposed();
         Device = device;
         Id = device.ObjectIds.Allocate();
     }

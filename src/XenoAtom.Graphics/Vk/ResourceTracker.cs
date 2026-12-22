@@ -631,9 +631,15 @@ internal sealed class ResourceTracker
         var needsBarrier = false;
         if (isWrite && !changesLayout && access.PassUse == PassUse.StorageWrite && passUse == PassUse.StorageWrite && (access.Stages & ~state.OrderedStages) == 0)
         {
-            // The draws of a pass are not ordered between them
+            // The draws of a pass are not ordered between them. But what a read of the pass has seen is not all that is written any more: a later read, even one that was already checked, needs a
+            // barrier.
             state.WriteStages |= access.Stages;
             state.WriteAccess |= access.Writes;
+            if (state.VisibleStages != 0)
+            {
+                state.VisibleStages = 0;
+                Version++;
+            }
             return false;
         }
 

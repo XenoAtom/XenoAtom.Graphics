@@ -96,11 +96,14 @@ namespace XenoAtom.Graphics
         /// Constructs a new MappedResourceView which wraps the given <see cref="MappedResource"/>.
         /// </summary>
         /// <param name="rawResource">The raw resource which has been mapped.</param>
+        /// <exception cref="GraphicsException">The memory has more than <see cref="int.MaxValue"/> elements of this type.</exception>
         public MappedResourceView(MappedResource rawResource)
         {
+            var count = rawResource.SizeInBytes / (uint)sizeof(T);
+            if (count > int.MaxValue) throw new GraphicsException($"The mapped memory has {count} elements of type {typeof(T).Name}: a view cannot have more than {int.MaxValue}.");
             MappedResource = rawResource;
             SizeInBytes = rawResource.SizeInBytes;
-            Count = (int)(SizeInBytes / sizeof(T));
+            Count = (int)count;
         }
 
         /// <summary>
@@ -113,40 +116,16 @@ namespace XenoAtom.Graphics
         /// </summary>
         /// <param name="index">The index of the value.</param>
         /// <returns>A reference to the value at the given index.</returns>
-        public ref T this[int index]
-        {
-            get
-            {
-                if (index >= Count || index < 0)
-                {
-                    throw new IndexOutOfRangeException(
-                        $"Given index ({index}) must be non-negative and less than Count ({Count}).");
-                }
-
-                byte* ptr = (byte*)MappedResource.Data + (index * sizeof(T));
-                return ref Unsafe.AsRef<T>(ptr);
-            }
-        }
+        /// <exception cref="IndexOutOfRangeException">The value is not in the mapped memory.</exception>
+        public ref T this[int index] => ref GetElement(ToCoordinate(index), 0, 0);
 
         /// <summary>
         /// Gets a reference to the structure value at the given index.
         /// </summary>
         /// <param name="index">The index of the value.</param>
         /// <returns>A reference to the value at the given index.</returns>
-        public ref T this[uint index]
-        {
-            get
-            {
-                if (index >= Count)
-                {
-                    throw new IndexOutOfRangeException(
-                        $"Given index ({index}) must be less than Count ({Count}).");
-                }
-
-                byte* ptr = (byte*)MappedResource.Data + (index * sizeof(T));
-                return ref Unsafe.AsRef<T>(ptr);
-            }
-        }
+        /// <exception cref="IndexOutOfRangeException">The value is not in the mapped memory.</exception>
+        public ref T this[uint index] => ref GetElement(index, 0, 0);
 
         /// <summary>
         /// Gets a reference to the structure at the given 2-dimensional texture coordinates.
@@ -154,14 +133,8 @@ namespace XenoAtom.Graphics
         /// <param name="x">The X coordinate.</param>
         /// <param name="y">The Y coordinate.</param>
         /// <returns>A reference to the value at the given coordinates.</returns>
-        public ref T this[int x, int y]
-        {
-            get
-            {
-                byte* ptr = (byte*)MappedResource.Data + (y * MappedResource.RowPitch) + (x * sizeof(T));
-                return ref Unsafe.AsRef<T>(ptr);
-            }
-        }
+        /// <exception cref="IndexOutOfRangeException">The value is not in the mapped memory.</exception>
+        public ref T this[int x, int y] => ref GetElement(ToCoordinate(x), ToCoordinate(y), 0);
 
         /// <summary>
         /// Gets a reference to the structure at the given 2-dimensional texture coordinates.
@@ -169,14 +142,8 @@ namespace XenoAtom.Graphics
         /// <param name="x">The X coordinate.</param>
         /// <param name="y">The Y coordinate.</param>
         /// <returns>A reference to the value at the given coordinates.</returns>
-        public ref T this[uint x, uint y]
-        {
-            get
-            {
-                byte* ptr = (byte*)MappedResource.Data + (y * MappedResource.RowPitch) + (x * sizeof(T));
-                return ref Unsafe.AsRef<T>(ptr);
-            }
-        }
+        /// <exception cref="IndexOutOfRangeException">The value is not in the mapped memory.</exception>
+        public ref T this[uint x, uint y] => ref GetElement(x, y, 0);
 
         /// <summary>
         /// Gets a reference to the structure at the given 3-dimensional texture coordinates.
@@ -185,17 +152,8 @@ namespace XenoAtom.Graphics
         /// <param name="y">The Y coordinate.</param>
         /// <param name="z">The Z coordinate.</param>
         /// <returns>A reference to the value at the given coordinates.</returns>
-        public ref T this[int x, int y, int z]
-        {
-            get
-            {
-                byte* ptr = (byte*)MappedResource.Data
-                    + (z * MappedResource.DepthPitch)
-                    + (y * MappedResource.RowPitch)
-                    + (x * sizeof(T));
-                return ref Unsafe.AsRef<T>(ptr);
-            }
-        }
+        /// <exception cref="IndexOutOfRangeException">The value is not in the mapped memory.</exception>
+        public ref T this[int x, int y, int z] => ref GetElement(ToCoordinate(x), ToCoordinate(y), ToCoordinate(z));
 
         /// <summary>
         /// Gets a reference to the structure at the given 3-dimensional texture coordinates.
@@ -204,17 +162,24 @@ namespace XenoAtom.Graphics
         /// <param name="y">The Y coordinate.</param>
         /// <param name="z">The Z coordinate.</param>
         /// <returns>A reference to the value at the given coordinates.</returns>
-        public ref T this[uint x, uint y, uint z]
+        /// <exception cref="IndexOutOfRangeException">The value is not in the mapped memory.</exception>
+        public ref T this[uint x, uint y, uint z] => ref GetElement(x, y, z);
+
+        private ref T GetElement(uint x, uint y, uint z)
         {
-            get
-            {
-                byte* ptr = (byte*)MappedResource.Data
-                    + (z * MappedResource.DepthPitch)
-                    + (y * MappedResource.RowPitch)
-                    + (x * sizeof(T));
-                return ref Unsafe.AsRef<T>(ptr);
-            }
+            // One product fits in 64 bits, but not always the sum of the three
+            var offset = (ulong)z * MappedResource.DepthPitch;
+            if (offset <= SizeInBytes) offset += (ulong)y * MappedResource.RowPitch;
+            if (offset <= SizeInBytes) offset += (ulong)x * (uint)sizeof(T);
+            if (offset > SizeInBytes || SizeInBytes - offset < (uint)sizeof(T)) ThrowOutOfRange(x, y, z);
+            return ref Unsafe.AsRef<T>((byte*)MappedResource.Data + (nuint)offset);
         }
+
+        // A negative value is above all the valid ones
+        private static uint ToCoordinate(int value) => value < 0 ? uint.MaxValue : (uint)value;
+
+        private readonly void ThrowOutOfRange(uint x, uint y, uint z)
+            => throw new IndexOutOfRangeException($"The element ({(int)x}, {(int)y}, {(int)z}) is not in the mapped memory of {SizeInBytes} bytes.");
 
         /// <summary>
         /// Implicitly converts a <see cref="MappedResourceView{T}"/> to a <see cref="Span{T}"/> which represents the entire mapped resource.
