@@ -56,14 +56,14 @@ namespace XenoAtom.Graphics.Vk
                 case PixelFormat.R16_G16_SInt:
                     return VK_FORMAT_R16G16_SINT;
                 case PixelFormat.R16_G16_Float:
-                    return VK_FORMAT_R16G16B16A16_SFLOAT;
+                    return VK_FORMAT_R16G16_SFLOAT;
 
                 case PixelFormat.R32_G32_UInt:
                     return VK_FORMAT_R32G32_UINT;
                 case PixelFormat.R32_G32_SInt:
                     return VK_FORMAT_R32G32_SINT;
                 case PixelFormat.R32_G32_Float:
-                    return VK_FORMAT_R32G32B32A32_SFLOAT;
+                    return VK_FORMAT_R32G32_SFLOAT;
 
                 case PixelFormat.R8_G8_B8_A8_UNorm:
                     return VK_FORMAT_R8G8B8A8_UNORM;

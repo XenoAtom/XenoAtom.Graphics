@@ -10,6 +10,24 @@ namespace XenoAtom.Graphics.Tests
     public class TextureTests : GraphicsDeviceTestBase
     {
         [TestMethod]
+        [DataRow(PixelFormat.R16_G16_Float)]
+        [DataRow(PixelFormat.R32_G32_Float)]
+        public void UpdateTexture_TwoFloats(PixelFormat format)
+        {
+            const uint size = 16;
+            var data = new byte[size * size * (format == PixelFormat.R16_G16_Float ? 4 : 8)];
+            for (var i = 0; i < data.Length; i++) data[i] = (byte)(i % 61);
+
+            var texture = GD.CreateTexture(TextureDescription.Texture2D(size, size, 1, 1, format, TextureUsage.Sampled));
+            GD.UpdateTexture(texture, data, 0, 0, 0, size, size, 1, 0, 0);
+
+            var readback = GetReadback(texture);
+            var view = GD.Map<byte>(readback, MapMode.Read);
+            for (var i = 0; i < data.Length; i++) Assert.AreEqual(data[i], view[i]);
+            GD.Unmap(readback);
+        }
+
+        [TestMethod]
         public void Map_Succeeds()
         {
             Texture texture = GD.CreateTexture(
