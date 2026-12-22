@@ -12,10 +12,11 @@ namespace XenoAtom.Graphics.Tests
         [TestMethod]
         [DataRow(PixelFormat.R16_G16_Float)]
         [DataRow(PixelFormat.R32_G32_Float)]
-        public void UpdateTexture_TwoFloats(PixelFormat format)
+        [DataRow(PixelFormat.R5_G6_B5_UNorm)]
+        public void UpdateTexture_KeepsTheTexels(PixelFormat format)
         {
             const uint size = 16;
-            var data = new byte[size * size * (format == PixelFormat.R16_G16_Float ? 4 : 8)];
+            var data = new byte[size * size * FormatSizeHelpers.GetSizeInBytes(format)];
             for (var i = 0; i < data.Length; i++) data[i] = (byte)(i % 61);
 
             var texture = GD.CreateTexture(TextureDescription.Texture2D(size, size, 1, 1, format, TextureUsage.Sampled));

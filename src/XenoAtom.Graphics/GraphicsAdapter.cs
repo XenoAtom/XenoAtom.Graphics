@@ -15,7 +15,7 @@ namespace XenoAtom.Graphics;
 /// A graphics adapter of the system, capable of creating a <see cref="GraphicsDevice"/>. It belongs to its <see cref="GraphicsManager"/>.
 /// </summary>
 /// <remarks>The members of this class can be used from any thread.</remarks>
-public sealed unsafe class GraphicsAdapter
+public sealed unsafe partial class GraphicsAdapter
 {
     private readonly GraphicsVersion _apiVersion;
     private readonly GraphicsVersion _driverVersion;
@@ -93,6 +93,15 @@ public sealed unsafe class GraphicsAdapter
         vkEnumerateDeviceExtensionProperties(physicalDevice, default, extensions)
             .VkCheck("Unable to enumerate the device extensions.");
         _extensions = GraphicsManager.ToNames(extensions);
+
+        if (_extensions.Contains("VK_EXT_physical_device_drm"))
+        {
+            var drm = new VkPhysicalDeviceDrmPropertiesEXT();
+            properties.pNext = &drm;
+            vkGetPhysicalDeviceProperties2(physicalDevice, &properties);
+            if (drm.hasPrimary) DrmPrimaryNode = new DrmNode((uint)drm.primaryMajor, (uint)drm.primaryMinor);
+            if (drm.hasRender) DrmRenderNode = new DrmNode((uint)drm.renderMajor, (uint)drm.renderMinor);
+        }
 
         if (!hasMinimumVersion) return;
 
@@ -189,6 +198,16 @@ public sealed unsafe class GraphicsAdapter
     /// Gets the LUID of the device, which Windows gives to an adapter until the next reboot, or <c>null</c> when the driver has none.
     /// </summary>
     public ulong? DeviceLuid { get; }
+
+    /// <summary>
+    /// Gets the primary node of the device in the DRM subsystem of Linux (<c>/dev/dri/card*</c>), or <c>null</c> when the driver does not tell it.
+    /// </summary>
+    public DrmNode? DrmPrimaryNode { get; }
+
+    /// <summary>
+    /// Gets the render node of the device in the DRM subsystem of Linux (<c>/dev/dri/renderD*</c>), or <c>null</c> when the driver does not tell it.
+    /// </summary>
+    public DrmNode? DrmRenderNode { get; }
 
     /// <summary>
     /// Gets the kind of the adapter.

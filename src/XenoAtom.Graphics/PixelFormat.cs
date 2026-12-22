@@ -268,5 +268,9 @@
         /// This is an sRGB format.
         /// </summary>
         BC7_UNorm_SRgb,
+        /// <summary>
+        /// RGB component order, in 16 bits: red in the 5 most significant ones, green in 6, blue in 5. Each component is an unsigned normalized integer.
+        /// </summary>
+        R5_G6_B5_UNorm,
     }
 }

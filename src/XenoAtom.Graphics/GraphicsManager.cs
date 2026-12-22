@@ -267,6 +267,40 @@ public sealed unsafe class GraphicsManager : GraphicsObject
     public GraphicsAdapter GetBestAdapter()
         => TryGetBestAdapter(out var adapter) ? adapter : throw new GraphicsException("No adapter that supports Vulkan 1.3 was found.");
 
+    /// <summary>
+    /// Tries to get an adapter from the UUID of its device: see <see cref="GraphicsAdapter.DeviceUuid"/>.
+    /// </summary>
+    /// <param name="deviceUuid">The UUID of the device.</param>
+    /// <param name="adapter">The adapter found, or <c>null</c>. It may not be supported: see <see cref="GraphicsAdapter.IsSupported"/>.</param>
+    /// <returns><c>true</c> if an adapter was found; otherwise <c>false</c>.</returns>
+    /// <remarks>Two drivers of the same device can give the same UUID: this method gets the first supported adapter, or the first one.</remarks>
+    public bool TryGetAdapterByUuid(Guid deviceUuid, [NotNullWhen(true)] out GraphicsAdapter? adapter)
+        => TryGetAdapter(candidate => candidate.DeviceUuid == deviceUuid, out adapter);
+
+    /// <summary>
+    /// Tries to get an adapter from its LUID on Windows: see <see cref="GraphicsAdapter.DeviceLuid"/>.
+    /// </summary>
+    /// <param name="deviceLuid">The LUID of the device.</param>
+    /// <param name="adapter">The adapter found, or <c>null</c>. It may not be supported: see <see cref="GraphicsAdapter.IsSupported"/>.</param>
+    /// <returns><c>true</c> if an adapter was found; otherwise <c>false</c>.</returns>
+    public bool TryGetAdapterByLuid(ulong deviceLuid, [NotNullWhen(true)] out GraphicsAdapter? adapter)
+        => TryGetAdapter(candidate => candidate.DeviceLuid == deviceLuid, out adapter);
+
+    /// <summary>
+    /// Tries to get an adapter from its primary or render node on Linux: see <see cref="GraphicsAdapter.DrmPrimaryNode"/> and <see cref="GraphicsAdapter.DrmRenderNode"/>.
+    /// </summary>
+    /// <param name="node">The numbers of the node, which <c>stat</c> gives for its file (<c>st_rdev</c>).</param>
+    /// <param name="adapter">The adapter found, or <c>null</c>. It may not be supported: see <see cref="GraphicsAdapter.IsSupported"/>.</param>
+    /// <returns><c>true</c> if an adapter was found; otherwise <c>false</c>.</returns>
+    public bool TryGetAdapterByDrmNode(DrmNode node, [NotNullWhen(true)] out GraphicsAdapter? adapter)
+        => TryGetAdapter(candidate => candidate.DrmPrimaryNode == node || candidate.DrmRenderNode == node, out adapter);
+
+    private bool TryGetAdapter(Predicate<GraphicsAdapter> predicate, [NotNullWhen(true)] out GraphicsAdapter? adapter)
+    {
+        adapter = Array.Find(_adapters, candidate => candidate.IsSupported && predicate(candidate)) ?? Array.Find(_adapters, predicate);
+        return adapter is not null;
+    }
+
     internal override void Destroy()
     {
         if (_debugMessenger != default)

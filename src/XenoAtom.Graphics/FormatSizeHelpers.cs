@@ -34,6 +34,7 @@ namespace XenoAtom.Graphics
                 case PixelFormat.R8_G8_SNorm:
                 case PixelFormat.R8_G8_UInt:
                 case PixelFormat.R8_G8_SInt:
+                case PixelFormat.R5_G6_B5_UNorm:
                     return 2;
 
                 case PixelFormat.R32_UInt:

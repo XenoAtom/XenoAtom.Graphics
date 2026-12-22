@@ -60,4 +60,29 @@ public class GraphicsAdapterTests
         Assert.IsFalse(GraphicsVersion.Unknown.IsKnown);
         Assert.IsTrue(new GraphicsVersion(1, 0, 0, 0).IsKnown);
     }
+
+    [TestMethod]
+    public void TryGetAdapter_FindsEachAdapter()
+    {
+        using var manager = GraphicsManager.Create();
+        foreach (var adapter in manager.Adapters)
+        {
+            Assert.IsTrue(manager.TryGetAdapterByUuid(adapter.DeviceUuid, out var found));
+            Assert.AreSame(adapter, found);
+            if (adapter.DeviceLuid is { } luid)
+            {
+                Assert.IsTrue(manager.TryGetAdapterByLuid(luid, out found));
+                Assert.AreSame(adapter, found);
+            }
+            foreach (var node in new[] { adapter.DrmPrimaryNode, adapter.DrmRenderNode })
+            {
+                if (node is null) continue;
+                Assert.IsTrue(manager.TryGetAdapterByDrmNode(node.Value, out found));
+                Assert.AreSame(adapter, found);
+            }
+        }
+
+        Assert.IsFalse(manager.TryGetAdapterByUuid(Guid.Empty, out _));
+        Assert.IsFalse(manager.TryGetAdapterByDrmNode(new DrmNode(uint.MaxValue, uint.MaxValue), out _));
+    }
 }
