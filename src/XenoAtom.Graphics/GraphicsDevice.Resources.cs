@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System;
+using System.Numerics;
 using XenoAtom.Graphics.Vk;
 using XenoAtom.Interop;
 using static XenoAtom.Interop.vulkan;
@@ -168,14 +169,23 @@ public sealed unsafe partial class GraphicsDevice
     /// <exception cref="GraphicsException">The description is not valid, or the driver failed.</exception>
     public Texture CreateTexture(in TextureDescription description)
     {
-        if (description.Width == 0 || description.Height == 0 || description.Depth == 0)
+        ThrowIfInvalid(description);
+        return OnCreated(new Texture(this, description));
+    }
+
+    /// <summary>
+    /// Checks what all the textures must respect, the external ones included.
+    /// </summary>
+    internal void ThrowIfInvalid(in TextureDescription description)
+    {
+        if (description.Width == 0 || description.Height == 0 || description.Depth == 0 || description.MipLevels == 0 || description.ArrayLayers == 0)
         {
-            throw new GraphicsException("Width, Height, and Depth must be non-zero.");
+            throw new GraphicsException("The size, the mip levels and the array layers of a texture cannot be 0.");
         }
         if ((description.Format == PixelFormat.D24_UNorm_S8_UInt || description.Format == PixelFormat.D32_Float_S8_UInt)
             && (description.Usage & TextureUsage.DepthStencil) == 0)
         {
-            throw new GraphicsException("The givel PixelFormat can only be used in a Texture with DepthStencil usage.");
+            throw new GraphicsException("A depth-stencil format can be used only in a texture with TextureUsage.DepthStencil.");
         }
         if ((description.Kind == TextureKind.Texture1D || description.Kind == TextureKind.Texture3D)
             && description.SampleCount != TextureSampleCount.Count1)
@@ -192,8 +202,14 @@ public sealed unsafe partial class GraphicsDevice
             throw new GraphicsException(
                 $"{nameof(TextureUsage)}.{nameof(TextureUsage.DepthStencil)} and {nameof(TextureUsage)}.{nameof(TextureUsage.GenerateMipmaps)} cannot be combined.");
         }
-
-        return OnCreated(new Texture(this, description));
+        var maxMipLevels = 32 - BitOperations.LeadingZeroCount(Math.Max(description.Width, Math.Max(description.Height, description.Depth)));
+        if (description.MipLevels > maxMipLevels) throw new GraphicsException($"A texture of this size cannot have more than {maxMipLevels} mip levels.");
+        if (description.SampleCount != TextureSampleCount.Count1 && description.MipLevels != 1) throw new GraphicsException("A texture with several samples has only one mip level.");
+        if ((description.Usage & (TextureUsage.RenderTarget | TextureUsage.DepthStencil)) != 0
+            && (description.Width > Adapter.Limits.maxFramebufferWidth || description.Height > Adapter.Limits.maxFramebufferHeight || description.ArrayLayers > Adapter.Limits.maxFramebufferLayers))
+        {
+            throw new GraphicsException($"A target cannot be larger than {Adapter.Limits.maxFramebufferWidth}x{Adapter.Limits.maxFramebufferHeight} with {Adapter.Limits.maxFramebufferLayers} array layers.");
+        }
     }
 
     /// <summary>

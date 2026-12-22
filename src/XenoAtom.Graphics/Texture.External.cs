@@ -229,10 +229,8 @@ public sealed unsafe partial class Texture
     private static ref readonly TextureDescription Validate(GraphicsDevice device, in TextureDescription description, ExternalMemoryHandleType? handleType)
     {
         const TextureUsage Forbidden = TextureUsage.Staging | TextureUsage.Cubemap | TextureUsage.MutableFormat;
-        if (description.Kind != TextureKind.Texture2D || description.Width == 0 || description.Height == 0 || description.Depth != 1 || description.MipLevels == 0 || description.ArrayLayers == 0)
-        {
-            throw new GraphicsException("An external texture must be a 2D one, and cannot be empty.");
-        }
+        device.ThrowIfInvalid(description);
+        if (description.Kind != TextureKind.Texture2D || description.Depth != 1) throw new GraphicsException("An external texture must be a 2D one.");
         if ((description.Usage & Forbidden) != 0) throw new GraphicsException($"An external texture cannot have {nameof(TextureUsage)}.{description.Usage & Forbidden}.");
         if (VkFormats.VdToVkTextureUsage(description.Usage, isExternal: true) == 0) throw new GraphicsException("An external texture must have a usage.");
         if ((description.Usage & TextureUsage.DepthStencil) != 0 && (description.Usage & (TextureUsage.RenderTarget | TextureUsage.Storage)) != 0)

@@ -202,6 +202,20 @@ public class ExternalTextureTests : GraphicsDeviceTestBase
         Assert.Throws<GraphicsException>(() => GD.CreateExportableTexture(valid with { Usage = TextureUsage.Sampled | TextureUsage.Cubemap }, export));
         Assert.Throws<GraphicsException>(() => GD.CreateExportableTexture(TextureDescription.Texture3D(16, 16, 16, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Sampled), export));
 
+        // What the driver supports separately, but not together. The ordinary textures have the same rules.
+        var sampled = valid with { Usage = TextureUsage.Sampled };
+        foreach (var invalid in new[]
+        {
+            valid with { MipLevels = 6 }, valid with { MipLevels = 0 }, valid with { ArrayLayers = 0 }, valid with { MipLevels = 2, SampleCount = TextureSampleCount.Count4 },
+            valid with { Width = GD.Adapter.Limits.maxFramebufferWidth + 1 }, sampled with { Format = PixelFormat.D32_Float_S8_UInt }, sampled with { Format = PixelFormat.D24_UNorm_S8_UInt }
+        })
+        {
+            Assert.Throws<GraphicsException>(() => GD.CreateExportableTexture(invalid, export));
+            Assert.Throws<GraphicsException>(() => GD.WrapTexture(invalid, 1));
+            Assert.Throws<GraphicsException>(() => GD.CreateTexture(invalid));
+        }
+        GD.CreateTexture(valid with { MipLevels = 5 });
+
         var ordinary = GD.CreateTexture(valid);
         Assert.IsFalse(ordinary.IsExternal);
         Assert.Throws<InvalidOperationException>(() => ordinary.ExportMemory(out _));
