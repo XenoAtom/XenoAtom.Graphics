@@ -30,6 +30,7 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
 
     internal readonly VkDevice VkDevice;
     internal readonly VkQueue VkQueue;
+    internal readonly VkPipelineCache VkPipelineCache;
     internal readonly VkMemoryAllocator MemoryAllocator;
     internal readonly UploadChunkPool UploadChunks;
     internal readonly ObjectIdAllocator ObjectIds = new();
@@ -48,6 +49,7 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
         MemoryAllocator = new VkMemoryAllocator(VkDevice, adapter, _enabledExtensions.Contains(MemoryBudgetExtensionName));
         UploadChunks = new UploadChunkPool(this);
         _timeline = CreateTimeline();
+        VkPipelineCache = CreatePipelineCache(options.PipelineCacheData.Span);
         VulkanInfo = new VulkanDeviceInfo(this);
 
         PointSampler = CreateSampler(SamplerDescription.Point);
@@ -181,6 +183,30 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
     public GraphicsMemoryStatistics GetMemoryStatistics() => MemoryAllocator.GetStatistics();
 
     /// <summary>
+    /// Gets what the driver has compiled for the pipelines of this device, to give it to <see cref="GraphicsDeviceOptions.PipelineCacheData"/> in the next run.
+    /// </summary>
+    /// <returns>The data. Its content depends on the driver.</returns>
+    /// <exception cref="GraphicsException">The driver failed.</exception>
+    /// <exception cref="ObjectDisposedException">The device is disposed.</exception>
+    public byte[] GetPipelineCacheData()
+    {
+        ThrowIfDisposed();
+        while (true)
+        {
+            nuint size = 0;
+            vkGetPipelineCacheData(VkDevice, VkPipelineCache, &size, null).VkCheck("Unable to get the size of the pipeline cache.");
+            var data = new byte[size];
+            VkResult result;
+            fixed (byte* pData = data) result = vkGetPipelineCacheData(VkDevice, VkPipelineCache, &size, pData);
+
+            // Another thread has created a pipeline since the first call
+            if (result == VK_INCOMPLETE) continue;
+            result.VkCheck("Unable to get the pipeline cache.");
+            return size == (nuint)data.Length ? data : data[..(int)size];
+        }
+    }
+
+    /// <summary>
     /// Gets what the images of a format, with an optimal tiling, can do.
     /// </summary>
     internal VkFormatFeatureFlags GetFormatFeatures(VkFormat format)
@@ -216,8 +242,21 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
         DestroySubmissions();
         UploadChunks.Destroy();
         MemoryAllocator.Dispose();
+        vkDestroyPipelineCache(VkDevice, VkPipelineCache, null);
         vkDestroyDevice(VkDevice, null);
         Adapter.Manager.ReleaseReference();
+    }
+
+    private VkPipelineCache CreatePipelineCache(ReadOnlySpan<byte> data)
+    {
+        // Drivers check the header too, but not all of them do it well
+        if (!Adapter.IsPipelineCacheCompatible(data)) data = default;
+        fixed (byte* pData = data)
+        {
+            var info = new VkPipelineCacheCreateInfo { initialDataSize = (nuint)data.Length, pInitialData = pData };
+            vkCreatePipelineCache(VkDevice, info, null, out var cache).VkCheck("Unable to create a pipeline cache.");
+            return cache;
+        }
     }
 
     private static VkDevice CreateVkDevice(GraphicsAdapter adapter, in GraphicsDeviceOptions options, out GraphicsFeatures features, out HashSet<string> extensions)

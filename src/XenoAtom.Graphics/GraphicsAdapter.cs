@@ -27,6 +27,7 @@ public sealed unsafe class GraphicsAdapter
     internal readonly VkPhysicalDeviceLimits Limits;
     internal readonly VkPhysicalDeviceMemoryProperties MemoryProperties;
     internal readonly ulong MaxMemoryAllocationSize;
+    internal readonly Guid PipelineCacheUuid;
 
     // The family with graphics and compute used by the devices, or uint.MaxValue.
     internal readonly uint QueueFamilyIndex = uint.MaxValue;
@@ -83,6 +84,7 @@ public sealed unsafe class GraphicsAdapter
 
         _deviceUuid = new Guid(new ReadOnlySpan<byte>(id.deviceUUID, 16), bigEndian: true);
         _driverUuid = new Guid(new ReadOnlySpan<byte>(id.driverUUID, 16), bigEndian: true);
+        PipelineCacheUuid = new Guid(new ReadOnlySpan<byte>(properties.properties.pipelineCacheUUID, 16), bigEndian: true);
         DeviceLuid = id.deviceLUIDValid ? *(ulong*)id.deviceLUID : null;
 
         vkEnumerateDeviceExtensionProperties(physicalDevice, default, out var extensionCount)
@@ -238,4 +240,18 @@ public sealed unsafe class GraphicsAdapter
     // VK_KHR_swapchain is only valid with the instance extension it depends on
     private bool IsExtensionUsable(string name)
         => _extensions.Contains(name) && (name != "VK_KHR_swapchain" || Manager.EnabledInstanceExtensions.Contains(GraphicsManager.SurfaceExtensionName));
+
+    /// <summary>
+    /// Checks the header of the data of a pipeline cache: another GPU or version of the driver cannot use it.
+    /// </summary>
+    internal bool IsPipelineCacheCompatible(ReadOnlySpan<byte> data)
+    {
+        if (data.Length < sizeof(VkPipelineCacheHeaderVersionOne)) return false;
+        var header = MemoryMarshal.Read<VkPipelineCacheHeaderVersionOne>(data);
+        return header.headerSize == sizeof(VkPipelineCacheHeaderVersionOne)
+               && header.headerVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE
+               && header.vendorID == VendorId
+               && header.deviceID == DeviceId
+               && new Guid(new ReadOnlySpan<byte>(header.pipelineCacheUUID, 16), bigEndian: true) == PipelineCacheUuid;
+    }
 }

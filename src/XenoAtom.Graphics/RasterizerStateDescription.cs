@@ -27,6 +27,18 @@ namespace XenoAtom.Graphics
         /// Controls whether the scissor test is enabled.
         /// </summary>
         public bool ScissorTestEnabled;
+        /// <summary>
+        /// A constant added to the depth of each fragment, in units of the smallest difference that the depth format can represent. Shadow maps use it.
+        /// </summary>
+        public float DepthBias;
+        /// <summary>
+        /// A factor of the slope of the triangle, added to the depth of each fragment.
+        /// </summary>
+        public float SlopeScaledDepthBias;
+        /// <summary>
+        /// The maximum bias when it is positive, or the minimum one when it is negative. 0 is no limit, and is the only value without <see cref="GraphicsFeatures.DepthBiasClamp"/>.
+        /// </summary>
+        public float DepthBiasClamp;
 
         /// <summary>
         /// Constructs a new RasterizerStateDescription.
@@ -99,7 +111,10 @@ namespace XenoAtom.Graphics
                 && FillMode == other.FillMode
                 && FrontFace == other.FrontFace
                 && DepthClipEnabled.Equals(other.DepthClipEnabled)
-                && ScissorTestEnabled.Equals(other.ScissorTestEnabled);
+                && ScissorTestEnabled.Equals(other.ScissorTestEnabled)
+                && DepthBias.Equals(other.DepthBias)
+                && SlopeScaledDepthBias.Equals(other.SlopeScaledDepthBias)
+                && DepthBiasClamp.Equals(other.DepthBiasClamp);
         }
 
         /// <summary>
@@ -113,7 +128,8 @@ namespace XenoAtom.Graphics
                 (int)FillMode,
                 (int)FrontFace,
                 DepthClipEnabled.GetHashCode(),
-                ScissorTestEnabled.GetHashCode());
+                ScissorTestEnabled.GetHashCode(),
+                HashCode.Combine(DepthBias, SlopeScaledDepthBias, DepthBiasClamp));
         }
     }
 }

@@ -52,6 +52,13 @@ public struct GraphicsDeviceOptions
     public bool PreferStandardClipSpaceYDirection;
 
     /// <summary>
+    /// What <see cref="GraphicsDevice.GetPipelineCacheData"/> returned in an earlier run, so that the driver does not compile the same pipelines again. It is ignored when it comes
+    /// from another GPU or from another version of the driver. It can be released once the device is created.
+    /// </summary>
+    /// <remarks>The driver trusts this data: do not load it from a place where others can write.</remarks>
+    public ReadOnlyMemory<byte> PipelineCacheData;
+
+    /// <summary>
     /// A callback that receives the objects created by the <see cref="GraphicsDevice"/>. This can be used to track their lifetime.
     /// </summary>
     public Action<GraphicsObject>? OnResourceCreated;

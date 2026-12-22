@@ -63,6 +63,10 @@ public sealed unsafe class Pipeline : GraphicsDeviceObject
             polygonMode = VkFormats.VdToVkPolygonMode(description.RasterizerState.FillMode),
             depthClampEnable = !description.RasterizerState.DepthClipEnabled,
             frontFace = description.RasterizerState.FrontFace == FrontFace.Clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE,
+            depthBiasEnable = description.RasterizerState.DepthBias != 0 || description.RasterizerState.SlopeScaledDepthBias != 0,
+            depthBiasConstantFactor = description.RasterizerState.DepthBias,
+            depthBiasSlopeFactor = description.RasterizerState.SlopeScaledDepthBias,
+            depthBiasClamp = description.RasterizerState.DepthBiasClamp,
             lineWidth = 1f
         };
 
@@ -163,7 +167,7 @@ public sealed unsafe class Pipeline : GraphicsDeviceObject
             layout = VkPipelineLayout
         };
         vulkan.VkPipeline pipeline;
-        CheckCreated(vkCreateGraphicsPipelines(device.VkDevice, default, 1, &info, null, &pipeline));
+        CheckCreated(vkCreateGraphicsPipelines(device.VkDevice, device.VkPipelineCache, 1, &info, null, &pipeline));
         VkPipeline = pipeline;
     }
 
@@ -182,7 +186,7 @@ public sealed unsafe class Pipeline : GraphicsDeviceObject
         if (description.RequestedSubgroupSize != 0) info.stage.pNext = &subgroupSize;
 
         vulkan.VkPipeline pipeline;
-        CheckCreated(vkCreateComputePipelines(device.VkDevice, default, 1, &info, null, &pipeline));
+        CheckCreated(vkCreateComputePipelines(device.VkDevice, device.VkPipelineCache, 1, &info, null, &pipeline));
         VkPipeline = pipeline;
     }
 

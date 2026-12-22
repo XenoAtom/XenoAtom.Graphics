@@ -36,6 +36,11 @@ public sealed unsafe partial class GraphicsDevice
             throw new GraphicsException(
                 "PolygonFillMode.Wireframe requires GraphicsFeatures.FillModeNonSolid.");
         }
+        if (description.RasterizerState.DepthBiasClamp != 0 && (Features & GraphicsFeatures.DepthBiasClamp) == 0)
+        {
+            throw new GraphicsException(
+                "RasterizerState.DepthBiasClamp requires GraphicsFeatures.DepthBiasClamp.");
+        }
         if ((Features & GraphicsFeatures.IndependentBlend) == 0)
         {
             if (description.BlendState.AttachmentStates.Length > 0)
