@@ -38,21 +38,21 @@ internal sealed unsafe class VkMemoryBlock : IMemoryChunkAllocator
 {
     private bool _hasChunk;
 
-    public VkMemoryBlock(VkDeviceMemory memory, ulong size, uint memoryTypeIndex, byte* mappedPointer, bool isCoherent, VkMemoryPool? pool)
+    public VkMemoryBlock(ulong size, uint memoryTypeIndex, bool isCoherent, VkMemoryPool? pool)
     {
-        Memory = memory;
         Size = size;
         MemoryTypeIndex = memoryTypeIndex;
-        MappedPointer = mappedPointer;
         IsCoherent = isCoherent;
         Pool = pool;
         Allocator = pool is null ? null : new TlsfAllocator(this, new TlsfAllocatorConfig { Alignment = pool.Alignment, PreAllocatedChunkCount = 1 });
     }
 
-    public readonly VkDeviceMemory Memory;
+    // Set once, just after the creation
+    public VkDeviceMemory Memory;
+    public byte* MappedPointer;
+
     public readonly ulong Size;
     public readonly uint MemoryTypeIndex;
-    public readonly byte* MappedPointer;
     public readonly bool IsCoherent;
     public readonly VkMemoryPool? Pool;
     public readonly TlsfAllocator? Allocator;
@@ -403,6 +403,18 @@ internal sealed unsafe class VkMemoryAllocator : IDisposable
             return false;
         }
 
+        // Nothing can throw between the native allocation and the return: it may have taken the handle of the caller
+        var flags = GetFlags(typeIndex);
+        try
+        {
+            block = new VkMemoryBlock(size, typeIndex, (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0, pool);
+        }
+        catch
+        {
+            Interlocked.Decrement(ref _nativeAllocationCount);
+            throw;
+        }
+
         var info = new VkMemoryAllocateInfo { pNext = pNext, allocationSize = size, memoryTypeIndex = typeIndex };
         VkDeviceMemory memory;
         var result = vkAllocateMemory(_device, &info, null, &memory);
@@ -413,7 +425,6 @@ internal sealed unsafe class VkMemoryAllocator : IDisposable
             result.VkCheck("Unable to allocate device memory.");
         }
 
-        var flags = GetFlags(typeIndex);
         void* mappedPointer = null;
         if (isMapped && (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0)
         {
@@ -427,7 +438,8 @@ internal sealed unsafe class VkMemoryAllocator : IDisposable
         }
 
         Interlocked.Add(ref _nativeSize, (long)size);
-        block = new VkMemoryBlock(memory, size, typeIndex, (byte*)mappedPointer, (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0, pool);
+        block.Memory = memory;
+        block.MappedPointer = (byte*)mappedPointer;
         return true;
     }
 

@@ -7,6 +7,7 @@ namespace XenoAtom.Graphics;
 /// <summary>
 /// The Vulkan layout of an image outside of the library: see <see cref="ExternalTextureState"/>.
 /// </summary>
+/// <remarks>A layout other than <see cref="Undefined"/>, <see cref="General"/> and <see cref="PresentSource"/> requires a texture with the usage of its name.</remarks>
 public enum TextureLayout
 {
     /// <summary>The content of the image is lost when it is acquired (<c>VK_IMAGE_LAYOUT_UNDEFINED</c>). An image cannot be released in this layout.</summary>

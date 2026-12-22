@@ -4,6 +4,7 @@
 
 using System;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using static XenoAtom.Interop.vulkan;
 
 namespace XenoAtom.Graphics.Tests;
 
@@ -120,6 +121,39 @@ public class ExternalTextureTests : GraphicsDeviceTestBase
         GD.Submit(new SubmitDescription { CommandBuffers = [clear], AcquiredTextures = [acquire], ReleasedTextures = [release] });
         Assert.Throws<GraphicsException>(() => GD.Submit(clear));
         GD.WaitForIdle();
+    }
+
+    [TestMethod]
+    [DataRow(TextureLayout.TransferSource)]
+    [DataRow(TextureLayout.TransferDestination)]
+    [DataRow(TextureLayout.ShaderReadOnly)]
+    public void Transfer_LayoutNeedsItsUsage(TextureLayout layout)
+    {
+        var texture = CreateOpaque(TextureDescription.Texture2D(16, 16, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget));
+        var transfer = new ExternalTextureTransfer(texture, new ExternalTextureState(layout));
+        Assert.Throws<GraphicsException>(() => GD.Submit(new SubmitDescription { AcquiredTextures = [transfer] }));
+        Assert.Throws<GraphicsException>(() => GD.Submit(new SubmitDescription { AcquiredTextures = [new(texture, ExternalTextureState.Discarded)], ReleasedTextures = [transfer] }));
+        GD.Submit(new SubmitDescription
+        {
+            AcquiredTextures = [new(texture, ExternalTextureState.Discarded)], ReleasedTextures = [new(texture, new ExternalTextureState(TextureLayout.ColorAttachment))]
+        }).Wait();
+    }
+
+    [TestMethod]
+    public void Limits_AreChecked()
+    {
+        var limits = new VkImageFormatProperties { maxExtent = new VkExtent3D { width = 64, height = 32, depth = 1 }, maxMipLevels = 2, maxArrayLayers = 3, sampleCounts = VK_SAMPLE_COUNT_1_BIT };
+        var description = TextureDescription.Texture2D(64, 32, 2, 3, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Sampled);
+        Assert.IsTrue(GraphicsAdapter.IsInLimits(description, limits));
+        Assert.IsFalse(GraphicsAdapter.IsInLimits(description with { Width = 65 }, limits));
+        Assert.IsFalse(GraphicsAdapter.IsInLimits(description with { Height = 33 }, limits));
+        Assert.IsFalse(GraphicsAdapter.IsInLimits(description with { MipLevels = 3 }, limits));
+        Assert.IsFalse(GraphicsAdapter.IsInLimits(description with { ArrayLayers = 4 }, limits));
+        Assert.IsFalse(GraphicsAdapter.IsInLimits(description with { SampleCount = TextureSampleCount.Count4 }, limits));
+
+        // By the creation too
+        Assert.Throws<GraphicsException>(() => GD.CreateExportableTexture(description with { Width = 1 << 20, MipLevels = 1 }, new TextureExportDescription(OpaqueType)));
+        Assert.IsFalse(GD.Adapter.TryGetExternalTextureProperties(description with { Usage = 0 }, OpaqueType, null, out _));
     }
 
     [TestMethod]

@@ -33,6 +33,7 @@ public sealed unsafe partial class GraphicsAdapter
     internal readonly uint QueueFamilyIndex = uint.MaxValue;
 
     internal readonly bool SupportsTimestamps;
+    internal readonly ulong MaxTimelineValueDifference;
     internal readonly bool SupportsComputeSubgroupSize;
     internal readonly uint MaxVertexAttributeDivisor;
 
@@ -53,7 +54,8 @@ public sealed unsafe partial class GraphicsAdapter
         var driver = new VkPhysicalDeviceDriverProperties();
         var id = new VkPhysicalDeviceIDProperties { pNext = &driver };
         var vulkan11 = new VkPhysicalDeviceVulkan11Properties();
-        var vulkan13 = new VkPhysicalDeviceVulkan13Properties { pNext = &vulkan11 };
+        var vulkan12 = new VkPhysicalDeviceVulkan12Properties { pNext = &vulkan11 };
+        var vulkan13 = new VkPhysicalDeviceVulkan13Properties { pNext = &vulkan12 };
         if (hasMinimumVersion)
         {
             // The structures of Vulkan 1.1, 1.2 and 1.3 cannot be mixed with the ones they replace: two queries
@@ -71,6 +73,7 @@ public sealed unsafe partial class GraphicsAdapter
         MaxSubgroupSize = vulkan13.maxSubgroupSize;
         SupportsComputeSubgroupSize = (vulkan13.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
         MaxMemoryAllocationSize = vulkan11.maxMemoryAllocationSize;
+        MaxTimelineValueDifference = vulkan12.maxTimelineSemaphoreValueDifference;
 
         DeviceName = Marshal.PtrToStringUTF8((nint)properties.properties.deviceName)!;
         DriverName = Marshal.PtrToStringUTF8((nint)driver.driverName)!;

@@ -5,7 +5,7 @@
 namespace XenoAtom.Graphics;
 
 /// <summary>
-/// What a device can do with an external texture: see <see cref="GraphicsAdapter.TryGetExternalTextureProperties"/>.
+/// What a device can do with an external texture: see <see cref="GraphicsAdapter.TryGetExternalTextureProperties(in TextureDescription, ExternalMemoryHandleType, ulong?, out ExternalTextureProperties)"/>.
 /// </summary>
 /// <param name="IsImportable"><c>true</c> when the memory can be imported.</param>
 /// <param name="IsExportable"><c>true</c> when the memory can be exported.</param>

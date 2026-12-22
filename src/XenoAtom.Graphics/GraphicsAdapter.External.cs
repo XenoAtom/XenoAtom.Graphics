@@ -17,7 +17,7 @@ public sealed unsafe partial class GraphicsAdapter
     /// </summary>
     /// <param name="format">The format.</param>
     /// <returns>The modifiers. It is empty when <see cref="GraphicsFeatures.DrmFormatModifier"/> is not supported.</returns>
-    /// <remarks><see cref="TryGetExternalTextureProperties"/> then says if one of them is good for a given texture.</remarks>
+    /// <remarks><see cref="TryGetExternalTextureProperties(in TextureDescription, ExternalMemoryHandleType, ulong?, out ExternalTextureProperties)"/> then says if one of them is good for a given texture.</remarks>
     public DrmFormatModifierProperties[] GetDrmFormatModifiers(PixelFormat format)
     {
         if ((SupportedFeatures & GraphicsFeatures.DrmFormatModifier) == 0) return [];
@@ -48,8 +48,28 @@ public sealed unsafe partial class GraphicsAdapter
     /// <returns><c>false</c> if the device does not support this combination at all.</returns>
     /// <exception cref="GraphicsException">The driver failed to answer.</exception>
     public bool TryGetExternalTextureProperties(in TextureDescription description, ExternalMemoryHandleType handleType, ulong? drmFormatModifier, out ExternalTextureProperties properties)
+        => TryGetExternalTextureProperties(description, handleType, drmFormatModifier, out properties, out _);
+
+    /// <summary>
+    /// Does the same as <see cref="TryGetExternalTextureProperties(in TextureDescription, ExternalMemoryHandleType, ulong?, out ExternalTextureProperties)"/>, and also checks the sizes and the
+    /// counts of the description.
+    /// </summary>
+    internal bool TryGetExternalTextureSupport(in TextureDescription description, ExternalMemoryHandleType handleType, ulong? drmFormatModifier, out ExternalTextureProperties properties)
+        => TryGetExternalTextureProperties(description, handleType, drmFormatModifier, out properties, out var limits) && IsInLimits(description, limits);
+
+    /// <summary>
+    /// Checks the sizes and the counts of a description.
+    /// </summary>
+    internal static bool IsInLimits(in TextureDescription description, in VkImageFormatProperties limits)
+        => description.Width <= limits.maxExtent.width && description.Height <= limits.maxExtent.height && description.MipLevels <= limits.maxMipLevels
+           && description.ArrayLayers <= limits.maxArrayLayers && (limits.sampleCounts & VkFormats.VdToVkSampleCount(description.SampleCount)) != 0;
+
+    private bool TryGetExternalTextureProperties(in TextureDescription description, ExternalMemoryHandleType handleType, ulong? drmFormatModifier, out ExternalTextureProperties properties,
+        out VkImageFormatProperties limits)
     {
         properties = default;
+        limits = default;
+        if (VkFormats.VdToVkTextureUsage(description.Usage, isExternal: true) == 0) return false;
         if ((SupportedFeatures & GetRequiredFeature(handleType)) == 0) return false;
         if (drmFormatModifier is not null && (SupportedFeatures & GraphicsFeatures.DrmFormatModifier) == 0) return false;
 
@@ -69,13 +89,14 @@ public sealed unsafe partial class GraphicsAdapter
         if (result == VK_ERROR_FORMAT_NOT_SUPPORTED) return false;
         result.VkCheck("Unable to get the properties of an external texture.");
 
+        limits = imageProperties.imageFormatProperties;
         var features = externalProperties.externalMemoryProperties.externalMemoryFeatures;
         properties = new ExternalTextureProperties(
             (features & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) != 0,
             (features & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) != 0,
             (features & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT) != 0,
-            imageProperties.imageFormatProperties.maxExtent.width,
-            imageProperties.imageFormatProperties.maxExtent.height);
+            limits.maxExtent.width,
+            limits.maxExtent.height);
         return true;
     }
 

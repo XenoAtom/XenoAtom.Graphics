@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using XenoAtom.Graphics.Vk;
 using XenoAtom.Interop;
 using static XenoAtom.Interop.vulkan;
@@ -77,7 +78,7 @@ public sealed unsafe partial class Texture
                 // The modifier lets the producer choose the offset and the pitch
                 DrmFormatModifier = LinearModifier;
             }
-            if (!device.Adapter.TryGetExternalTextureProperties(description, handleType, DrmFormatModifier, out var properties) || !properties.IsImportable)
+            if (!device.Adapter.TryGetExternalTextureSupport(description, handleType, DrmFormatModifier, out var properties) || !properties.IsImportable)
             {
                 throw new GraphicsException($"The device cannot import a {handleType} with this description{(DrmFormatModifier is null ? "" : $" and the DRM format modifier 0x{DrmFormatModifier:x}")}.");
             }
@@ -95,7 +96,7 @@ public sealed unsafe partial class Texture
             VkImage = CreateExternalImage(handleType, DrmFormatModifier is null ? null : &modifierInfo);
             _ownsImage = true;
 
-            if (handleType == ExternalMemoryHandleType.DmaBuf && DrmFormatModifier is null && GetPlaneLayout(0) is var layout && layout != planes[0])
+            if (handleType == ExternalMemoryHandleType.DmaBuf && DrmFormatModifier is null && GetNativePlaneLayout(0) is var layout && layout != planes[0])
             {
                 throw new GraphicsException($"The device lays out this linear image with {layout}, but the memory has {planes[0]}.");
             }
@@ -162,6 +163,19 @@ public sealed unsafe partial class Texture
         ThrowIfDisposed();
         ArgumentOutOfRangeException.ThrowIfNegative(plane);
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(plane, PlaneCount);
+        AddReference();
+        try
+        {
+            return GetNativePlaneLayout(plane);
+        }
+        finally
+        {
+            ReleaseReference();
+        }
+    }
+
+    private TexturePlaneLayout GetNativePlaneLayout(int plane)
+    {
         var subresource = new VkImageSubresource { aspectMask = DrmFormatModifier is null ? VK_IMAGE_ASPECT_COLOR_BIT : (VkImageAspectFlags)((uint)VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT << plane) };
         vkGetImageSubresourceLayout(Device.VkDevice, VkImage, subresource, out var layout);
         return new TexturePlaneLayout(layout.offset, layout.rowPitch);
@@ -173,7 +187,7 @@ public sealed unsafe partial class Texture
     /// <param name="info">What the importer must know with an opaque handle.</param>
     /// <returns>The handle, to be closed by the caller. The memory lives until the last handle and the last texture that use it are released.</returns>
     /// <remarks>It can be called from any thread, several times for a file descriptor, once for a Windows handle.</remarks>
-    /// <exception cref="InvalidOperationException">The texture was not created to be exported, or its Windows handle was already exported.</exception>
+    /// <exception cref="InvalidOperationException">The texture was not created to be exported, or the export of its Windows handle was already tried.</exception>
     /// <exception cref="GraphicsException">The driver failed.</exception>
     /// <exception cref="ObjectDisposedException">The texture is disposed.</exception>
     public nint ExportMemory(out ExternalMemoryInfo info)
@@ -181,22 +195,32 @@ public sealed unsafe partial class Texture
         ThrowIfDisposed();
         if (_exportType is not { } exportType) throw new InvalidOperationException($"The texture was not created by {nameof(GraphicsDevice)}.{nameof(GraphicsDevice.CreateExportableTexture)}.");
 
-        var block = Memory.Block!;
-        info = new ExternalMemoryInfo(block.Size, block.MemoryTypeIndex, IsDedicated: true);
+        AddReference();
+        try
+        {
+            var block = Memory.Block!;
+            info = new ExternalMemoryInfo(block.Size, block.MemoryTypeIndex, IsDedicated: true);
+            return ExportNativeMemory(block.Memory, exportType);
+        }
+        finally
+        {
+            ReleaseReference();
+        }
+    }
+
+    private nint ExportNativeMemory(VkDeviceMemory memory, ExternalMemoryHandleType exportType)
+    {
         if (exportType == ExternalMemoryHandleType.OpaqueWin32)
         {
-            lock (Device.QueueLock)
-            {
-                if (_isWin32HandleExported) throw new InvalidOperationException("The Windows handle of a texture can be exported only once: duplicate it with DuplicateHandle.");
-                var handleInfo = new VkMemoryGetWin32HandleInfoKHR { memory = block.Memory, handleType = GraphicsAdapter.ToVulkan(exportType) };
-                nint handle;
-                Device.ExternalFunctions.vkGetMemoryWin32HandleKHR.Invoke(Device.VkDevice, &handleInfo, &handle).VkCheck("Unable to export the memory of a texture.");
-                _isWin32HandleExported = true;
-                return handle;
-            }
+            // Vulkan allows a single call, even when it fails
+            if (Interlocked.Exchange(ref _isWin32HandleExported, true)) throw new InvalidOperationException("The Windows handle of a texture can be exported only once: duplicate it with DuplicateHandle.");
+            var handleInfo = new VkMemoryGetWin32HandleInfoKHR { memory = memory, handleType = GraphicsAdapter.ToVulkan(exportType) };
+            nint handle;
+            Device.ExternalFunctions.vkGetMemoryWin32HandleKHR.Invoke(Device.VkDevice, &handleInfo, &handle).VkCheck("Unable to export the memory of a texture.");
+            return handle;
         }
 
-        var fdInfo = new VkMemoryGetFdInfoKHR { memory = block.Memory, handleType = GraphicsAdapter.ToVulkan(exportType) };
+        var fdInfo = new VkMemoryGetFdInfoKHR { memory = memory, handleType = GraphicsAdapter.ToVulkan(exportType) };
         int fd;
         Device.ExternalFunctions.vkGetMemoryFdKHR.Invoke(Device.VkDevice, &fdInfo, &fd).VkCheck("Unable to export the memory of a texture.");
         return fd;
@@ -210,6 +234,11 @@ public sealed unsafe partial class Texture
             throw new GraphicsException("An external texture must be a 2D one, and cannot be empty.");
         }
         if ((description.Usage & Forbidden) != 0) throw new GraphicsException($"An external texture cannot have {nameof(TextureUsage)}.{description.Usage & Forbidden}.");
+        if (VkFormats.VdToVkTextureUsage(description.Usage, isExternal: true) == 0) throw new GraphicsException("An external texture must have a usage.");
+        if ((description.Usage & TextureUsage.DepthStencil) != 0 && (description.Usage & (TextureUsage.RenderTarget | TextureUsage.Storage)) != 0)
+        {
+            throw new GraphicsException($"{nameof(TextureUsage)}.{nameof(TextureUsage.DepthStencil)} cannot be combined with {nameof(TextureUsage)}.{description.Usage & (TextureUsage.RenderTarget | TextureUsage.Storage)}.");
+        }
         if (handleType is { } type)
         {
             var feature = GraphicsAdapter.GetRequiredFeature(type);
@@ -227,7 +256,7 @@ public sealed unsafe partial class Texture
     {
         if (export.DrmFormatModifiers is not { } requested)
         {
-            if (Device.Adapter.TryGetExternalTextureProperties(description, export.HandleType, null, out var properties) && properties.IsExportable) return null;
+            if (Device.Adapter.TryGetExternalTextureSupport(description, export.HandleType, null, out var properties) && properties.IsExportable) return null;
             throw new GraphicsException($"The device cannot export a texture with this description as {export.HandleType}.");
         }
 
@@ -235,7 +264,7 @@ public sealed unsafe partial class Texture
         var modifiers = new List<ulong>(requested.Length);
         foreach (var modifier in requested)
         {
-            if (Device.Adapter.TryGetExternalTextureProperties(description, export.HandleType, modifier, out var properties) && properties.IsExportable) modifiers.Add(modifier);
+            if (Device.Adapter.TryGetExternalTextureSupport(description, export.HandleType, modifier, out var properties) && properties.IsExportable) modifiers.Add(modifier);
         }
         if (modifiers.Count == 0) throw new GraphicsException("The device cannot export a texture with this description and one of the requested DRM format modifiers.");
         return modifiers.ToArray();
@@ -243,7 +272,7 @@ public sealed unsafe partial class Texture
 
     private bool IsImportable(in TextureDescription description, ExternalMemoryHandleType handleType, ulong modifier)
         => (Device.Features & GraphicsFeatures.DrmFormatModifier) != 0
-           && Device.Adapter.TryGetExternalTextureProperties(description, handleType, modifier, out var properties) && properties.IsImportable;
+           && Device.Adapter.TryGetExternalTextureSupport(description, handleType, modifier, out var properties) && properties.IsImportable;
 
     private int GetPlaneCount(ExternalMemoryHandleType handleType)
     {

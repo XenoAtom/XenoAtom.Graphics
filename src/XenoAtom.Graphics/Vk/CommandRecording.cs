@@ -109,6 +109,11 @@ internal sealed unsafe partial class CommandRecording
 
             var outsideLayout = ToVulkan(transfer.State.Layout);
             if (outsideLayout == VK_IMAGE_LAYOUT_UNDEFINED && !isAcquire) throw new GraphicsException("A texture cannot be released in an undefined layout.");
+            var layoutUsage = GetRequiredUsage(transfer.State.Layout);
+            if ((texture.VkUsage & layoutUsage) != layoutUsage)
+            {
+                throw new GraphicsException($"{nameof(TextureLayout)}.{transfer.State.Layout} requires a texture created with the usage of this layout.");
+            }
 
             // The owner does not matter when the content is not kept
             var owner = outsideLayout == VK_IMAGE_LAYOUT_UNDEFINED ? ExternalTextureOwner.None : transfer.State.Owner;
@@ -142,6 +147,16 @@ internal sealed unsafe partial class CommandRecording
         }
         FlushBarriers();
     }
+
+    // Vulkan does not allow to move an image to a layout, or from it, without its usage
+    private static VkImageUsageFlags GetRequiredUsage(TextureLayout layout) => layout switch
+    {
+        TextureLayout.ColorAttachment => VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        TextureLayout.ShaderReadOnly => VK_IMAGE_USAGE_SAMPLED_BIT,
+        TextureLayout.TransferSource => VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+        TextureLayout.TransferDestination => VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+        _ => 0
+    };
 
     private VkImageLayout ToVulkan(TextureLayout layout) => layout switch
     {
