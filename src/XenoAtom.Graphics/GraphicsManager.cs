@@ -45,6 +45,9 @@ public sealed unsafe class GraphicsManager : GraphicsObject
     internal const string SurfaceMaintenanceExtensionName = "VK_EXT_surface_maintenance1";
     internal const string SurfaceMaintenanceKhrExtensionName = "VK_KHR_surface_maintenance1";
 
+    // The version of Vulkan that introduced VK_KHR_surface_maintenance1
+    private static readonly VkVersion SurfaceMaintenanceKhrVersion = new(1, 4, 321);
+
     private readonly GCHandle _thisHandle;
     private readonly DebugLogDelegate? _debugLog;
     private readonly GraphicsAdapter[] _adapters;
@@ -102,13 +105,9 @@ public sealed unsafe class GraphicsManager : GraphicsObject
             }
         }
 
-        // Both do the same, and the older validation layers warn about the second one. They need the extension of the capabilities.
-        var maintenanceExtension = availableExtensions.Contains(SurfaceMaintenanceExtensionName) ? SurfaceMaintenanceExtensionName : SurfaceMaintenanceKhrExtensionName;
-        if (_enabledExtensions.Contains(SurfaceExtensionName) && availableExtensions.Contains(SurfaceCapabilitiesExtensionName) && availableExtensions.Contains(maintenanceExtension))
-        {
-            _enabledExtensions.Add(SurfaceCapabilitiesExtensionName);
-            _enabledExtensions.Add(maintenanceExtension);
-        }
+        IsDebugEnabled = options.Debug && availableExtensions.Contains(DebugUtilsExtensionName);
+        var validationLayerVersion = IsDebugEnabled ? GetValidationLayerVersion() : null;
+        _enabledExtensions.UnionWith(GetSurfaceMaintenanceExtensions(availableExtensions, validationLayerVersion));
 
         if (_enabledExtensions.Contains(PortabilityEnumerationExtensionName))
         {
@@ -116,12 +115,11 @@ public sealed unsafe class GraphicsManager : GraphicsObject
         }
 
         var enableSynchronizationValidation = false;
-        if (options.Debug && availableExtensions.Contains(DebugUtilsExtensionName))
+        if (IsDebugEnabled)
         {
-            IsDebugEnabled = true;
             _enabledExtensions.Add(DebugUtilsExtensionName);
 
-            if (IsValidationLayerAvailable())
+            if (validationLayerVersion is not null)
             {
                 layers.Add(ValidationLayerName);
                 if (options.SynchronizationValidation && EnumerateInstanceExtensions(ValidationLayerName).Contains(LayerSettingsExtensionName))
@@ -361,7 +359,30 @@ public sealed unsafe class GraphicsManager : GraphicsObject
         return ToNames(properties);
     }
 
-    private static bool IsValidationLayerAvailable()
+    /// <summary>
+    /// Gets the instance extensions that <c>VK_EXT_swapchain_maintenance1</c> and <c>VK_KHR_swapchain_maintenance1</c> need. A device can have only one of them: both families are enabled.
+    /// </summary>
+    /// <param name="availableExtensions">The extensions of the loader.</param>
+    /// <param name="validationLayerVersion">The version of Vulkan that the validation layer knows, or null when it is not enabled.</param>
+    /// <returns>The extensions to enable. May be empty.</returns>
+    internal static List<string> GetSurfaceMaintenanceExtensions(IReadOnlySet<string> availableExtensions, VkVersion? validationLayerVersion)
+    {
+        var extensions = new List<string>();
+        if (!availableExtensions.Contains(SurfaceExtensionName) || !availableExtensions.Contains(SurfaceCapabilitiesExtensionName)) return extensions;
+
+        var hasExt = availableExtensions.Contains(SurfaceMaintenanceExtensionName);
+        if (hasExt) extensions.Add(SurfaceMaintenanceExtensionName);
+
+        // A validation layer warns about an extension that is more recent than itself. The other family is enough to debug, when there is one.
+        var isKhrKnown = validationLayerVersion is not { } version || (uint)version >= (uint)SurfaceMaintenanceKhrVersion;
+        if (availableExtensions.Contains(SurfaceMaintenanceKhrExtensionName) && (isKhrKnown || !hasExt)) extensions.Add(SurfaceMaintenanceKhrExtensionName);
+
+        if (extensions.Count > 0) extensions.Add(SurfaceCapabilitiesExtensionName);
+        return extensions;
+    }
+
+    // Null when the layer is not installed
+    private static VkVersion? GetValidationLayerVersion()
     {
         vkEnumerateInstanceLayerProperties(out var count)
             .VkCheck("Unable to enumerate the Vulkan layers.");
@@ -372,10 +393,10 @@ public sealed unsafe class GraphicsManager : GraphicsObject
         {
             fixed (byte* name = layers[i].layerName)
             {
-                if (Marshal.PtrToStringUTF8((nint)name) == ValidationLayerName) return true;
+                if (Marshal.PtrToStringUTF8((nint)name) == ValidationLayerName) return layers[i].specVersion;
             }
         }
-        return false;
+        return null;
     }
 
     private static VkDebugUtilsMessageSeverityFlagsEXT ToVulkan(DebugLogLevel level)

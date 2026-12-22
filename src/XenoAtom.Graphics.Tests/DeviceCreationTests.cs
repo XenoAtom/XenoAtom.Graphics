@@ -4,6 +4,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using static XenoAtom.Interop.vulkan;
 
 namespace XenoAtom.Graphics.Tests;
 
@@ -180,6 +181,39 @@ public class DeviceCreationTests
                 lock (messages) messages.AppendLine($"[{level}] {kind} - {message}");
             }
         });
+    }
+
+    [TestMethod]
+    [DataRow("VK_KHR_surface VK_KHR_get_surface_capabilities2 VK_EXT_surface_maintenance1 VK_KHR_surface_maintenance1", 0, "VK_KHR_get_surface_capabilities2 VK_EXT_surface_maintenance1 VK_KHR_surface_maintenance1")]
+    [DataRow("VK_KHR_surface VK_KHR_get_surface_capabilities2 VK_EXT_surface_maintenance1 VK_KHR_surface_maintenance1", 321, "VK_KHR_get_surface_capabilities2 VK_EXT_surface_maintenance1 VK_KHR_surface_maintenance1")]
+    [DataRow("VK_KHR_surface VK_KHR_get_surface_capabilities2 VK_EXT_surface_maintenance1 VK_KHR_surface_maintenance1", 320, "VK_KHR_get_surface_capabilities2 VK_EXT_surface_maintenance1")]
+    [DataRow("VK_KHR_surface VK_KHR_get_surface_capabilities2 VK_KHR_surface_maintenance1", 320, "VK_KHR_get_surface_capabilities2 VK_KHR_surface_maintenance1")]
+    [DataRow("VK_KHR_surface VK_KHR_get_surface_capabilities2", 0, "")]
+    [DataRow("VK_KHR_surface VK_EXT_surface_maintenance1", 0, "")]
+    [DataRow("VK_KHR_get_surface_capabilities2 VK_EXT_surface_maintenance1", 0, "")]
+    public void SurfaceMaintenance_HasTheFamiliesThatTheValidationLayerKnows(string available, int layerPatch, string expected)
+    {
+        VkVersion? layerVersion = layerPatch == 0 ? null : new VkVersion(1, 4, layerPatch);
+        var extensions = GraphicsManager.GetSurfaceMaintenanceExtensions(new HashSet<string>(available.Split(' ')), layerVersion);
+        CollectionAssert.AreEquivalent(expected.Split(' ', StringSplitOptions.RemoveEmptyEntries), extensions);
+    }
+
+    [TestMethod]
+    public void SurfaceMaintenance_OfBothFamiliesIsEnabledWithoutValidation()
+    {
+        string[] extensions = ["VK_KHR_surface", "VK_KHR_get_surface_capabilities2", "VK_EXT_surface_maintenance1", "VK_KHR_surface_maintenance1"];
+        try
+        {
+            GraphicsManager.Create(new GraphicsManagerOptions { RequiredInstanceExtensions = extensions }).Dispose();
+        }
+        catch (GraphicsException exception)
+        {
+            Assert.Inconclusive(exception.Message);
+        }
+        using var manager = GraphicsManager.Create();
+        Assert.IsTrue(manager.EnabledInstanceExtensions.IsSupersetOf(extensions));
+        using var device = manager.GetBestAdapter().CreateDevice();
+        device.WaitForIdle();
     }
 
     [TestMethod]
