@@ -45,6 +45,7 @@ public sealed unsafe class Framebuffer : GraphicsDeviceObject
             Util.GetMipDimensions(first.Target, first.MipLevel, out var width, out var height, out _);
             Width = width;
             Height = height;
+            for (var i = 1; i < _views.Length; i++) ThrowIfDoesNotContain(GetAttachment(i), first);
             OutputDescription = OutputDescription.CreateFromFramebuffer(this);
             for (var i = 0; i < _views.Length; i++) _views[i] = CreateView(GetAttachment(i));
         }
@@ -71,12 +72,12 @@ public sealed unsafe class Framebuffer : GraphicsDeviceObject
     public OutputDescription OutputDescription { get; }
 
     /// <summary>
-    /// Gets the width of the targets, in texels.
+    /// Gets the width of the first target, in texels. The other ones can be larger.
     /// </summary>
     public uint Width { get; }
 
     /// <summary>
-    /// Gets the height of the targets, in texels.
+    /// Gets the height of the first target, in texels. The other ones can be larger.
     /// </summary>
     public uint Height { get; }
 
@@ -108,6 +109,21 @@ public sealed unsafe class Framebuffer : GraphicsDeviceObject
     {
         foreach (var view in _views) vkDestroyImageView(Device.VkDevice, view, null);
         for (var i = 0; i < _targetCount; i++) GetAttachment(i).Target.ReleaseReference();
+    }
+
+    // The draws have the size of the first target
+    private static void ThrowIfDoesNotContain(in FramebufferAttachment attachment, in FramebufferAttachment first)
+    {
+        Util.GetMipDimensions(first.Target, first.MipLevel, out var width, out var height, out _);
+        Util.GetMipDimensions(attachment.Target, attachment.MipLevel, out var otherWidth, out var otherHeight, out _);
+        if (otherWidth < width || otherHeight < height)
+        {
+            throw new GraphicsException($"A target of {otherWidth}x{otherHeight} texels is smaller than the first target of the framebuffer, which has {width}x{height} texels.");
+        }
+        if (attachment.Target.SampleCount != first.Target.SampleCount)
+        {
+            throw new GraphicsException($"All the targets of a framebuffer must have the same count of samples: one has {attachment.Target.SampleCount}, the first one has {first.Target.SampleCount}.");
+        }
     }
 
     private VkImageView CreateView(in FramebufferAttachment attachment)

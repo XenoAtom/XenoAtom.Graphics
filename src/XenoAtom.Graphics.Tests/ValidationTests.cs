@@ -77,6 +77,85 @@ public class ValidationTests : GraphicsDeviceTestBase
     }
 
     [TestMethod]
+    public void FramebufferTargets_MustContainTheFirstOne()
+    {
+        var target = CreateTarget(16, 16, TextureSampleCount.Count1);
+        GD.CreateFramebuffer(new FramebufferDescription(null, target, CreateTarget(32, 16, TextureSampleCount.Count1)));
+        Assert.Throws<GraphicsException>(() => GD.CreateFramebuffer(new FramebufferDescription(null, target, CreateTarget(8, 16, TextureSampleCount.Count1))));
+        Assert.Throws<GraphicsException>(() => GD.CreateFramebuffer(new FramebufferDescription(null, target, CreateTarget(16, 8, TextureSampleCount.Count1))));
+        Assert.Throws<GraphicsException>(() => GD.CreateFramebuffer(new FramebufferDescription(null, target, CreateTarget(16, 16, TextureSampleCount.Count4))));
+
+        var smallDepth = GD.CreateTexture(TextureDescription.Texture2D(8, 8, 1, 1, PixelFormat.R16_UNorm, TextureUsage.DepthStencil));
+        Assert.Throws<GraphicsException>(() => GD.CreateFramebuffer(new FramebufferDescription(smallDepth, target)));
+
+        // The size that counts is the one of the mip level
+        var mips = GD.CreateTexture(TextureDescription.Texture2D(32, 32, 2, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget));
+        GD.CreateFramebuffer(new FramebufferDescription(null, [new FramebufferAttachmentDescription(target, 0), new FramebufferAttachmentDescription(mips, 0, 1)]));
+        Assert.Throws<GraphicsException>(() => GD.CreateFramebuffer(new FramebufferDescription(null, [new FramebufferAttachmentDescription(mips, 0), new FramebufferAttachmentDescription(mips, 0, 1)])));
+
+        Texture CreateTarget(uint width, uint height, TextureSampleCount sampleCount)
+            => GD.CreateTexture(TextureDescription.Texture2D(width, height, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget, sampleCount));
+    }
+
+    [TestMethod]
+    public void PipelineBlendStates_MustMatchTheColorTargets()
+    {
+        var color = new OutputAttachmentDescription(PixelFormat.R8_G8_B8_A8_UNorm);
+        var shaders = TestShaders.LoadVertexFragment(GD, "UIntVertexAttribs");
+        var layout = GD.CreateResourceLayout(new ResourceLayoutDescription(
+            new ResourceLayoutElementDescription("InfoBuffer", ResourceKind.UniformBuffer, ShaderStages.Vertex),
+            new ResourceLayoutElementDescription("Ortho", ResourceKind.UniformBuffer, ShaderStages.Vertex)));
+        var vertexLayout = new VertexLayoutDescription(24, new VertexElementDescription("Position", VertexElementFormat.Float2), new VertexElementDescription("Color_UInt", VertexElementFormat.UInt4));
+        var description = new GraphicsPipelineDescription(
+            BlendStateDescription.SingleOverrideBlend, DepthStencilStateDescription.Disabled, RasterizerStateDescription.CullNone, PrimitiveTopology.PointList,
+            new ShaderSetDescription([vertexLayout], shaders), layout, new OutputDescription(null, color));
+        GD.CreateGraphicsPipeline(description);
+
+        description.Outputs = new OutputDescription(null, color, color);
+        Assert.Throws<GraphicsException>(() => GD.CreateGraphicsPipeline(description));
+
+        description.Outputs = new OutputDescription(null, color);
+        description.BlendState = BlendStateDescription.Empty;
+        Assert.Throws<GraphicsException>(() => GD.CreateGraphicsPipeline(description));
+
+        // The blend state is not used without color targets
+        description.BlendState = BlendStateDescription.SingleOverrideBlend;
+        description.Outputs = new OutputDescription(new OutputAttachmentDescription(PixelFormat.D32_Float_S8_UInt));
+        GD.CreateGraphicsPipeline(description);
+    }
+
+    [TestMethod]
+    public void PipelineDescriptions_WithOtherPushConstants_AreDifferent()
+    {
+        var first = new GraphicsPipelineDescription(
+            BlendStateDescription.SingleOverrideBlend, DepthStencilStateDescription.Disabled, RasterizerStateDescription.Default, PrimitiveTopology.TriangleList,
+            new ShaderSetDescription([], []), Array.Empty<ResourceLayout>(), new OutputDescription(null, new OutputAttachmentDescription(PixelFormat.R8_G8_B8_A8_UNorm)));
+        var second = first;
+        Assert.IsTrue(first.Equals(second));
+
+        second.PushConstantRanges = [new PushConstantRangeDescription(ShaderStages.Vertex, 0, 16)];
+        Assert.IsFalse(first.Equals(second));
+
+        first.PushConstantRanges = [new PushConstantRangeDescription(ShaderStages.Vertex, 0, 16)];
+        Assert.IsTrue(first.Equals(second));
+        Assert.AreEqual(first.GetHashCode(), second.GetHashCode());
+
+        // Null is the same as no range for the creation of a pipeline
+        first.PushConstantRanges = null!;
+        second.PushConstantRanges = [];
+        Assert.IsTrue(first.Equals(second));
+        Assert.AreEqual(first.GetHashCode(), second.GetHashCode());
+    }
+
+    [TestMethod]
+    public void TextureViewRanges_ThatOverflow_AreRefused()
+    {
+        var texture = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 2, 2, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Sampled));
+        Assert.Throws<GraphicsException>(() => GD.CreateTextureView(new TextureViewDescription(texture, uint.MaxValue, 1, 0, 1)));
+        Assert.Throws<GraphicsException>(() => GD.CreateTextureView(new TextureViewDescription(texture, 0, 1, uint.MaxValue, 1)));
+    }
+
+    [TestMethod]
     public void BufferRanges_MustBeInTheirBuffer()
     {
         var alignment = GD.UniformBufferMinOffsetAlignment;

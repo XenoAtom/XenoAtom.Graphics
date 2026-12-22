@@ -121,6 +121,7 @@ namespace XenoAtom.Graphics
                 && PrimitiveTopology == other.PrimitiveTopology
                 && ShaderSet.Equals(other.ShaderSet)
                 && Util.ArrayEquals(ResourceLayouts, other.ResourceLayouts)
+                && PushConstantRanges.AsSpan().SequenceEqual(other.PushConstantRanges)
                 && Outputs.Equals(other.Outputs);
         }
 
@@ -137,6 +138,7 @@ namespace XenoAtom.Graphics
                 (int)PrimitiveTopology,
                 ShaderSet.GetHashCode(),
                 HashHelper.Array(ResourceLayouts),
+                HashHelper.Array(PushConstantRanges),
                 Outputs.GetHashCode());
         }
     }

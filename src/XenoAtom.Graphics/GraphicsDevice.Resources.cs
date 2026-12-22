@@ -43,6 +43,12 @@ public sealed unsafe partial class GraphicsDevice
             throw new GraphicsException(
                 "RasterizerState.DepthBiasClamp requires GraphicsFeatures.DepthBiasClamp.");
         }
+        // Without color targets, Vulkan ignores the blend state
+        if (description.Outputs.ColorAttachments.Length != 0 && description.BlendState.AttachmentStates.Length != description.Outputs.ColorAttachments.Length)
+        {
+            throw new GraphicsException(
+                $"BlendState.AttachmentStates must have one element for each color target: it has {description.BlendState.AttachmentStates.Length} of them for {description.Outputs.ColorAttachments.Length} color targets.");
+        }
         if ((Features & GraphicsFeatures.IndependentBlend) == 0)
         {
             if (description.BlendState.AttachmentStates.Length > 0)
@@ -136,7 +142,9 @@ public sealed unsafe partial class GraphicsDevice
     /// <param name="description">The description of the framebuffer.</param>
     /// <returns>A new framebuffer, to be disposed by the caller.</returns>
     /// <exception cref="ArgumentException">The description has no target.</exception>
-    /// <exception cref="GraphicsException">A texture is not a target or belongs to another device, or the driver failed.</exception>
+    /// <exception cref="GraphicsException">
+    /// A texture is not a target or belongs to another device, a target is smaller than the first one or has another count of samples, or the driver failed.
+    /// </exception>
     /// <exception cref="ObjectDisposedException">A texture is disposed.</exception>
     public Framebuffer CreateFramebuffer(in FramebufferDescription description)
     {
@@ -276,8 +284,8 @@ public sealed unsafe partial class GraphicsDevice
     {
         ThrowIfCannotUse(description.Target);
         if (description.MipLevels == 0 || description.ArrayLayers == 0
-            || (description.BaseMipLevel + description.MipLevels) > description.Target.MipLevels
-            || (description.BaseArrayLayer + description.ArrayLayers) > description.Target.ArrayLayers)
+            || (ulong)description.BaseMipLevel + description.MipLevels > description.Target.MipLevels
+            || (ulong)description.BaseArrayLayer + description.ArrayLayers > description.Target.ArrayLayers)
         {
             throw new GraphicsException(
                 "TextureView mip level and array layer range must be contained in the target Texture.");
