@@ -18,6 +18,7 @@ public class ResourceTrackerTests
     private const VkPipelineStageFlags2 AllCommands = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     private const VkPipelineStageFlags2 Compute = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
     private const VkPipelineStageFlags2 Fragment = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    private const VkPipelineStageFlags2 Vertex = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
     private const VkPipelineStageFlags2 Transfer = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
     private const VkAccessFlags2 ShaderRead = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
     private const VkAccessFlags2 ShaderWrite = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
@@ -26,6 +27,7 @@ public class ResourceTrackerTests
     private static readonly ResourceAccess ComputeWrite = new(Compute, ShaderRead | ShaderWrite);
     private static readonly ResourceAccess DrawRead = new(Fragment, ShaderRead, PassUse: PassUse.Read);
     private static readonly ResourceAccess DrawWrite = new(Fragment, ShaderRead | ShaderWrite, PassUse: PassUse.StorageWrite);
+    private static readonly ResourceAccess VertexWrite = new(Vertex, ShaderRead | ShaderWrite, PassUse: PassUse.StorageWrite);
     private static readonly ResourceAccess Sample = new(Fragment, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, PassUse.Read);
 
     private static readonly SubresourceRange OneSubresource = new(0, 1, 0, 1);
@@ -117,6 +119,60 @@ public class ResourceTrackerTests
 
         _tracker.UseBuffer(0, null, DrawWrite);
         Assert.AreEqual(Fragment, _tracker.Barriers.SourceStages);
+    }
+
+    [TestMethod]
+    public void TwoWritesOfOneDraw_BothWaitForTheEarlierWrite()
+    {
+        _tracker.UseBuffer(1, null, ResourceAccess.CopyDestination);
+        Record();
+
+        // Two sets with the same buffer, for different stages
+        _tracker.UseBuffer(1, null, DrawWrite);
+        _tracker.UseBuffer(1, null, VertexWrite);
+        Assert.AreEqual(Transfer, _tracker.Barriers.SourceStages & Transfer);
+        Assert.AreEqual(Fragment | Vertex, _tracker.Barriers.DestinationStages);
+        Record();
+        _tracker.BeginPass();
+
+        // The next draws of the pass with the same stages need nothing
+        _tracker.UseBuffer(1, null, DrawWrite);
+        _tracker.UseBuffer(1, null, VertexWrite);
+        Assert.IsTrue(_tracker.IsInPass);
+        _tracker.EndPass();
+
+        // What follows waits for both
+        _tracker.UseBuffer(1, null, ResourceAccess.CopySource);
+        Assert.AreEqual(Fragment | Vertex, _tracker.Barriers.SourceStages);
+    }
+
+    [TestMethod]
+    public void WriteOfAPassInANewStage_WaitsForWhatWasBeforeThePass()
+    {
+        _tracker.UseBuffer(1, null, ResourceAccess.CopyDestination);
+        Record();
+        _tracker.UseBuffer(1, null, DrawWrite);
+        Record();
+        _tracker.BeginPass();
+
+        // The barrier before the pass was only for the fragments
+        _tracker.UseBuffer(1, null, VertexWrite);
+        Assert.IsFalse(_tracker.IsInPass);
+        Assert.AreEqual(Fragment, _tracker.Barriers.SourceStages);
+        Assert.AreEqual(Vertex, _tracker.Barriers.DestinationStages);
+    }
+
+    [TestMethod]
+    public void ReadAndWriteOfOneDraw_AreBothFollowed()
+    {
+        _tracker.UseBuffer(1, null, DrawRead);
+        _tracker.UseBuffer(1, null, VertexWrite);
+        Record();
+        _tracker.BeginPass();
+        _tracker.EndPass();
+
+        _tracker.UseBuffer(1, null, ResourceAccess.CopyDestination);
+        Assert.AreEqual(Fragment | Vertex, _tracker.Barriers.SourceStages);
     }
 
     [TestMethod]

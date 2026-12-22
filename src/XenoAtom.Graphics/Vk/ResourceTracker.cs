@@ -193,6 +193,9 @@ internal sealed unsafe class BarrierBatch
 internal sealed class ResourceTracker
 {
     private const VkPipelineStageFlags2 AllCommands = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+
+    // The bits of all the stages, to compare masks: AllCommands is a bit of its own
+    private const VkPipelineStageFlags2 AnyStage = (VkPipelineStageFlags2)ulong.MaxValue;
     private const VkAccessFlags2 AllAccess = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
 
     // What can read a buffer in a pass. An image is nearly always read by the fragments only, and the vertices must not wait for the previous pass.
@@ -212,7 +215,10 @@ internal sealed class ResourceTracker
         public VkAccessFlags2 WriteAccess;
         public VkPipelineStageFlags2 VisibleStages;
 
-        // The stages that read the resource since
+        // In a pass, the stages whose writes follow all that was before the pass
+        public VkPipelineStageFlags2 OrderedStages;
+
+        // The stages that read the resource. A write keeps them, because its own command may read the resource too.
         public VkPipelineStageFlags2 ReadStages;
 
         public VkImageLayout Layout;
@@ -546,6 +552,7 @@ internal sealed class ResourceTracker
             Barriers.WidenImage(image.Image, range, access.Stages, GetDestinationAccess(access));
             state.WriteStages |= access.Stages;
             state.WriteAccess |= access.Writes;
+            state.OrderedStages |= access.Stages;
             state.VisibleStages = state.WriteAccess != 0 ? 0 : state.VisibleStages | access.Stages;
             state.ReadStages |= access.Stages;
             if (access.PassUse != PassUse.None)
@@ -584,7 +591,7 @@ internal sealed class ResourceTracker
         var changesLayout = state.Layout != access.Layout;
         var isWrite = access.IsWrite;
         var needsBarrier = false;
-        if (isWrite && !changesLayout && access.PassUse == PassUse.StorageWrite && passUse == PassUse.StorageWrite)
+        if (isWrite && !changesLayout && access.PassUse == PassUse.StorageWrite && passUse == PassUse.StorageWrite && (access.Stages & ~state.OrderedStages) == 0)
         {
             // The draws of a pass are not ordered between them
             state.WriteStages |= access.Stages;
@@ -597,6 +604,7 @@ internal sealed class ResourceTracker
             sourceStages = state.WriteStages | state.ReadStages;
             sourceAccess = state.WriteAccess;
             needsBarrier = changesLayout || sourceStages != 0;
+            var isAfterBoundary = false;
             if (!state.IsModified && !_isBoundaryRecorded)
             {
                 // Earlier recordings may still use the resource. The barriers recorded together are not ordered between them: this one waits for everything by itself.
@@ -608,6 +616,7 @@ internal sealed class ResourceTracker
                 }
                 sourceStages = AllCommands;
                 needsBarrier = true;
+                isAfterBoundary = !changesLayout;
             }
             else if (sourceStages == 0 && !state.IsModified)
             {
@@ -615,12 +624,17 @@ internal sealed class ResourceTracker
                 sourceStages = access.Stages;
             }
 
+            if (needsBarrier) EndPass();
+
+            // One draw can write the resource through two sets: their barriers are recorded together, and what follows must wait for both
+            var isSameDraw = access.PassUse == PassUse.StorageWrite && state.PassUse == PassUse.StorageWrite && state.Pass == Pass && !changesLayout;
+            state.OrderedStages = isAfterBoundary || !needsBarrier ? AnyStage : isSameDraw ? state.OrderedStages | access.Stages : access.Stages;
+            state.WriteStages = isSameDraw ? state.WriteStages | access.Stages : access.Stages;
+            state.WriteAccess = isSameDraw ? state.WriteAccess | access.Writes : access.Writes;
             state.Layout = access.Layout;
             state.IsModified = true;
-            state.WriteStages = access.Stages;
-            state.WriteAccess = access.Writes;
             state.VisibleStages = isWrite ? 0 : access.Stages;
-            state.ReadStages = isWrite ? 0 : access.Stages;
+            state.ReadStages |= isWrite ? 0 : access.Stages;
             Version++;
         }
         else
@@ -701,6 +715,6 @@ internal sealed class ResourceTracker
 
     private static bool AreSame(in State left, in State right)
         => left.Layout == right.Layout && left.WriteStages == right.WriteStages && left.WriteAccess == right.WriteAccess && left.VisibleStages == right.VisibleStages
-           && left.ReadStages == right.ReadStages && left.IsModified == right.IsModified && left.PassUse == right.PassUse && left.Pass == right.Pass
+           && left.OrderedStages == right.OrderedStages && left.ReadStages == right.ReadStages && left.IsModified == right.IsModified && left.PassUse == right.PassUse && left.Pass == right.Pass
            && left.TransitionBatch == right.TransitionBatch;
 }
