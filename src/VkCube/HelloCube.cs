@@ -5,6 +5,7 @@
 using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using NWindows;
 using XenoAtom.Graphics;
 
@@ -38,7 +39,7 @@ public class HelloCube
         _graphicsDevice = adapter.CreateDevice(new GraphicsDeviceOptions());
 
         _windowClientSize = _window.Dpi.LogicalToPixel(_window.ClientSize);
-        var swapchainDesc = new SwapchainDescription(SwapchainSource.CreateWin32(_window.Handle, 0), (uint)_windowClientSize.Width, (uint)_windowClientSize.Height, PixelFormat.D32_Float_S8_UInt, true);
+        var swapchainDesc = new SwapchainDescription(SwapchainSource.CreateWin32(_window.Handle, NativeLibrary.GetMainProgramHandle()), (uint)_windowClientSize.Width, (uint)_windowClientSize.Height, PixelFormat.D32_Float_S8_UInt, true);
         _swapChain = _graphicsDevice.CreateSwapchain(swapchainDesc);
 
         // The same command buffer records each frame, also while the GPU executes the frames before

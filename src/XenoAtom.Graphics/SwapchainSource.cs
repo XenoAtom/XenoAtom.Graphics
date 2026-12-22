@@ -16,10 +16,16 @@ namespace XenoAtom.Graphics
         /// Creates a new SwapchainSource for a Win32 window.
         /// </summary>
         /// <param name="hwnd">The Win32 window handle.</param>
-        /// <param name="hinstance">The Win32 instance handle.</param>
+        /// <param name="hinstance">The Win32 instance handle, for example <see cref="NativeLibrary.GetMainProgramHandle"/>.</param>
         /// <returns>A new SwapchainSource which can be used to create a <see cref="Swapchain"/> for the given Win32 window.
         /// </returns>
-        public static SwapchainSource CreateWin32(IntPtr hwnd, IntPtr hinstance) => new Win32SwapchainSource(hwnd, hinstance);
+        /// <exception cref="ArgumentException">A handle is 0.</exception>
+        public static SwapchainSource CreateWin32(IntPtr hwnd, IntPtr hinstance)
+        {
+            if (hwnd == 0) throw new ArgumentException("The window handle cannot be 0.", nameof(hwnd));
+            if (hinstance == 0) throw new ArgumentException("The instance handle cannot be 0.", nameof(hinstance));
+            return new Win32SwapchainSource(hwnd, hinstance);
+        }
 
         /// <summary>
         /// Creates a new SwapchainSource from the given Xlib information.
