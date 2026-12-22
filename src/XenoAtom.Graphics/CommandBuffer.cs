@@ -480,10 +480,14 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// <param name="instanceCount">The count of instances.</param>
     /// <param name="vertexStart">The first vertex.</param>
     /// <param name="instanceStart">The first instance.</param>
-    /// <exception cref="GraphicsException">No recording has begun, something that the pipeline needs is not set, or a texture is both a target and used by a shader.</exception>
+    /// <exception cref="GraphicsException">
+    /// No recording has begun, something that the pipeline needs is not set, or a texture is both a target and used by a shader. Or <paramref name="instanceStart"/> is not 0, the pipeline
+    /// has a <see cref="VertexLayoutDescription.InstanceStepRate"/> above 1, and the adapter does not support both.
+    /// </exception>
     public void Draw(uint vertexCount, uint instanceCount, uint vertexStart, uint instanceStart)
     {
         PrepareDraw(null);
+        ValidateInstanceStart(instanceStart);
         DrawCore(vertexCount, instanceCount, vertexStart, instanceStart);
     }
 
@@ -515,6 +519,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
                 $"The active index buffer does not contain enough data to satisfy the given draw command. {bytesNeeded} bytes are needed, but there are only {availableBytes}.");
         }
         PrepareDraw(null);
+        ValidateInstanceStart(instanceStart);
         DrawIndexedCore(indexCount, instanceCount, indexStart, vertexOffset, instanceStart);
     }
 
@@ -988,6 +993,14 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
             throw new GraphicsException($"{nameof(indirectBuffer)} parameter must have been created with BufferUsage.IndirectBuffer. Instead, it was {indirectBuffer.Usage}.");
         }
         if (offset % 4 != 0) throw new GraphicsException($"{nameof(offset)} must be a multiple of 4.");
+    }
+
+    private void ValidateInstanceStart(uint instanceStart)
+    {
+        if (instanceStart != 0 && _graphics.Pipeline!.HasInstanceDivisor && !Device.Adapter.SupportsFirstInstanceWithDivisor)
+        {
+            throw new GraphicsException("The adapter does not support a first instance other than 0 with a vertex layout whose InstanceStepRate is above 1.");
+        }
     }
 
     private void ValidateIndirectDraws(uint drawCount, uint stride, int argumentSize)

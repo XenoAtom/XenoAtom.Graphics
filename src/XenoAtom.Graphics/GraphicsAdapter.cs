@@ -36,6 +36,9 @@ public sealed unsafe partial class GraphicsAdapter
     internal readonly bool SupportsComputeSubgroupSize;
     internal readonly uint MaxVertexAttributeDivisor;
 
+    // Can be changed by the tests
+    internal bool SupportsFirstInstanceWithDivisor { get; set; }
+
     internal GraphicsAdapter(GraphicsManager manager, VkPhysicalDevice physicalDevice)
     {
         Manager = manager;
@@ -114,6 +117,7 @@ public sealed unsafe partial class GraphicsAdapter
             properties.pNext = &divisor;
             vkGetPhysicalDeviceProperties2(physicalDevice, &properties);
             MaxVertexAttributeDivisor = divisor.maxVertexAttribDivisor;
+            SupportsFirstInstanceWithDivisor = divisor.supportsNonZeroFirstInstance;
         }
 
         if (!hasMinimumVersion) return;

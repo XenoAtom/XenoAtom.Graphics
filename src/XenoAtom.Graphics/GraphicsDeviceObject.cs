@@ -53,11 +53,6 @@ public abstract class GraphicsDeviceObject : GraphicsObject
     {
     }
 
-    /// <summary>
-    /// The count of <see cref="GraphicsDevice.Map(IMappableResource, MapMode, uint)"/> without their unmap: each one has a reference.
-    /// </summary>
-    internal int MapCount;
-
     internal sealed override void Destroy()
     {
         DestroyNative();

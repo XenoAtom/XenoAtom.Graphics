@@ -69,7 +69,14 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
         }
         catch
         {
-            Dispose();
+            try
+            {
+                Dispose();
+            }
+            catch (GraphicsException)
+            {
+                // The first failure says more than the one of the wait
+            }
             throw;
         }
     }
@@ -253,12 +260,13 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
         }
     }
 
+    private protected override void BeforeDispose() => WaitBeforeDispose();
+
     internal override void Destroy()
     {
         // A part of the fields is not set when the constructor fails
         if (VkDevice != default)
         {
-            WaitBeforeDestroy();
             PointSampler?.Dispose();
             LinearSampler?.Dispose();
             AnisotropicSampler4x?.Dispose();
@@ -329,6 +337,9 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
                 extensions.Add(extension);
             }
         }
+
+        // The caller can also name the extension of a feature
+        features |= VkFeatureSet.GetFeatures(extensions) & adapter.SupportedFeatures;
 
         // Its feature is supported by all the devices that have the extension
         var hasPresentFences = (features & GraphicsFeatures.Presentation) != 0 && adapter.SupportedExtensions.Contains(SwapchainMaintenanceExtensionName)

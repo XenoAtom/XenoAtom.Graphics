@@ -21,6 +21,10 @@ namespace XenoAtom.Graphics
         /// For example, an InstanceStepRate of 3 indicates that 3 instances will be drawn with the same value for this layout. The
         /// next 3 instances will be drawn with the next value, and so on. A value above 1 requires <see cref="GraphicsFeatures.VertexAttributeDivisor"/>.
         /// </summary>
+        /// <remarks>
+        /// Some adapters support a value above 1 only for the draws whose first instance is 0. The direct draws check it. The arguments of the indirect draws are not checked:
+        /// a portable application leaves their first instance at 0.
+        /// </remarks>
         public uint InstanceStepRate;
 
         /// <summary>

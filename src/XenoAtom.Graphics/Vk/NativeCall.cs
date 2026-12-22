@@ -13,5 +13,6 @@ internal enum NativeCall
     BeginCommandBuffer,
     EndCommandBuffer,
     ResetCommandPool,
-    AllocateDescriptorSet
+    AllocateDescriptorSet,
+    WaitDeviceIdle
 }

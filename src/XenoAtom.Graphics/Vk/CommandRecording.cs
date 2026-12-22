@@ -73,7 +73,7 @@ internal sealed unsafe partial class CommandRecording
         var info = new VkCommandBufferBeginInfo();
         if ((flags & CommandBufferBeginFlags.OneTime) != 0) info.flags |= VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         if ((flags & CommandBufferBeginFlags.Simultaneous) != 0) info.flags |= VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT;
-        _device.GetResult(NativeCall.BeginCommandBuffer, vkBeginCommandBuffer(CommandBuffer, info)).VkCheck("Unable to begin a command buffer.");
+        (_device.IsFailing(NativeCall.BeginCommandBuffer) ? VK_ERROR_OUT_OF_HOST_MEMORY : vkBeginCommandBuffer(CommandBuffer, info)).VkCheck("Unable to begin a command buffer.");
     }
 
     public void End()
@@ -82,7 +82,7 @@ internal sealed unsafe partial class CommandRecording
         FlushBarriers();
         _uploads.Flush();
         _transients.Flush();
-        _device.GetResult(NativeCall.EndCommandBuffer, vkEndCommandBuffer(CommandBuffer)).VkCheck("Unable to end a command buffer.");
+        (_device.IsFailing(NativeCall.EndCommandBuffer) ? VK_ERROR_OUT_OF_HOST_MEMORY : vkEndCommandBuffer(CommandBuffer)).VkCheck("Unable to end a command buffer.");
     }
 
     public void FlushBarriers()
@@ -191,8 +191,8 @@ internal sealed unsafe partial class CommandRecording
             if (_descriptorPoolIndex == _descriptorPools.Count) _descriptorPools.Add(CreateDescriptorPool((uint)layout.Elements.Length));
 
             var info = new VkDescriptorSetAllocateInfo { descriptorPool = _descriptorPools[_descriptorPoolIndex], descriptorSetCount = 1, pSetLayouts = &setLayout };
-            VkDescriptorSet set;
-            var result = _device.GetResult(NativeCall.AllocateDescriptorSet, vkAllocateDescriptorSets(_device.VkDevice, info, &set));
+            var set = default(VkDescriptorSet);
+            var result = _device.IsFailing(NativeCall.AllocateDescriptorSet) ? VK_ERROR_OUT_OF_HOST_MEMORY : vkAllocateDescriptorSets(_device.VkDevice, info, &set);
             if (result == VK_SUCCESS) return set;
             if (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL) result.VkCheck("Unable to allocate a descriptor set.");
             _descriptorPoolIndex++;
@@ -237,7 +237,7 @@ internal sealed unsafe partial class CommandRecording
     {
         if (Interlocked.Decrement(ref _referenceCount) > 0) return;
         ReleaseResources();
-        if (_device.GetResult(NativeCall.ResetCommandPool, vkResetCommandPool(_device.VkDevice, _pool, 0)) == VK_SUCCESS)
+        if ((_device.IsFailing(NativeCall.ResetCommandPool) ? VK_ERROR_OUT_OF_HOST_MEMORY : vkResetCommandPool(_device.VkDevice, _pool, 0)) == VK_SUCCESS)
         {
             _device.ReturnRecording(this);
         }

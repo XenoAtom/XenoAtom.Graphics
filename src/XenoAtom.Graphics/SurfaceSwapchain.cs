@@ -313,7 +313,11 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             if (!_device.HasPresentFences) return;
 
             _presentFences = new VkFence[count];
-            for (var i = 0; i < count; i++) vkCreateFence(_device.VkDevice, new VkFenceCreateInfo(), null, out _presentFences[i]).VkCheck("Unable to create a fence.");
+            for (var i = 0; i < count; i++)
+            {
+                vkCreateFence(_device.VkDevice, new VkFenceCreateInfo(), null, out var fence).VkCheck("Unable to create a fence.");
+                _presentFences[i] = fence;
+            }
         }
 
         public VkFence GetFreePresentFence(int imageIndex)

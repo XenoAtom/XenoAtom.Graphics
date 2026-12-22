@@ -90,7 +90,21 @@ internal unsafe struct VkFeatureSet
         if (extensions.Contains("VK_EXT_descriptor_indexing")) _vulkan12.descriptorIndexing = true;
         if (extensions.Contains("VK_EXT_sampler_filter_minmax")) _vulkan12.samplerFilterMinmax = true;
         if (extensions.Contains("VK_EXT_shader_viewport_index_layer")) _vulkan12.shaderOutputViewportIndex = _vulkan12.shaderOutputLayer = true;
-        if (extensions.Contains("VK_KHR_shader_draw_parameters")) _vulkan11.shaderDrawParameters = true;
+    }
+
+    /// <summary>
+    /// Gets the features whose extensions are all enabled.
+    /// </summary>
+    public static GraphicsFeatures GetFeatures(HashSet<string> extensions)
+    {
+        var features = extensions.Contains("VK_KHR_shader_draw_parameters") ? GraphicsFeatures.ShaderDrawParameters : GraphicsFeatures.None;
+        for (var bits = (ulong)GraphicsFeatures.Default; bits != 0; bits &= bits - 1)
+        {
+            var feature = (GraphicsFeatures)(1UL << BitOperations.TrailingZeroCount(bits));
+            var required = GetRequiredExtensions(feature);
+            if (required.Length > 0 && Array.TrueForAll(required, extensions.Contains)) features |= feature;
+        }
+        return features;
     }
 
     /// <summary>

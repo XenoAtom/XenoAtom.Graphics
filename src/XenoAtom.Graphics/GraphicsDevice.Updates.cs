@@ -82,7 +82,7 @@ public sealed unsafe partial class GraphicsDevice
             mapped.ReleaseReference();
             throw;
         }
-        Interlocked.Increment(ref mapped.MapCount);
+        Interlocked.Increment(ref GetMapCount(resource, subresource));
         return new MappedResource(resource, mode, (nint)(memory.MappedPointer + layout.Offset), layout.Size, subresource, layout.RowPitch, layout.DepthPitch);
     }
 
@@ -112,16 +112,17 @@ public sealed unsafe partial class GraphicsDevice
     /// </summary>
     /// <param name="resource">The mapped resource.</param>
     /// <param name="subresource">The mapped subresource.</param>
-    /// <exception cref="GraphicsException">The resource is not mapped.</exception>
+    /// <exception cref="GraphicsException">The subresource is not mapped.</exception>
     public void Unmap(IMappableResource resource, uint subresource)
     {
         ArgumentNullException.ThrowIfNull(resource);
         var mapped = (GraphicsDeviceObject)resource;
-        var count = Volatile.Read(ref mapped.MapCount);
+        ref var mapCount = ref GetMapCount(resource, subresource);
+        var count = Volatile.Read(ref mapCount);
         while (true)
         {
-            if (count == 0 || mapped.Device != this) throw new GraphicsException("The resource is not mapped by this device.");
-            var previous = Interlocked.CompareExchange(ref mapped.MapCount, count - 1, count);
+            if (count == 0 || mapped.Device != this) throw new GraphicsException("The subresource is not mapped by this device.");
+            var previous = Interlocked.CompareExchange(ref mapCount, count - 1, count);
             if (previous == count) break;
             count = previous;
         }
@@ -307,6 +308,13 @@ public sealed unsafe partial class GraphicsDevice
             recording.Resources.AddNewImage(texture.Tracking!, texture);
             if ((texture.Usage & (TextureUsage.RenderTarget | TextureUsage.DepthStencil)) != 0) recording.ClearTexture(texture);
         }
+    }
+
+    private static ref int GetMapCount(IMappableResource resource, uint subresource)
+    {
+        if (resource is Texture { MapCounts: { } counts } && subresource < counts.Length) return ref counts[subresource];
+        if (resource is DeviceBuffer buffer && subresource == 0) return ref buffer.MapCount;
+        throw new GraphicsException("The resource has no such subresource to map.");
     }
 
     private static void GetMappedRegion(IMappableResource resource, uint subresource, out VkMemoryAllocation memory, out StagingLayout layout)

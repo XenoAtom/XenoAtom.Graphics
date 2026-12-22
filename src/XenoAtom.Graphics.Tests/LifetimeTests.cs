@@ -9,7 +9,9 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using XenoAtom.Graphics.Utilities;
 using XenoAtom.Graphics.Vk;
+using XenoAtom.Interop;
 
 namespace XenoAtom.Graphics.Tests;
 
@@ -60,6 +62,72 @@ public class LifetimeTests : GraphicsDeviceTestBase
         Assert.AreEqual(before + 1, GD.GetMemoryStatistics().AllocationCount);
         GD.Unmap(texture, 1);
         Assert.AreEqual(before, GD.GetMemoryStatistics().AllocationCount);
+    }
+
+    [TestMethod]
+    public void Unmap_OfAnotherSubresource_DoesNotEndTheMap()
+    {
+        var before = GD.GetMemoryStatistics().AllocationCount;
+        var texture = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 2, 2, PixelFormat.R32_UInt, TextureUsage.Staging));
+        GD.Map(texture, MapMode.Write, 1);
+        texture.Dispose();
+        Assert.Throws<GraphicsException>(() => GD.Unmap(texture));
+        Assert.Throws<GraphicsException>(() => GD.Unmap(texture, 3));
+        Assert.Throws<GraphicsException>(() => GD.Unmap(texture, 4));
+        Assert.AreEqual(before + 1, GD.GetMemoryStatistics().AllocationCount);
+        GD.Unmap(texture, 1);
+        Assert.AreEqual(before, GD.GetMemoryStatistics().AllocationCount);
+
+        var buffer = GD.CreateBuffer(new BufferDescription(256, BufferUsage.Staging));
+        GD.Map(buffer, MapMode.Write);
+        Assert.Throws<GraphicsException>(() => GD.Unmap(buffer, 1));
+        GD.Unmap(buffer);
+    }
+
+    [TestMethod]
+    public void InvalidDescriptions_DoNotKeepTheirId()
+    {
+        var expected = GetNextId();
+        var sampler = SamplerDescription.Point;
+        sampler.AddressModeU = (SamplerAddressMode)100;
+        Assert.Throws<Exception>(() => GD.CreateSampler(sampler));
+        Assert.Throws<Exception>(() => GD.CreateResourceLayout(new ResourceLayoutDescription(new ResourceLayoutElementDescription("Bad", (ResourceKind)100, ShaderStages.Vertex))));
+        Assert.AreEqual(expected, GetNextId());
+
+        int GetNextId()
+        {
+            using var buffer = GD.CreateBuffer(new BufferDescription(256, BufferUsage.VertexBuffer));
+            return buffer.Id;
+        }
+    }
+
+    [TestMethod]
+    public void FailedWait_LetsTheDeviceBeDisposedAgain()
+    {
+        var device = GD.Adapter.CreateDevice();
+        device.FailingCall = NativeCall.WaitDeviceIdle;
+        Assert.Throws<GraphicsException>(device.Dispose);
+        Assert.IsFalse(device.IsDisposed);
+
+        // Nothing is released
+        using (device.CreateBuffer(new BufferDescription(256, BufferUsage.VertexBuffer))) device.WaitForIdle();
+        Parallel.For(0, 4, _ => device.Dispose());
+        Assert.IsTrue(device.IsDisposed);
+    }
+
+    [TestMethod]
+    public void DisposeCollector_DisposesWhatFollowsAFailure()
+    {
+        var collector = new DisposeCollector();
+        var buffer = GD.CreateBuffer(new BufferDescription(256, BufferUsage.VertexBuffer));
+        collector.Add(new FailingDisposable(), buffer);
+        Assert.AreEqual(1, Assert.Throws<AggregateException>(collector.DisposeAll).InnerExceptions.Count);
+        Assert.IsTrue(buffer.IsDisposed);
+    }
+
+    private sealed class FailingDisposable : IDisposable
+    {
+        public void Dispose() => throw new InvalidOperationException("Test");
     }
 
     [TestMethod]
@@ -134,12 +202,12 @@ public class LifetimeTests : GraphicsDeviceTestBase
         var before = GD.GetMemoryStatistics().UsedBytes;
         for (var i = 0; i < 10; i++)
         {
-            // The last one submits all of them
+            // The last one submits all of them, and releases the ones before: they are completed, but only the driver knows it
             for (var j = 0; j < 4; j++) GD.UpdateBuffer(buffer, 0, data);
-            Thread.Sleep(30);
+            Assert.AreEqual(vulkan.VkResult.VK_SUCCESS, vulkan.vkQueueWaitIdle(GD.VkQueue));
         }
         var used = GD.GetMemoryStatistics().UsedBytes - before;
-        Assert.IsTrue(used <= 320UL * 1024 * 1024, $"{used >> 20} MB of 640 are still used");
+        Assert.IsTrue(used <= 256UL * 1024 * 1024, $"{used >> 20} MB of 640 are still used");
     }
 
     [TestMethod]

@@ -34,7 +34,8 @@ public sealed unsafe class Shader : GraphicsDeviceObject
             fixed (byte* code = description.ShaderBytes)
             {
                 var info = new VkShaderModuleCreateInfo { codeSize = (nuint)description.ShaderBytes.Length, pCode = (uint*)code };
-                vkCreateShaderModule(device.VkDevice, info, null, out VkShaderModule).VkCheck("Unable to create a shader module.");
+                vkCreateShaderModule(device.VkDevice, info, null, out var module).VkCheck("Unable to create a shader module.");
+                VkShaderModule = module;
             }
         }
         catch

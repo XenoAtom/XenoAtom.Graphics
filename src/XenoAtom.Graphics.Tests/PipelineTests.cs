@@ -82,6 +82,19 @@ namespace XenoAtom.Graphics.Tests
             cb.SetVertexBuffer(0, buffer);
             cb.SetGraphicsResourceSet(0, GD.CreateResourceSet(new ResourceSetDescription(layout, info, transform)));
             cb.Draw(1, 4, 0, 0);
+
+            // Some adapters support a first instance only without a divisor
+            var isSupported = GD.Adapter.SupportsFirstInstanceWithDivisor;
+            GD.Adapter.SupportsFirstInstanceWithDivisor = false;
+            try
+            {
+                if (stepRate > 1) Assert.Throws<GraphicsException>(() => cb.Draw(1, 1, 0, 1));
+                else cb.Draw(1, 1, 0, 1);
+            }
+            finally
+            {
+                GD.Adapter.SupportsFirstInstanceWithDivisor = isSupported;
+            }
             cb.End();
             GD.Submit(cb);
 

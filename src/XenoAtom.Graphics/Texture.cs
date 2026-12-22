@@ -35,6 +35,9 @@ public sealed unsafe partial class Texture : GraphicsDeviceObject, IMappableReso
     // Has a reference that the texture releases when it is destroyed, or null
     internal GraphicsObject? Owner;
 
+    // For each subresource of a staging texture, the count of the maps without their unmap: each one has a reference
+    internal readonly int[]? MapCounts;
+
     private readonly bool _ownsImage;
     private long _fullView;
 
@@ -46,7 +49,9 @@ public sealed unsafe partial class Texture : GraphicsDeviceObject, IMappableReso
             if (IsStaging)
             {
                 var bufferInfo = new VkBufferCreateInfo { usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, size = GetStagingSize() };
-                vkCreateBuffer(device.VkDevice, bufferInfo, null, out VkStagingBuffer).VkCheck("Unable to create the buffer of a staging texture.");
+                vkCreateBuffer(device.VkDevice, bufferInfo, null, out var buffer).VkCheck("Unable to create the buffer of a staging texture.");
+                VkStagingBuffer = buffer;
+                MapCounts = new int[MipLevels * ArrayLayers];
                 Memory = device.MemoryAllocator.AllocateFor(VkStagingBuffer, VkMemoryKind.Staging);
                 return;
             }

@@ -28,6 +28,7 @@ public sealed unsafe class Pipeline : GraphicsDeviceObject
     internal readonly OutputDescription Outputs;
     internal readonly bool ScissorTestEnabled;
     internal readonly int VertexBufferCount;
+    internal readonly bool HasInstanceDivisor;
 
     internal Pipeline(GraphicsDevice device, in GraphicsPipelineDescription description)
         : this(device, description.ResourceLayouts, description.PushConstantRanges)
@@ -35,6 +36,7 @@ public sealed unsafe class Pipeline : GraphicsDeviceObject
         Outputs = description.Outputs;
         ScissorTestEnabled = description.RasterizerState.ScissorTestEnabled;
         VertexBufferCount = description.ShaderSet.VertexLayouts.Length;
+        HasInstanceDivisor = Array.Exists(description.ShaderSet.VertexLayouts, static layout => layout.InstanceStepRate > 1);
         VkPipeline = CreateWithShaders(description.ShaderSet.Shaders, description, static (Pipeline pipeline, in GraphicsPipelineDescription description) => pipeline.Create(description));
     }
 
@@ -233,7 +235,8 @@ public sealed unsafe class Pipeline : GraphicsDeviceObject
                 pushConstantRangeCount = (uint)PushConstantRanges.Length,
                 pPushConstantRanges = ranges
             };
-            vkCreatePipelineLayout(device.VkDevice, info, null, out VkPipelineLayout).VkCheck("Unable to create the layout of a pipeline.");
+            vkCreatePipelineLayout(device.VkDevice, info, null, out var layout).VkCheck("Unable to create the layout of a pipeline.");
+            VkPipelineLayout = layout;
         }
         catch
         {

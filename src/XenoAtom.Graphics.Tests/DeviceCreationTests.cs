@@ -114,6 +114,12 @@ public class DeviceCreationTests
         using (var device = adapter.CreateDevice(new GraphicsDeviceOptions { OptionalFeatures = GraphicsFeatures.None, RequiredExtensions = [extension] }))
         {
             Assert.IsTrue(device.EnabledExtensions.Contains(extension));
+            Assert.AreEqual(extension switch
+            {
+                "VK_KHR_shader_draw_parameters" => GraphicsFeatures.ShaderDrawParameters,
+                "VK_KHR_swapchain" => GraphicsFeatures.Presentation,
+                _ => GraphicsFeatures.None
+            }, device.Features);
         }
         Assert.AreEqual(string.Empty, log.ToString());
     }

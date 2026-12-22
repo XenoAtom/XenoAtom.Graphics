@@ -19,6 +19,9 @@ public sealed unsafe class DeviceBuffer : GraphicsDeviceObject, IMappableResourc
     internal readonly VkBuffer VkBuffer;
     internal readonly VkMemoryAllocation Memory;
 
+    // The count of the maps without their unmap: each one has a reference
+    internal int MapCount;
+
     internal DeviceBuffer(GraphicsDevice device, in BufferDescription description) : base(device)
     {
         SizeInBytes = description.SizeInBytes;
@@ -34,7 +37,9 @@ public sealed unsafe class DeviceBuffer : GraphicsDeviceObject, IMappableResourc
         var info = new VkBufferCreateInfo { size = SizeInBytes, usage = usage };
         try
         {
-            vkCreateBuffer(device.VkDevice, info, null, out VkBuffer).VkCheck("Unable to create a buffer.");
+            // The handle is undefined after a failure: it must not reach the field that Dispose destroys
+            vkCreateBuffer(device.VkDevice, info, null, out var buffer).VkCheck("Unable to create a buffer.");
+            VkBuffer = buffer;
             Memory = device.MemoryAllocator.AllocateFor(VkBuffer, IsStaging ? VkMemoryKind.Staging : (Usage & BufferUsage.Dynamic) != 0 ? VkMemoryKind.Dynamic : VkMemoryKind.Device);
         }
         catch

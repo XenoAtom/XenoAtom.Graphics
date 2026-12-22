@@ -36,47 +36,53 @@ public sealed unsafe class ResourceLayout : GraphicsDeviceObject
     {
         Elements = [.. description.Elements];
         var count = Elements.Length;
-        var bindings = stackalloc VkDescriptorSetLayoutBinding[count];
-        var entries = stackalloc VkDescriptorUpdateTemplateEntry[count];
-        for (var i = 0; i < count; i++)
+        try
         {
-            ref readonly var element = ref Elements[i];
-            var type = VkFormats.VdToVkDescriptorType(element.Kind, element.Options);
-            bindings[i] = new VkDescriptorSetLayoutBinding
+            var bindings = stackalloc VkDescriptorSetLayoutBinding[count];
+            var entries = stackalloc VkDescriptorUpdateTemplateEntry[count];
+            for (var i = 0; i < count; i++)
             {
-                binding = (uint)i,
-                descriptorCount = 1,
-                descriptorType = type,
-                stageFlags = VkFormats.VdToVkShaderStages(element.Stages)
-            };
-            entries[i] = new VkDescriptorUpdateTemplateEntry
+                ref readonly var element = ref Elements[i];
+                var type = VkFormats.VdToVkDescriptorType(element.Kind, element.Options);
+                bindings[i] = new VkDescriptorSetLayoutBinding
+                {
+                    binding = (uint)i,
+                    descriptorCount = 1,
+                    descriptorType = type,
+                    stageFlags = VkFormats.VdToVkShaderStages(element.Stages)
+                };
+                entries[i] = new VkDescriptorUpdateTemplateEntry
+                {
+                    dstBinding = (uint)i,
+                    descriptorCount = 1,
+                    descriptorType = type,
+                    offset = (nuint)(i * sizeof(DescriptorData))
+                };
+                if (IsDynamic(i)) DynamicBufferCount++;
+            }
+
+            var layoutInfo = new VkDescriptorSetLayoutCreateInfo { bindingCount = (uint)count, pBindings = bindings };
+            vkCreateDescriptorSetLayout(device.VkDevice, layoutInfo, null, out var setLayout).VkCheck("Unable to create the layout of a descriptor set.");
+            VkDescriptorSetLayout = setLayout;
+
+            // A template must have an entry
+            if (count == 0) return;
+
+            var templateInfo = new VkDescriptorUpdateTemplateCreateInfo
             {
-                dstBinding = (uint)i,
-                descriptorCount = 1,
-                descriptorType = type,
-                offset = (nuint)(i * sizeof(DescriptorData))
+                descriptorUpdateEntryCount = (uint)count,
+                pDescriptorUpdateEntries = entries,
+                templateType = VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_DESCRIPTOR_SET,
+                descriptorSetLayout = VkDescriptorSetLayout
             };
-            if (IsDynamic(i)) DynamicBufferCount++;
+            vkCreateDescriptorUpdateTemplate(device.VkDevice, templateInfo, null, out var updateTemplate).VkCheck("Unable to create the update template of a descriptor set.");
+            _updateTemplate = updateTemplate;
         }
-
-        var layoutInfo = new VkDescriptorSetLayoutCreateInfo { bindingCount = (uint)count, pBindings = bindings };
-        var result = vkCreateDescriptorSetLayout(device.VkDevice, layoutInfo, null, out VkDescriptorSetLayout);
-        if (result != VK_SUCCESS) Dispose();
-        result.VkCheck("Unable to create the layout of a descriptor set.");
-
-        // A template must have an entry
-        if (count == 0) return;
-
-        var templateInfo = new VkDescriptorUpdateTemplateCreateInfo
+        catch
         {
-            descriptorUpdateEntryCount = (uint)count,
-            pDescriptorUpdateEntries = entries,
-            templateType = VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_DESCRIPTOR_SET,
-            descriptorSetLayout = VkDescriptorSetLayout
-        };
-        result = vkCreateDescriptorUpdateTemplate(device.VkDevice, templateInfo, null, out _updateTemplate);
-        if (result != VK_SUCCESS) Dispose();
-        result.VkCheck("Unable to create the update template of a descriptor set.");
+            Dispose();
+            throw;
+        }
     }
 
     internal bool IsDynamic(int element) => (Elements[element].Options & ResourceLayoutElementOptions.DynamicBinding) != 0;

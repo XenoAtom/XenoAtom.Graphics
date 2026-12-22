@@ -19,6 +19,8 @@ public sealed unsafe partial class GraphicsDevice
     private const ulong MaxPendingUploadSize = 64 * 1024 * 1024;
 
     private readonly VkSemaphore _timeline;
+    private readonly Lock _disposeLock = new();
+    private bool _isIdleForDispose;
 
     // The submissions that the GPU has not completed, and the last value of the timeline
     private readonly Lock _queueLock = new();
@@ -179,13 +181,13 @@ public sealed unsafe partial class GraphicsDevice
     internal NativeCall FailingCall { get; set; }
 
     /// <summary>
-    /// Replaces the result of the call that a test wants to fail.
+    /// Checks whether a test wants a call to fail: it is then not made.
     /// </summary>
-    internal VkResult GetResult(NativeCall call, VkResult result)
+    internal bool IsFailing(NativeCall call)
     {
-        if (FailingCall != call) return result;
+        if (FailingCall != call) return false;
         FailingCall = NativeCall.None;
-        return VK_ERROR_OUT_OF_HOST_MEMORY;
+        return true;
     }
 
     internal CommandRecording RentRecording(CommandBufferBeginFlags flags)
@@ -498,10 +500,16 @@ public sealed unsafe partial class GraphicsDevice
     }
 
     // It also ends when the device is lost. With another error, nothing says that the GPU does not use the resources any more.
-    private void WaitBeforeDestroy()
+    private void WaitBeforeDispose()
     {
-        var result = vkDeviceWaitIdle(VkDevice);
-        if (result != VK_ERROR_DEVICE_LOST) result.VkCheck("Unable to wait for the end of the commands: the device is not destroyed.");
+        lock (_disposeLock)
+        {
+            // Another thread may already be destroying the device
+            if (_isIdleForDispose || VkDevice == default) return;
+            var result = IsFailing(NativeCall.WaitDeviceIdle) ? VK_ERROR_OUT_OF_HOST_MEMORY : vkDeviceWaitIdle(VkDevice);
+            if (result != VK_ERROR_DEVICE_LOST) result.VkCheck("Unable to wait for the end of the commands: the device is not disposed.");
+            _isIdleForDispose = true;
+        }
     }
 
     private void DestroySubmissions()

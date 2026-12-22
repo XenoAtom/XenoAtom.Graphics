@@ -184,8 +184,9 @@ public sealed unsafe class GraphicsManager : GraphicsObject
                     instanceInfo.pNext = &settings;
                 }
 
-                vkCreateInstance(instanceInfo, null, out VkInstance)
+                vkCreateInstance(instanceInfo, null, out var instance)
                     .VkCheck("Unable to create a Vulkan instance.");
+                VkInstance = instance;
             }
 
             if (IsDebugEnabled)

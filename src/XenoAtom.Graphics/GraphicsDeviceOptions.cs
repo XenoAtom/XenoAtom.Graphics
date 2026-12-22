@@ -38,8 +38,8 @@ public struct GraphicsDeviceOptions
     /// the adapter does not support one of them.
     /// </summary>
     /// <remarks>
-    /// Prefer <see cref="RequiredFeatures"/> for what a feature covers. The features of an extension that is a part of Vulkan 1.3 are enabled with it. The other extensions are only
-    /// enabled: the caller also names the extensions that they depend on.
+    /// Prefer <see cref="RequiredFeatures"/> for what a feature covers: the extension of a feature enables this feature too. For an extension that is a part of Vulkan 1.3, only the
+    /// features that Vulkan requires with it are enabled, not its optional ones. The other extensions are only enabled: the caller also names the extensions that they depend on.
     /// </remarks>
     public string[] RequiredExtensions;
 

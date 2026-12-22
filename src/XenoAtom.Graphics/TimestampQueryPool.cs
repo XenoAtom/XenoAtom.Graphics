@@ -20,9 +20,10 @@ public sealed unsafe class TimestampQueryPool : GraphicsDeviceObject
     {
         QueryCount = queryCount;
         var info = new VkQueryPoolCreateInfo { queryType = VK_QUERY_TYPE_TIMESTAMP, queryCount = queryCount };
-        var result = vkCreateQueryPool(device.VkDevice, info, null, out VkQueryPool);
+        var result = vkCreateQueryPool(device.VkDevice, info, null, out var pool);
         if (result != VK_SUCCESS) Dispose();
         result.VkCheck("Unable to create a query pool.");
+        VkQueryPool = pool;
 
         // A query must be reset before its first use
         vkResetQueryPool(device.VkDevice, VkQueryPool, 0, queryCount);

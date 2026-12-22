@@ -78,7 +78,8 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
             var export = new VkExportSemaphoreCreateInfo { pNext = &type };
             if (_exportType is not null) export.handleTypes = GraphicsAdapter.ToVulkan(_exportType.Value);
             var info = new VkSemaphoreCreateInfo { pNext = _exportType is null ? &type : &export };
-            device.CheckDeviceResult(vkCreateSemaphore(device.VkDevice, info, null, out VkSemaphore), "Unable to create a semaphore.");
+            device.CheckDeviceResult(vkCreateSemaphore(device.VkDevice, info, null, out var semaphore), "Unable to create a semaphore.");
+            VkSemaphore = semaphore;
         }
         catch
         {

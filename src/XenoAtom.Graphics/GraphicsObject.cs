@@ -33,6 +33,8 @@ public abstract class GraphicsObject : IDisposable
     /// </summary>
     public void Dispose()
     {
+        if (IsDisposed) return;
+        BeforeDispose();
         if (Interlocked.Exchange(ref _isDisposed, 1) != 0) return;
         OnDispose();
         ReleaseReference();
@@ -70,6 +72,11 @@ public abstract class GraphicsObject : IDisposable
     internal void ThrowIfDisposed()
     {
         if (IsDisposed) ThrowDisposed();
+    }
+
+    // Does what can fail. When it throws, the object is not disposed, and Dispose can be called again. Several threads can call it.
+    private protected virtual void BeforeDispose()
+    {
     }
 
     // Called once, by the thread that disposes the object, before its reference is released
