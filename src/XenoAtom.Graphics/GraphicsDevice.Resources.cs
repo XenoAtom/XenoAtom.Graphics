@@ -206,10 +206,12 @@ public sealed unsafe partial class GraphicsDevice
         if (description.MipLevels > maxMipLevels) throw new GraphicsException($"A texture of this size cannot have more than {maxMipLevels} mip levels.");
         if (description.SampleCount != TextureSampleCount.Count1 && description.MipLevels != 1) throw new GraphicsException("A texture with several samples has only one mip level.");
         if ((description.Usage & (TextureUsage.RenderTarget | TextureUsage.DepthStencil)) != 0
-            && (description.Width > Adapter.Limits.maxFramebufferWidth || description.Height > Adapter.Limits.maxFramebufferHeight || description.ArrayLayers > Adapter.Limits.maxFramebufferLayers))
+            && (description.Width > Adapter.Limits.maxFramebufferWidth || description.Height > Adapter.Limits.maxFramebufferHeight))
         {
-            throw new GraphicsException($"A target cannot be larger than {Adapter.Limits.maxFramebufferWidth}x{Adapter.Limits.maxFramebufferHeight} with {Adapter.Limits.maxFramebufferLayers} array layers.");
+            throw new GraphicsException($"A target cannot be larger than {Adapter.Limits.maxFramebufferWidth}x{Adapter.Limits.maxFramebufferHeight}.");
         }
+        var layers = (ulong)description.ArrayLayers * ((description.Usage & TextureUsage.Cubemap) != 0 ? 6u : 1u);
+        if (layers > Adapter.Limits.maxImageArrayLayers) throw new GraphicsException($"A texture cannot have more than {Adapter.Limits.maxImageArrayLayers} array layers.");
     }
 
     /// <summary>
