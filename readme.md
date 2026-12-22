@@ -6,8 +6,6 @@
 
 It is a fork of the excellent [Veldrid](https://github.com/veldrid/veldrid) library, rewritten for Vulkan 1.3 only with the [XenoAtom.Interop.vulkan](https://github.com/XenoAtom/XenoAtom.Interop/tree/main/src/vulkan) bindings.
 
-> **Note**: This library is still in early development and not yet ready for production use. Its API can change.
-
 ## ✨ Features
 
 - **Modern Vulkan**: dynamic rendering, synchronization2 and timeline semaphores. There is no render pass, fence or image layout to manage.
