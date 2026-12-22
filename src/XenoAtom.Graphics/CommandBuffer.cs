@@ -692,6 +692,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// <param name="bufferOffsetInBytes">The offset of the first byte to write.</param>
     /// <param name="source">The data.</param>
     /// <param name="sizeInBytes">The size of the data.</param>
+    /// <exception cref="ArgumentNullException">The data is null, and its size is not 0.</exception>
     /// <exception cref="GraphicsException">The data does not fit in the buffer, or no recording has begun.</exception>
     /// <exception cref="ObjectDisposedException">The buffer is disposed.</exception>
     /// <remarks>
@@ -707,6 +708,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
                 $"The DeviceBuffer's capacity ({buffer.SizeInBytes}) is not large enough to store the amount of data specified ({sizeInBytes}) at the given offset ({bufferOffsetInBytes}).");
         }
         if (sizeInBytes == 0) return;
+        ArgumentNullException.ThrowIfNull((void*)source, nameof(source));
 
         LeavePass(null);
         _recording!.UpdateBuffer(buffer, bufferOffsetInBytes, (void*)source, sizeInBytes);
@@ -803,7 +805,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// <param name="layerCount">The count of array layers.</param>
     /// <remarks>
     /// The texels are not converted: the formats must have the same size of texel, or of block, and be equal between two depth textures. The regions of compressed textures are made of
-    /// whole blocks, except at the edge of a mip level.
+    /// whole blocks, except at the edge of a mip level. The stencil of a depth texture is not copied, and a 1D texture cannot be copied to a 2D or 3D one, nor the opposite, without a staging one.
     /// </remarks>
     /// <exception cref="GraphicsException">
     /// The region is empty, not in both textures or cuts a block, the regions overlap, the formats or the counts of samples do not allow the copy, or no recording has begun.
@@ -874,6 +876,12 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
         if (source.SampleCount != destination.SampleCount || (source.SampleCount != TextureSampleCount.Count1 && (source.IsStaging || destination.IsStaging)))
         {
             throw new GraphicsException($"A Texture with {source.SampleCount} cannot be copied to one with {destination.SampleCount}, and a staging one must have a single sample.");
+        }
+
+        // Different kinds can only be a 3D texture and the layers of a 2D one
+        if (source.Kind != destination.Kind && !source.IsStaging && !destination.IsStaging && (source.Kind == TextureKind.Texture1D || destination.Kind == TextureKind.Texture1D))
+        {
+            throw new GraphicsException("A 1D Texture cannot be copied to a 2D or 3D one, nor the opposite: copy it to a staging one first.");
         }
 
         var areDepths = ((source.Usage | destination.Usage) & TextureUsage.DepthStencil) != 0 && !source.IsStaging && !destination.IsStaging;

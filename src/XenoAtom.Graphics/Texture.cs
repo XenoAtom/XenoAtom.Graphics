@@ -20,6 +20,8 @@ namespace XenoAtom.Graphics;
 /// </remarks>
 public sealed unsafe partial class Texture : GraphicsDeviceObject, IMappableResource
 {
+    GraphicsDeviceObject IMappableResource.DeviceObject => this;
+
     // An image, or a buffer when the texture is a staging one
     internal readonly VkImage VkImage;
     internal readonly VkBuffer VkStagingBuffer;

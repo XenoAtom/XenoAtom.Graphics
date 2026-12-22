@@ -39,7 +39,7 @@ public sealed unsafe partial class GraphicsDevice
     /// </remarks>
     public MappedResource Map(IMappableResource resource, MapMode mode, uint subresource)
     {
-        ThrowIfCannotUse(resource as GraphicsDeviceObject);
+        ThrowIfCannotUse(resource?.DeviceObject);
         if (resource is DeviceBuffer buffer)
         {
             if ((buffer.Usage & BufferUsage.Dynamic) != BufferUsage.Dynamic
@@ -70,7 +70,7 @@ public sealed unsafe partial class GraphicsDevice
             }
         }
 
-        var mapped = (GraphicsDeviceObject)resource;
+        var mapped = resource.DeviceObject;
         GetMappedRegion(resource, subresource, out var memory, out var layout);
         mapped.AddReference();
         try
@@ -130,7 +130,7 @@ public sealed unsafe partial class GraphicsDevice
     {
         ArgumentNullException.ThrowIfNull(resource);
         ThrowIfDisposed();
-        var mapped = (GraphicsDeviceObject)resource;
+        var mapped = resource.DeviceObject;
         ref var mapCount = ref GetMapCount(resource, subresource);
         var count = Volatile.Read(ref mapCount);
         while (true)
@@ -191,6 +191,7 @@ public sealed unsafe partial class GraphicsDevice
     /// <param name="bufferOffsetInBytes">The offset of the first byte to write.</param>
     /// <param name="source">The data.</param>
     /// <param name="sizeInBytes">The size of the data.</param>
+    /// <exception cref="ArgumentNullException">The data is null, and its size is not 0.</exception>
     /// <exception cref="GraphicsException">The data does not fit in the buffer, or the buffer belongs to another device.</exception>
     /// <exception cref="ObjectDisposedException">The buffer is disposed.</exception>
     /// <remarks>
@@ -206,6 +207,7 @@ public sealed unsafe partial class GraphicsDevice
                 $"The data size given to {nameof(UpdateBuffer)} is too large. The given buffer can only hold {buffer.SizeInBytes} total bytes. The requested update would require {(ulong)bufferOffsetInBytes + sizeInBytes} bytes.");
         }
         if (sizeInBytes == 0) return;
+        ArgumentNullException.ThrowIfNull((void*)source, nameof(source));
 
         if (buffer.IsHostVisible)
         {
@@ -272,6 +274,7 @@ public sealed unsafe partial class GraphicsDevice
     /// <param name="depth">The depth of the region.</param>
     /// <param name="mipLevel">The mip level.</param>
     /// <param name="arrayLayer">The array layer. An element of a cube map has 6 of them.</param>
+    /// <exception cref="ArgumentNullException">The data is null.</exception>
     /// <exception cref="GraphicsException">
     /// The region is empty or not in the texture, the data is too small, or the texture has several samples, is external or belongs to another device.
     /// </exception>
@@ -279,12 +282,14 @@ public sealed unsafe partial class GraphicsDevice
     /// <remarks>
     /// <para>The data is copied before this method returns. The commands submitted before the call do not see it, those submitted after do.</para>
     /// <para>This does not hold for a texture with <see cref="TextureUsage.Staging"/>: it is written at once, also when the GPU uses it.</para>
+    /// <para>The data of a depth texture has only the depth, in 4 bytes per texel for the formats with a stencil: see <see cref="PixelFormat.D32_Float_S8_UInt"/>. The stencil does not change.</para>
     /// </remarks>
     public void UpdateTexture(Texture texture, nint source, uint sizeInBytes, uint x, uint y, uint z, uint width, uint height, uint depth, uint mipLevel, uint arrayLayer)
     {
         ThrowIfCannotUse(texture);
         if (texture.IsExternal || texture.Owner is not null) throw new GraphicsException($"An external texture or the image of a swapchain can be updated only while it is acquired: use {nameof(CommandBuffer)}.{nameof(CommandBuffer.CopyTexture)} with a staging texture.");
         ValidateUpdateTextureParameters(texture, sizeInBytes, x, y, z, width, height, depth, mipLevel, arrayLayer);
+        ArgumentNullException.ThrowIfNull((void*)source, nameof(source));
 
         if (texture.IsStaging)
         {

@@ -141,6 +141,178 @@ public class DescriptionTests : GraphicsDeviceTestBase
         Assert.Throws<GraphicsException>(() => device.CreateResourceLayout(new ResourceLayoutDescription(new ResourceLayoutElementDescription("Data", ResourceKind.UniformBuffer, stages))));
     }
 
+    [TestMethod]
+    public void EmptyBuffer_IsRefused() => Assert.Throws<GraphicsException>(() => GD.CreateBuffer(new BufferDescription(0, BufferUsage.VertexBuffer)));
+
+    [TestMethod]
+    public void Commands_OutOfTheirBuffer_AreRefused()
+    {
+        var vertices = GD.CreateBuffer(new BufferDescription(64, BufferUsage.VertexBuffer));
+        var indirect = GD.CreateBuffer(new BufferDescription(64, BufferUsage.IndirectBuffer));
+        using var cb = GD.CreateCommandBuffer();
+        cb.Begin();
+        Assert.Throws<GraphicsException>(() => cb.SetVertexBuffer(0, vertices, 65));
+        Assert.Throws<GraphicsException>(() => cb.CopyBuffer(vertices, 0, vertices, 8, 16));
+        cb.CopyBuffer(vertices, 0, vertices, 16, 16);
+        Assert.Throws<GraphicsException>(() => cb.DispatchIndirect(indirect, 56));
+        Assert.Throws<GraphicsException>(() => cb.DrawIndirect(indirect, 0, 5, 16));
+        Assert.Throws<GraphicsException>(() => cb.DrawIndexedIndirect(indirect, 48, 1, 20));
+        cb.End();
+        GD.Submit(cb);
+    }
+
+    [TestMethod]
+    public void PushConstants_AreGivenToTheShader()
+    {
+        var (pipeline, set, output) = CreatePushConstantPipeline();
+        using var cb = GD.CreateCommandBuffer();
+        cb.Begin();
+        cb.SetPipeline(pipeline);
+        cb.SetComputeResourceSet(0, set);
+        cb.PushConstant(ShaderStages.Compute, new UInt4 { X = 1, Y = 2, Z = 3, W = 4 });
+        cb.PushConstant(ShaderStages.Compute, 20u, 4);
+        cb.Dispatch(1, 1, 1);
+        cb.End();
+        GD.Submit(cb);
+        var readback = GetReadback(output);
+        var values = GD.Map<uint>(readback, MapMode.Read);
+        Assert.AreEqual((1u, 20u, 3u), (values[0], values[1], values[2]));
+        GD.Unmap(readback);
+    }
+
+    [TestMethod]
+    public void PushConstants_OutOfTheirRange_AreRefused()
+    {
+        var (pipeline, _, _) = CreatePushConstantPipeline();
+        using var cb = GD.CreateCommandBuffer();
+        cb.Begin();
+        Assert.Throws<GraphicsException>(() => cb.PushConstant(ShaderStages.Compute, new byte[4]));
+        cb.SetPipeline(pipeline);
+        Assert.Throws<GraphicsException>(() => cb.PushConstant(ShaderStages.Compute, new byte[4], 16));
+        Assert.Throws<GraphicsException>(() => cb.PushConstant(ShaderStages.Compute, new byte[4], 2));
+        Assert.Throws<GraphicsException>(() => cb.PushConstant(ShaderStages.Compute, new byte[3]));
+        Assert.Throws<GraphicsException>(() => cb.PushConstant(ShaderStages.Compute, new byte[0]));
+        Assert.Throws<GraphicsException>(() => cb.PushConstant(ShaderStages.Vertex, new byte[4]));
+        cb.End();
+    }
+
+    [TestMethod]
+    [DataRow(ShaderStages.Compute, 0u, 0u)]
+    [DataRow(ShaderStages.Compute, 0u, 6u)]
+    [DataRow(ShaderStages.Compute, 2u, 4u)]
+    [DataRow(ShaderStages.Compute, 0u, 1u << 20)]
+    [DataRow(ShaderStages.Compute, uint.MaxValue - 3, 8u)]
+    [DataRow(ShaderStages.None, 0u, 4u)]
+    public void PushConstantRange_IsChecked(ShaderStages stages, uint offset, uint size)
+        => Assert.Throws<GraphicsException>(() => CreatePushConstantPipeline(new PushConstantRangeDescription(stages, offset, size)));
+
+    [TestMethod]
+    public void PushConstantRanges_HaveDifferentStages()
+        => Assert.Throws<GraphicsException>(() => CreatePushConstantPipeline(new PushConstantRangeDescription(ShaderStages.Compute, 0, 8), new PushConstantRangeDescription(ShaderStages.Compute | ShaderStages.Vertex, 8, 8)));
+
+    [TestMethod]
+    public void Timestamp_OfADisabledStage_IsRefused()
+    {
+        using var device = GD.Adapter.CreateDevice(new GraphicsDeviceOptions { OptionalFeatures = GraphicsFeatures.None });
+        using var pool = device.CreateTimestampQueryPool(1);
+        using var cb = device.CreateCommandBuffer();
+        cb.Begin();
+        Assert.Throws<GraphicsException>(() => cb.WriteTimestamp(pool, 0, GraphicsPipelineStage.GeometryShader));
+        cb.End();
+    }
+
+    [TestMethod]
+    public void Samplers_OutOfTheLimits_AreRefused()
+    {
+        var sampler = SamplerDescription.Linear;
+        Assert.Throws<GraphicsException>(() => GD.CreateSampler(sampler with { LodBias = 1000 }));
+        Assert.Throws<GraphicsException>(() => GD.CreateSampler(sampler with { LodBias = int.MinValue }));
+        Assert.Throws<GraphicsException>(() => GD.CreateSampler(sampler with { MinimumLod = 2, MaximumLod = 1 }));
+        if ((GD.Features & GraphicsFeatures.SamplerAnisotropy) == 0) return;
+        Assert.Throws<GraphicsException>(() => GD.CreateSampler(sampler with { Filter = SamplerFilter.Anisotropic, MaximumAnisotropy = 0 }));
+        Assert.Throws<GraphicsException>(() => GD.CreateSampler(sampler with { Filter = SamplerFilter.Anisotropic, MaximumAnisotropy = 1000 }));
+    }
+
+    [TestMethod]
+    public void Shaders_ThatAreNotValid_AreRefused()
+    {
+        var code = File.ReadAllBytes(TestShaders.GetPath("Increment", ShaderStages.Compute));
+        Assert.Throws<ArgumentException>(() => GD.CreateShader(new ShaderDescription(ShaderStages.Compute, [])));
+        Assert.Throws<ArgumentException>(() => GD.CreateShader(new ShaderDescription(ShaderStages.Compute, code.AsSpan(0, code.Length - 1))));
+        Assert.Throws<ArgumentException>(() => GD.CreateShader(new ShaderDescription(ShaderStages.Compute, code.AsSpan(4))));
+        Assert.Throws<ArgumentException>(() => GD.CreateShader(new ShaderDescription(ShaderStages.None, code)));
+        Assert.Throws<ArgumentException>(() => GD.CreateShader(new ShaderDescription(ShaderStages.Compute | ShaderStages.Vertex, code)));
+        Assert.Throws<ArgumentException>(() => GD.CreateShader(new ShaderDescription(ShaderStages.Compute, code, ""u8)));
+        Assert.Throws<ArgumentException>(() => GD.CreateShader(new ShaderDescription(ShaderStages.Compute, code, "main\0"u8)));
+    }
+
+    [TestMethod]
+    public void Pipelines_NeedTheirShaders()
+    {
+        var shaders = TestShaders.LoadVertexFragment(GD, "FullScreenUInt");
+        var compute = TestShaders.LoadCompute(GD, "Increment");
+        AssertRefused(shaders[1]);
+        AssertRefused(shaders[0], shaders[0]);
+        AssertRefused(shaders[0], shaders[1], compute);
+        Assert.Throws<GraphicsException>(() => GD.CreateComputePipeline(new ComputePipelineDescription(shaders[0], Array.Empty<ResourceLayout>())));
+
+        void AssertRefused(params Shader[] shaders) => Assert.Throws<GraphicsException>(() => GD.CreateGraphicsPipeline(new GraphicsPipelineDescription(
+            BlendStateDescription.SingleDisabled, DepthStencilStateDescription.Disabled, RasterizerStateDescription.CullNone, PrimitiveTopology.TriangleList,
+            new ShaderSetDescription([], shaders), Array.Empty<ResourceLayout>(), new OutputDescription(null, new OutputAttachmentDescription(PixelFormat.R32_G32_B32_A32_UInt)))));
+    }
+
+    [TestMethod]
+    public void ComputePipeline_WithoutLayouts()
+    {
+        // The shader uses a set: only the checks before Vulkan matter here
+        var layout = CreateOutputLayout();
+        GD.CreateComputePipeline(new ComputePipelineDescription(TestShaders.LoadCompute(GD, "Increment"), layout));
+        Assert.Throws<ArgumentNullException>(() => GD.CreateComputePipeline(default));
+        Assert.Throws<ArgumentException>(() => GD.CreateGraphicsPipeline(default));
+    }
+
+    [TestMethod]
+    public void CopyTexture_Between1DAndAnotherKind_IsRefused()
+    {
+        var line = GD.CreateTexture(TextureDescription.Texture1D(8, 1, 1, Color, TextureUsage.Sampled));
+        var image = GD.CreateTexture(TextureDescription.Texture2D(8, 1, 1, 1, Color, TextureUsage.Sampled));
+        var volume = GD.CreateTexture(TextureDescription.Texture3D(8, 1, 1, 1, Color, TextureUsage.Sampled));
+        using var cb = GD.CreateCommandBuffer();
+        cb.Begin();
+        Assert.Throws<GraphicsException>(() => cb.CopyTexture(line, image));
+        Assert.Throws<GraphicsException>(() => cb.CopyTexture(image, line));
+        Assert.Throws<GraphicsException>(() => cb.CopyTexture(line, volume));
+        cb.CopyTexture(image, volume);
+        cb.End();
+        GD.Submit(cb);
+    }
+
+    [TestMethod]
+    public void Updates_FromNull_AreRefused()
+    {
+        var buffer = GD.CreateBuffer(new BufferDescription(16, BufferUsage.VertexBuffer));
+        var texture = GD.CreateTexture(TextureDescription.Texture2D(2, 2, 1, 1, Color, TextureUsage.Sampled));
+        Assert.Throws<ArgumentNullException>(() => GD.UpdateBuffer(buffer, 0, (nint)0, 16));
+        Assert.Throws<ArgumentNullException>(() => GD.UpdateTexture(texture, (nint)0, 16, 0, 0, 0, 2, 2, 1, 0, 0));
+        using var cb = GD.CreateCommandBuffer();
+        cb.Begin();
+        Assert.Throws<ArgumentNullException>(() => cb.UpdateBuffer(buffer, 0, (nint)0, 16));
+        cb.UpdateBuffer(buffer, 0, (nint)0, 0);
+        cb.End();
+    }
+
+    [TestMethod]
+    public void SizeOfACompressedFormat_Throws() => Assert.Throws<GraphicsException>(() => FormatSizeHelpers.GetSizeInBytes(PixelFormat.BC1_Rgba_UNorm));
+
+    [TestMethod]
+    public void WindowHandles_CannotBeNull()
+    {
+        Assert.Throws<ArgumentException>(() => SwapchainSource.CreateXlib(0, 1));
+        Assert.Throws<ArgumentException>(() => SwapchainSource.CreateXlib(1, 0));
+        Assert.Throws<ArgumentException>(() => SwapchainSource.CreateWayland(0, 1));
+        Assert.Throws<ArgumentException>(() => SwapchainSource.CreateWayland(1, 0));
+    }
+
     private void CreatePipeline(VertexLayoutDescription vertexLayout)
     {
         var layout = GD.CreateResourceLayout(new ResourceLayoutDescription(

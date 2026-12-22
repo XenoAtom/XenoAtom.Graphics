@@ -30,20 +30,34 @@ namespace XenoAtom.Graphics
         /// <summary>
         /// Creates a new SwapchainSource from the given Xlib information.
         /// </summary>
-        /// <param name="display">An Xlib Display.</param>
-        /// <param name="window">An Xlib Window.</param>
+        /// <param name="display">An Xlib Display. It must stay open as long as the swapchain, and as the device when <see cref="SurfaceSwapchain.IsWindowInUse"/> stays <c>true</c>.</param>
+        /// <param name="window">An Xlib Window, with the same lifetime.</param>
         /// <returns>A new SwapchainSource which can be used to create a <see cref="Swapchain"/> for the given Xlib window.
         /// </returns>
-        public static SwapchainSource CreateXlib(IntPtr display, IntPtr window) => new XlibSwapchainSource(display, window);
+        /// <remarks>The driver uses the display in the threads that use the swapchain, and can use it in threads of its own: call <c>XInitThreads</c> before any other function of Xlib.</remarks>
+        /// <exception cref="ArgumentException">A handle is 0.</exception>
+        public static SwapchainSource CreateXlib(IntPtr display, IntPtr window)
+        {
+            if (display == 0) throw new ArgumentException("The display cannot be 0.", nameof(display));
+            if (window == 0) throw new ArgumentException("The window cannot be 0.", nameof(window));
+            return new XlibSwapchainSource(display, window);
+        }
 
         /// <summary>
         /// Creates a new SwapchainSource from the given Wayland information.
         /// </summary>
-        /// <param name="display">The Wayland display proxy.</param>
-        /// <param name="surface">The Wayland surface proxy to map.</param>
+        /// <param name="display">The Wayland display proxy. It must stay connected as long as the swapchain, and as the device when <see cref="SurfaceSwapchain.IsWindowInUse"/> stays <c>true</c>.</param>
+        /// <param name="surface">The Wayland surface proxy to map, with the same lifetime.</param>
         /// <returns>A new SwapchainSource which can be used to create a <see cref="Swapchain"/> for the given Wayland surface.
         /// </returns>
-        public static SwapchainSource CreateWayland(IntPtr display, IntPtr surface) => new WaylandSwapchainSource(display, surface);
+        /// <remarks>A Wayland surface has no size of its own: the swapchain gives it the size of its images.</remarks>
+        /// <exception cref="ArgumentException">A handle is 0.</exception>
+        public static SwapchainSource CreateWayland(IntPtr display, IntPtr surface)
+        {
+            if (display == 0) throw new ArgumentException("The display cannot be 0.", nameof(display));
+            if (surface == 0) throw new ArgumentException("The surface cannot be 0.", nameof(surface));
+            return new WaylandSwapchainSource(display, surface);
+        }
 
         /// <summary>
         /// Creates a new SwapchainSource that is not shown anywhere (<c>VK_EXT_headless_surface</c>), to test the presentation without a window system.

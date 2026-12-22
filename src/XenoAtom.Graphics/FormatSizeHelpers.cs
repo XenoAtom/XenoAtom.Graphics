@@ -1,6 +1,4 @@
-﻿using System.Diagnostics;
-
-namespace XenoAtom.Graphics
+﻿namespace XenoAtom.Graphics
 {
     /// <summary>
     /// Gets the size of the elements of the formats.
@@ -8,13 +6,12 @@ namespace XenoAtom.Graphics
     public static class FormatSizeHelpers
     {
         /// <summary>
-        /// Given a pixel format, returns the number of bytes required to store
-        /// a single pixel.
-        /// Compressed formats may not be used with this method as the number of
-        /// bytes per pixel is variable.
+        /// Gets the size of a pixel of a format that is not compressed. With a stencil, it is the size of the depth and of the stencil,
+        /// but the copies and the updates have only the depth: see <see cref="PixelFormat.D32_Float_S8_UInt"/>.
         /// </summary>
         /// <param name="format">An uncompressed pixel format</param>
         /// <returns>The number of bytes required to store a single pixel in the given format</returns>
+        /// <exception cref="GraphicsException">The format is compressed: its pixels have no size, only its blocks do.</exception>
         public static uint GetSizeInBytes(PixelFormat format)
         {
             switch (format)
@@ -76,25 +73,6 @@ namespace XenoAtom.Graphics
                 case PixelFormat.R32_G32_B32_A32_SInt:
                     return 16;
 
-                case PixelFormat.BC1_Rgb_UNorm:
-                case PixelFormat.BC1_Rgb_UNorm_SRgb:
-                case PixelFormat.BC1_Rgba_UNorm:
-                case PixelFormat.BC1_Rgba_UNorm_SRgb:
-                case PixelFormat.BC2_UNorm:
-                case PixelFormat.BC2_UNorm_SRgb:
-                case PixelFormat.BC3_UNorm:
-                case PixelFormat.BC3_UNorm_SRgb:
-                case PixelFormat.BC4_UNorm:
-                case PixelFormat.BC4_SNorm:
-                case PixelFormat.BC5_UNorm:
-                case PixelFormat.BC5_SNorm:
-                case PixelFormat.BC7_UNorm:
-                case PixelFormat.BC7_UNorm_SRgb:
-                case PixelFormat.ETC2_R8_G8_B8_UNorm:
-                case PixelFormat.ETC2_R8_G8_B8_A1_UNorm:
-                case PixelFormat.ETC2_R8_G8_B8_A8_UNorm:
-                    Debug.Fail("GetSizeInBytes should not be used on a compressed format.");
-                    throw Illegal.Value<PixelFormat>();
                 default: throw Illegal.Value<PixelFormat>();
             }
         }

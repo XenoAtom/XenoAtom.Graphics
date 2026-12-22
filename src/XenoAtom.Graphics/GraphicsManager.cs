@@ -61,9 +61,13 @@ public sealed unsafe class GraphicsManager : GraphicsObject
 
     private GraphicsManager(in GraphicsManagerOptions options)
     {
-        if (vkGetGlobalProcAddr<PFN_vkEnumerateInstanceVersion>().IsNull)
+        // The loader of Vulkan 1.0 does not have this function
+        uint version = VK_API_VERSION_1_0;
+        if (!vkGetGlobalProcAddr<PFN_vkEnumerateInstanceVersion>().IsNull) vkEnumerateInstanceVersion(out version).VkCheck("Unable to get the version of Vulkan.");
+        if (version < VkApiVersion)
         {
-            throw new GraphicsException("Vulkan 1.3 is not supported on this system.");
+            var loaderVersion = new VkVersion(version);
+            throw new GraphicsException($"Vulkan {MinimumApiVersion.Major}.{MinimumApiVersion.Minor} is required, but the loader of this system supports only Vulkan {loaderVersion.Major}.{loaderVersion.Minor}.");
         }
 
         _debugLog = options.Debug ? options.DebugLog : null;
@@ -239,14 +243,14 @@ public sealed unsafe class GraphicsManager : GraphicsObject
     /// <summary>
     /// Creates a new <see cref="GraphicsManager"/> with the default options.
     /// </summary>
-    /// <exception cref="GraphicsException">Vulkan is not available on this system.</exception>
+    /// <exception cref="GraphicsException">Vulkan is not available on this system, or its loader is older than <see cref="MinimumApiVersion"/>.</exception>
     public static GraphicsManager Create() => Create(new());
 
     /// <summary>
     /// Creates a new <see cref="GraphicsManager"/> with the specified options.
     /// </summary>
     /// <param name="options">Options for the graphics manager.</param>
-    /// <exception cref="GraphicsException">Vulkan or a required instance extension is not available on this system.</exception>
+    /// <exception cref="GraphicsException">Vulkan or a required instance extension is not available on this system, or its loader is older than <see cref="MinimumApiVersion"/>.</exception>
     public static GraphicsManager Create(in GraphicsManagerOptions options)
     {
         try

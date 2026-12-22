@@ -1,0 +1,22 @@
+#version 450
+
+layout(push_constant) uniform Values
+{
+    uint First;
+    uint Second;
+    uint Third;
+} values;
+
+layout(set = 0, binding = 0) buffer Output
+{
+    uint Data[];
+};
+
+layout(local_size_x = 1) in;
+
+void main()
+{
+    Data[0] = values.First;
+    Data[1] = values.Second;
+    Data[2] = values.Third;
+}

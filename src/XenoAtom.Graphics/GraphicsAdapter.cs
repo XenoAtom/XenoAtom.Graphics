@@ -47,28 +47,25 @@ public sealed unsafe partial class GraphicsAdapter
         Manager = manager;
         VkPhysicalDevice = physicalDevice;
 
-        var properties = new VkPhysicalDeviceProperties2();
-        vkGetPhysicalDeviceProperties2(physicalDevice, &properties);
-        var version = new VkVersion(properties.properties.apiVersion);
+        vkGetPhysicalDeviceProperties(physicalDevice, out var baseProperties);
+        var version = new VkVersion(baseProperties.apiVersion);
         _apiVersion = new((int)version.Major, (int)version.Minor, (int)version.Patch, 0);
-        var hasMinimumVersion = properties.properties.apiVersion >= GraphicsManager.VkApiVersion;
+        var hasMinimumVersion = baseProperties.apiVersion >= GraphicsManager.VkApiVersion;
+        Limits = baseProperties.limits;
+        vkGetPhysicalDeviceMemoryProperties(physicalDevice, out MemoryProperties);
 
-        var driver = new VkPhysicalDeviceDriverProperties();
-        var id = new VkPhysicalDeviceIDProperties { pNext = &driver };
+        // An older adapter cannot create a device: it is listed with its identity, which exists since Vulkan 1.1
+        var hasIdentity = baseProperties.apiVersion >= VK_API_VERSION_1_1;
+        var properties = new VkPhysicalDeviceProperties2();
+        var id = new VkPhysicalDeviceIDProperties();
         var vulkan11 = new VkPhysicalDeviceVulkan11Properties();
         var vulkan12 = new VkPhysicalDeviceVulkan12Properties { pNext = &vulkan11 };
         var vulkan13 = new VkPhysicalDeviceVulkan13Properties { pNext = &vulkan12 };
-        if (hasMinimumVersion)
+        if (hasIdentity)
         {
-            // The structures of Vulkan 1.1, 1.2 and 1.3 cannot be mixed with the ones they replace: two queries
-            properties.pNext = &vulkan13;
+            properties.pNext = hasMinimumVersion ? &vulkan13 : &id;
             vkGetPhysicalDeviceProperties2(physicalDevice, &properties);
         }
-        properties.pNext = &id;
-        vkGetPhysicalDeviceProperties2(physicalDevice, &properties);
-
-        Limits = properties.properties.limits;
-        vkGetPhysicalDeviceMemoryProperties(physicalDevice, out MemoryProperties);
 
         SubgroupSize = vulkan11.subgroupSize;
         MinSubgroupSize = vulkan13.minSubgroupSize;
@@ -77,16 +74,16 @@ public sealed unsafe partial class GraphicsAdapter
         MaxMemoryAllocationSize = vulkan11.maxMemoryAllocationSize;
         MaxTimelineValueDifference = vulkan12.maxTimelineSemaphoreValueDifference;
 
-        DeviceName = Marshal.PtrToStringUTF8((nint)properties.properties.deviceName)!;
-        DriverName = Marshal.PtrToStringUTF8((nint)driver.driverName)!;
-        DriverInfo = Marshal.PtrToStringUTF8((nint)driver.driverInfo)!;
-        VendorId = properties.properties.vendorID;
-        DeviceId = properties.properties.deviceID;
+        DeviceName = Marshal.PtrToStringUTF8((nint)baseProperties.deviceName)!;
+        DriverName = Marshal.PtrToStringUTF8((nint)vulkan12.driverName)!;
+        DriverInfo = Marshal.PtrToStringUTF8((nint)vulkan12.driverInfo)!;
+        VendorId = baseProperties.vendorID;
+        DeviceId = baseProperties.deviceID;
 
-        var driverVersion = new VkVersion(properties.properties.driverVersion);
+        var driverVersion = new VkVersion(baseProperties.driverVersion);
         _driverVersion = new((int)driverVersion.Major, (int)driverVersion.Minor, (int)driverVersion.Patch, 0);
 
-        Kind = properties.properties.deviceType switch
+        Kind = baseProperties.deviceType switch
         {
             VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU => GraphicsAdapterKind.DiscreteGpu,
             VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU => GraphicsAdapterKind.IntegratedGpu,
@@ -95,10 +92,10 @@ public sealed unsafe partial class GraphicsAdapter
             _ => GraphicsAdapterKind.Other
         };
 
-        _deviceUuid = new Guid(new ReadOnlySpan<byte>(id.deviceUUID, 16), bigEndian: true);
-        _driverUuid = new Guid(new ReadOnlySpan<byte>(id.driverUUID, 16), bigEndian: true);
-        PipelineCacheUuid = new Guid(new ReadOnlySpan<byte>(properties.properties.pipelineCacheUUID, 16), bigEndian: true);
-        DeviceLuid = id.deviceLUIDValid ? *(ulong*)id.deviceLUID : null;
+        _deviceUuid = new Guid(new ReadOnlySpan<byte>(hasMinimumVersion ? vulkan11.deviceUUID : id.deviceUUID, 16), bigEndian: true);
+        _driverUuid = new Guid(new ReadOnlySpan<byte>(hasMinimumVersion ? vulkan11.driverUUID : id.driverUUID, 16), bigEndian: true);
+        PipelineCacheUuid = new Guid(new ReadOnlySpan<byte>(baseProperties.pipelineCacheUUID, 16), bigEndian: true);
+        if (hasMinimumVersion ? vulkan11.deviceLUIDValid : id.deviceLUIDValid) DeviceLuid = *(ulong*)(hasMinimumVersion ? vulkan11.deviceLUID : id.deviceLUID);
 
         vkEnumerateDeviceExtensionProperties(physicalDevice, default, out var extensionCount)
             .VkCheck("Unable to enumerate the device extensions.");
@@ -107,7 +104,7 @@ public sealed unsafe partial class GraphicsAdapter
             .VkCheck("Unable to enumerate the device extensions.");
         _extensions = GraphicsManager.ToNames(extensions);
 
-        if (_extensions.Contains("VK_EXT_physical_device_drm"))
+        if (hasIdentity && _extensions.Contains("VK_EXT_physical_device_drm"))
         {
             var drm = new VkPhysicalDeviceDrmPropertiesEXT();
             properties.pNext = &drm;
@@ -115,6 +112,8 @@ public sealed unsafe partial class GraphicsAdapter
             if (drm.hasPrimary) DrmPrimaryNode = new DrmNode((uint)drm.primaryMajor, (uint)drm.primaryMinor);
             if (drm.hasRender) DrmRenderNode = new DrmNode((uint)drm.renderMajor, (uint)drm.renderMinor);
         }
+
+        if (!hasMinimumVersion) return;
 
         if (_extensions.Contains(VkFeatureSet.VertexAttributeDivisorExtensionName))
         {
@@ -124,8 +123,6 @@ public sealed unsafe partial class GraphicsAdapter
             MaxVertexAttributeDivisor = divisor.maxVertexAttribDivisor;
             SupportsFirstInstanceWithDivisor = divisor.supportsNonZeroFirstInstance;
         }
-
-        if (!hasMinimumVersion) return;
 
         vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, out var familyCount);
         var families = new VkQueueFamilyProperties[familyCount];
@@ -172,12 +169,12 @@ public sealed unsafe partial class GraphicsAdapter
     public string DeviceName { get; }
 
     /// <summary>
-    /// Gets the name of the driver.
+    /// Gets the name of the driver. It is empty when the adapter is older than <see cref="GraphicsManager.MinimumApiVersion"/>.
     /// </summary>
     public string DriverName { get; }
 
     /// <summary>
-    /// Gets information about the driver.
+    /// Gets information about the driver. It is empty when the adapter is older than <see cref="GraphicsManager.MinimumApiVersion"/>.
     /// </summary>
     public string DriverInfo { get; }
 

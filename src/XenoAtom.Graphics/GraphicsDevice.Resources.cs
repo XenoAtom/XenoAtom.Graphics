@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System;
+using System.Buffers.Binary;
 using System.Numerics;
 using XenoAtom.Graphics.Vk;
 using XenoAtom.Interop;
@@ -24,6 +25,7 @@ public sealed unsafe partial class GraphicsDevice
     /// </summary>
     /// <param name="description">The description of the pipeline.</param>
     /// <returns>A new pipeline, to be disposed by the caller.</returns>
+    /// <exception cref="ArgumentException">The array of the shaders or of the vertex layouts is null.</exception>
     /// <exception cref="GraphicsException">The description is not valid or needs a feature that is not enabled, a shader or a layout belongs to another device, or the driver failed.</exception>
     /// <exception cref="ObjectDisposedException">A shader or a layout is disposed.</exception>
     public Pipeline CreateGraphicsPipeline(in GraphicsPipelineDescription description)
@@ -44,29 +46,37 @@ public sealed unsafe partial class GraphicsDevice
             throw new GraphicsException(
                 "RasterizerState.DepthBiasClamp requires GraphicsFeatures.DepthBiasClamp.");
         }
+        if (description.ShaderSet.VertexLayouts is null || description.ShaderSet.Shaders is null) throw new ArgumentException("The shaders and the vertex layouts cannot be null.", nameof(description));
+
         // Without color targets, the pipeline has no blend attachment, whatever the description has
-        if (description.Outputs.ColorAttachments.Length != 0 && description.BlendState.AttachmentStates.Length != description.Outputs.ColorAttachments.Length)
+        var blendAttachments = description.BlendState.AttachmentStates ?? [];
+        if (description.Outputs.ColorAttachments.Length != 0 && blendAttachments.Length != description.Outputs.ColorAttachments.Length)
         {
             throw new GraphicsException(
-                $"BlendState.AttachmentStates must have one element for each color target: it has {description.BlendState.AttachmentStates.Length} of them for {description.Outputs.ColorAttachments.Length} color targets.");
+                $"BlendState.AttachmentStates must have one element for each color target: it has {blendAttachments.Length} of them for {description.Outputs.ColorAttachments.Length} color targets.");
         }
         if ((Features & GraphicsFeatures.IndependentBlend) == 0)
         {
-            if (description.BlendState.AttachmentStates.Length > 0)
+            for (int i = 1; i < blendAttachments.Length; i++)
             {
-                BlendAttachmentDescription attachmentState = description.BlendState.AttachmentStates[0];
-                for (int i = 1; i < description.BlendState.AttachmentStates.Length; i++)
+                if (!blendAttachments[0].Equals(blendAttachments[i]))
                 {
-                    if (!attachmentState.Equals(description.BlendState.AttachmentStates[i]))
-                    {
-                        throw new GraphicsException(
-                            "All members of BlendState.AttachmentStates must be equal when GraphicsFeatures.IndependentBlend is not enabled.");
-                    }
+                    throw new GraphicsException(
+                        "All members of BlendState.AttachmentStates must be equal when GraphicsFeatures.IndependentBlend is not enabled.");
                 }
             }
         }
-        foreach (var shader in description.ShaderSet.Shaders) ThrowIfCannotUse(shader);
-        foreach (var layout in description.ResourceLayouts) ThrowIfCannotUse(layout);
+
+        var stages = ShaderStages.None;
+        foreach (var shader in description.ShaderSet.Shaders)
+        {
+            ThrowIfCannotUse(shader);
+            if (shader.Stage == ShaderStages.Compute || (stages & shader.Stage) != 0) throw new GraphicsException($"A graphics pipeline cannot have a compute shader, nor two shaders of the same stage: {shader.Stage}.");
+            stages |= shader.Stage;
+        }
+        if ((stages & ShaderStages.Vertex) == 0) throw new GraphicsException("A graphics pipeline must have a vertex shader.");
+        ThrowIfInvalidLayout(description.ResourceLayouts, description.PushConstantRanges);
+
         foreach (VertexLayoutDescription layoutDesc in description.ShaderSet.VertexLayouts)
         {
             if (layoutDesc.InstanceStepRate > 1)
@@ -104,13 +114,14 @@ public sealed unsafe partial class GraphicsDevice
     /// <exception cref="ArgumentException">
     /// The requested size of the subgroups is not a power of two between <see cref="GraphicsAdapter.MinSubgroupSize"/> and <see cref="GraphicsAdapter.MaxSubgroupSize"/>.
     /// </exception>
-    /// <exception cref="GraphicsException">The shader or a layout belongs to another device, the adapter cannot choose the size of the subgroups, or the driver failed.</exception>
+    /// <exception cref="GraphicsException">The shader is not a compute one, a range of push constants is not valid, the shader or a layout belongs to another device, the adapter cannot choose the size of the subgroups, or the driver failed.</exception>
     /// <exception cref="ObjectDisposedException">The shader or a layout is disposed.</exception>
     public Pipeline CreateComputePipeline(in ComputePipelineDescription description)
     {
         ThrowIfDisposed();
         ThrowIfCannotUse(description.ComputeShader);
-        foreach (var layout in description.ResourceLayouts) ThrowIfCannotUse(layout);
+        if (description.ComputeShader.Stage != ShaderStages.Compute) throw new GraphicsException($"The shader of a compute pipeline cannot be a {description.ComputeShader.Stage} one.");
+        ThrowIfInvalidLayout(description.ResourceLayouts, description.PushConstantRanges);
         if (description.RequestedSubgroupSize is not 0 and var subgroupSize)
         {
             if (!uint.IsPow2(subgroupSize) || subgroupSize < Adapter.MinSubgroupSize || subgroupSize > Adapter.MaxSubgroupSize)
@@ -121,6 +132,25 @@ public sealed unsafe partial class GraphicsDevice
         }
 
         return OnCreated(new Pipeline(this, description));
+    }
+
+    // Checks what the draws and the dispatches give to the shaders
+    private void ThrowIfInvalidLayout(ResourceLayout[]? resourceLayouts, PushConstantRangeDescription[]? pushConstantRanges)
+    {
+        foreach (var layout in resourceLayouts ?? []) ThrowIfCannotUse(layout);
+
+        var maxSize = Adapter.Limits.maxPushConstantsSize;
+        var stages = ShaderStages.None;
+        foreach (var range in pushConstantRanges ?? [])
+        {
+            if (range.Size == 0 || range.Size % 4 != 0 || range.Offset % 4 != 0 || (ulong)range.Offset + range.Size > maxSize)
+            {
+                throw new GraphicsException($"The push constants at the offset {range.Offset} with a size of {range.Size} bytes must be aligned to 4 bytes, not be empty, and end before {maxSize} bytes.");
+            }
+            if (VkFormats.VdToVkPipelineStages(range.ShaderStage, Features) == 0) throw new GraphicsException($"The push constants must be visible by a shader stage that is enabled on the device: they have {nameof(ShaderStages)}.{range.ShaderStage}.");
+            if ((stages & range.ShaderStage) != 0) throw new GraphicsException($"A shader stage can have a single range of push constants: {stages & range.ShaderStage} has several of them.");
+            stages |= range.ShaderStage;
+        }
     }
 
     /// <summary>
@@ -336,6 +366,7 @@ public sealed unsafe partial class GraphicsDevice
     public DeviceBuffer CreateBuffer(in BufferDescription description)
     {
         ThrowIfDisposed();
+        if (description.SizeInBytes == 0) throw new GraphicsException("The size of a buffer cannot be 0.");
         BufferUsage usage = description.Usage;
         if ((usage & BufferUsage.StructuredBufferReadWrite) != 0 && (usage & BufferUsage.Dynamic) != 0)
         {
@@ -359,7 +390,7 @@ public sealed unsafe partial class GraphicsDevice
     /// </summary>
     /// <param name="description">The description of the sampler.</param>
     /// <returns>A new sampler, to be disposed by the caller.</returns>
-    /// <exception cref="GraphicsException">The description needs a feature that is not enabled, or the driver failed.</exception>
+    /// <exception cref="GraphicsException">The description needs a feature that is not enabled or is out of the limits of the adapter, or the driver failed.</exception>
     public Sampler CreateSampler(in SamplerDescription description)
     {
         ThrowIfDisposed();
@@ -368,6 +399,13 @@ public sealed unsafe partial class GraphicsDevice
             throw new GraphicsException(
                 "SamplerFilter.Anisotropic requires GraphicsFeatures.SamplerAnisotropy.");
         }
+        ref readonly var limits = ref Adapter.Limits;
+        if (description.Filter == SamplerFilter.Anisotropic && (description.MaximumAnisotropy < 1 || description.MaximumAnisotropy > limits.maxSamplerAnisotropy))
+        {
+            throw new GraphicsException($"The maximum anisotropy of a sampler must be between 1 and {limits.maxSamplerAnisotropy}: it is {description.MaximumAnisotropy}.");
+        }
+        if (description.MinimumLod > description.MaximumLod) throw new GraphicsException($"The minimum level of detail of a sampler ({description.MinimumLod}) cannot be above the maximum one ({description.MaximumLod}).");
+        if (Math.Abs((double)description.LodBias) > limits.maxSamplerLodBias) throw new GraphicsException($"The bias of a sampler must be between -{limits.maxSamplerLodBias} and {limits.maxSamplerLodBias}: it is {description.LodBias}.");
 
         return OnCreated(new Sampler(this, description));
     }
@@ -377,6 +415,7 @@ public sealed unsafe partial class GraphicsDevice
     /// </summary>
     /// <param name="description">The description of the shader.</param>
     /// <returns>A new shader, to be disposed by the caller.</returns>
+    /// <exception cref="ArgumentException">There is not a single stage, the code is not SPIR-V, or the name of the entry point is empty.</exception>
     /// <exception cref="GraphicsException">The stage needs a feature that is not enabled, or the driver failed.</exception>
     public Shader CreateShader(in ShaderDescription description)
     {
@@ -385,6 +424,17 @@ public sealed unsafe partial class GraphicsDevice
         {
             throw new GraphicsException("Geometry shaders require GraphicsFeatures.GeometryShader.");
         }
+        if (description.Stage is not (ShaderStages.Vertex or ShaderStages.Geometry or ShaderStages.Fragment or ShaderStages.Compute))
+        {
+            throw new ArgumentException($"A shader must have a single stage: it has {nameof(ShaderStages)}.{description.Stage}.", nameof(description));
+        }
+        const uint SpirvMagic = 0x07230203;
+        if (description.ShaderBytes.Length % 4 != 0 || !BinaryPrimitives.TryReadUInt32LittleEndian(description.ShaderBytes, out var magic) || magic != SpirvMagic)
+        {
+            throw new ArgumentException("The code of a shader must be SPIR-V.", nameof(description));
+        }
+        var entryPoint = description.EntryPoint.Bytes;
+        if (entryPoint.IsEmpty || entryPoint.Contains((byte)0)) throw new ArgumentException("The name of the entry point of a shader cannot be empty, nor contain a zero.", nameof(description));
 
         return OnCreated(new Shader(this, description));
     }

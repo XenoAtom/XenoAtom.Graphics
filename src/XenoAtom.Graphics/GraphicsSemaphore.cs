@@ -69,6 +69,9 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     private SubmissionState _state;
     private bool _isWin32HandleExported;
     private bool _isImported;
+
+    // The last kind of handle that the driver can import in this semaphore
+    private ExternalSemaphoreHandleType? _importableType;
     private int _hostWaitCount;
 
     // The values that the pending submissions will set in a timeline semaphore, in increasing order. It can also contain values that are already reached.
@@ -304,7 +307,7 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     /// A submission that uses the semaphore is not completed, a thread waits for it, or a sync file is imported in a semaphore that is a timeline one, is already signaled or is shared by
     /// an opaque handle.
     /// </exception>
-    /// <exception cref="GraphicsException">The feature that the handle requires is not enabled, or the driver failed.</exception>
+    /// <exception cref="GraphicsException">The feature that the handle requires is not enabled, the adapter cannot import it in this kind of semaphore, or the driver failed.</exception>
     /// <exception cref="ObjectDisposedException">The semaphore is disposed.</exception>
     public void ImportHandle(ExternalSemaphoreHandleType handleType, nint handle)
     {
@@ -319,6 +322,11 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
             lock (Device.QueueLock)
             {
                 ThrowIfFaulted();
+                if (_importableType != handleType)
+                {
+                    if (!Device.Adapter.GetExternalSemaphoreProperties(Kind, handleType).IsImportable) throw new GraphicsException($"The adapter cannot import {nameof(ExternalSemaphoreHandleType)}.{handleType} in a {Kind} semaphore.");
+                    _importableType = handleType;
+                }
                 if (!Device.IsCompleted(_state.LastSubmission)) throw new InvalidOperationException("A submission that uses the semaphore is not completed.");
                 if (_hostWaitCount != 0) throw new InvalidOperationException("A thread waits for the semaphore.");
 

@@ -22,6 +22,8 @@ public sealed unsafe class DeviceBuffer : GraphicsDeviceObject, IMappableResourc
     // The count of the maps without their unmap: each one has a reference
     internal int MapCount;
 
+    GraphicsDeviceObject IMappableResource.DeviceObject => this;
+
     internal DeviceBuffer(GraphicsDevice device, in BufferDescription description) : base(device)
     {
         SizeInBytes = description.SizeInBytes;
