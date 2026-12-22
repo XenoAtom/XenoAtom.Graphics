@@ -49,8 +49,11 @@ public struct GraphicsManagerOptions
     public bool Debug;
 
     /// <summary>
-    /// Receives the messages when <see cref="Debug"/> is <c>true</c>. It can be called from any thread that uses the library. The default writes to the console.
+    /// Receives the messages when <see cref="Debug"/> is <c>true</c>. The default writes to the console.
     /// </summary>
+    /// <remarks>
+    /// It is called from any thread that uses the library, in the middle of a call to Vulkan: it must not use the library, nor wait for a thread that does. Its exceptions are ignored.
+    /// </remarks>
     public DebugLogDelegate DebugLog;
 
     /// <summary>

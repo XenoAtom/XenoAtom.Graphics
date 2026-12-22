@@ -38,7 +38,7 @@ namespace XenoAtom.Graphics.Utilities
                 disposables = _disposables.ToArray();
                 _disposables.Clear();
             }
-            List<Exception>? exceptions = null;
+            List<Exception> exceptions = null;
             foreach (var disposable in disposables)
             {
                 try

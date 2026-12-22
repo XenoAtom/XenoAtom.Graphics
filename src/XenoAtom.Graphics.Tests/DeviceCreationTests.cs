@@ -137,6 +137,24 @@ public class DeviceCreationTests
     }
 
     [TestMethod]
+    public void DebugLog_ExceptionsAreContained()
+    {
+        var count = 0;
+        using var manager = GraphicsManager.Create(new GraphicsManagerOptions(true)
+        {
+            DebugLog = (_, _, _) =>
+            {
+                Interlocked.Increment(ref count);
+                throw new InvalidOperationException("The callback fails");
+            },
+            DebugLogLevel = DebugLogLevel.Verbose | DebugLogLevel.Info | DebugLogLevel.Warning | DebugLogLevel.Error
+        });
+        using var device = manager.GetBestAdapter().CreateDevice();
+        device.WaitForIdle();
+        if (count == 0) Assert.Inconclusive("The driver has logged nothing.");
+    }
+
+    [TestMethod]
     public void Device_KeepsInstanceAliveAfterDisposeOfManager()
     {
         var manager = GraphicsManager.Create();

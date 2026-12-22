@@ -423,7 +423,14 @@ public sealed unsafe class GraphicsManager : GraphicsObject
                 message = $"({pCallbackData->pObjects[0].objectType}) {message}";
             }
 
-            debugLog(level, kind, message);
+            try
+            {
+                debugLog(level, kind, message);
+            }
+            catch
+            {
+                // An exception cannot go through the native code that called this method
+            }
         }
 
         return VK_FALSE;
