@@ -372,6 +372,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     {
         EnsureCanUse(texture);
         if (!texture.IsStaging && FormatHelpers.IsCompressedFormat(texture.Format)) throw new GraphicsException("A texture with a compressed format cannot be cleared.");
+        EnsureTransfer(texture, TextureUsage.TransferDestination);
         LeavePass(texture);
         _recording!.ClearTexture(texture);
     }
@@ -601,6 +602,8 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
         {
             throw new GraphicsException($"A depth texture cannot be resolved with {nameof(ResolveTexture)}.");
         }
+        EnsureTransfer(source, TextureUsage.TransferSource);
+        EnsureTransfer(destination, TextureUsage.TransferDestination);
         LeavePass(source, destination);
         _recording!.ResolveTexture(source, destination);
     }
@@ -766,11 +769,19 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
         ValidateCopyRegion(source, "source", srcX, srcY, srcZ, srcMipLevel, srcBaseArrayLayer, width, height, depth, layerCount);
         ValidateCopyRegion(destination, "destination", dstX, dstY, dstZ, dstMipLevel, dstBaseArrayLayer, width, height, depth, layerCount);
 
+        EnsureTransfer(source, TextureUsage.TransferSource);
+        EnsureTransfer(destination, TextureUsage.TransferDestination);
         LeavePass(source, destination);
         _recording!.CopyTexture(
             source, srcX, srcY, srcZ, srcMipLevel, srcBaseArrayLayer,
             destination, dstX, dstY, dstZ, dstMipLevel, dstBaseArrayLayer,
             width, height, depth, layerCount);
+    }
+
+    // It is implied for the textures that are not shared
+    private static void EnsureTransfer(Texture texture, TextureUsage usage)
+    {
+        if (texture.IsExternal && (texture.Usage & usage) != usage) throw new GraphicsException($"This command requires an external texture created with {nameof(TextureUsage)}.{usage}.");
     }
 
     private static bool HaveSameShape(Texture source, Texture destination)
@@ -805,6 +816,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
         }
         if (texture.MipLevels <= 1) return;
 
+        EnsureTransfer(texture, TextureUsage.TransferSource | TextureUsage.TransferDestination);
         LeavePass(texture);
         _recording!.GenerateMipmaps(texture);
     }

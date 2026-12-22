@@ -213,7 +213,7 @@ public sealed unsafe partial class GraphicsDevice
     /// <param name="depth">The depth of the region.</param>
     /// <param name="mipLevel">The mip level.</param>
     /// <param name="arrayLayer">The array layer. An element of a cube map has 6 of them.</param>
-    /// <exception cref="GraphicsException">The region is not in the texture, or the data is too small.</exception>
+    /// <exception cref="GraphicsException">The region is not in the texture, the data is too small, or the texture is external.</exception>
     /// <exception cref="ObjectDisposedException">The texture is disposed.</exception>
     /// <remarks>
     /// <para>The data is copied before this method returns. The commands submitted before the call do not see it, those submitted after do.</para>
@@ -223,6 +223,7 @@ public sealed unsafe partial class GraphicsDevice
     {
         ArgumentNullException.ThrowIfNull(texture);
         texture.ThrowIfDisposed();
+        if (texture.IsExternal) throw new GraphicsException($"An external texture can be updated only while it is acquired: use {nameof(CommandBuffer)}.{nameof(CommandBuffer.CopyTexture)} with a staging texture.");
         ValidateUpdateTextureParameters(texture, sizeInBytes, x, y, z, width, height, depth, mipLevel, arrayLayer);
 
         if (texture.IsStaging)

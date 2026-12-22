@@ -93,6 +93,70 @@ internal sealed unsafe partial class CommandRecording
     }
 
     /// <summary>
+    /// Moves external textures from their state outside to the one they have between the command buffers, or the reverse.
+    /// </summary>
+    public void TransferTextures(ReadOnlySpan<ExternalTextureTransfer> transfers, bool isAcquire)
+    {
+        foreach (ref readonly var transfer in transfers)
+        {
+            var texture = transfer.Texture ?? throw new ArgumentException("A transfer has no texture.", nameof(transfers));
+            if (texture.Device != _device) throw new GraphicsException("A texture can be used only by the device that created it.");
+            if (!texture.IsExternal) throw new GraphicsException("Only an external texture can be acquired or released.");
+            texture.ThrowIfDisposed();
+            var count = Resources.ResourceCount;
+            Resources.Retain(texture);
+            if (Resources.ResourceCount == count) throw new GraphicsException("A texture is acquired or released twice by a submission.");
+
+            var outsideLayout = ToVulkan(transfer.State.Layout);
+            if (outsideLayout == VK_IMAGE_LAYOUT_UNDEFINED && !isAcquire) throw new GraphicsException("A texture cannot be released in an undefined layout.");
+
+            // The owner does not matter when the content is not kept
+            var owner = outsideLayout == VK_IMAGE_LAYOUT_UNDEFINED ? ExternalTextureOwner.None : transfer.State.Owner;
+            var outsideFamily = owner switch
+            {
+                ExternalTextureOwner.None => VK_QUEUE_FAMILY_IGNORED,
+                ExternalTextureOwner.External => VK_QUEUE_FAMILY_EXTERNAL,
+                ExternalTextureOwner.Foreign => (_device.Features & GraphicsFeatures.ForeignQueueFamily) != 0 ? VK_QUEUE_FAMILY_FOREIGN_EXT
+                    : throw new GraphicsException($"{nameof(ExternalTextureOwner)}.{nameof(ExternalTextureOwner.Foreign)} requires {nameof(GraphicsFeatures)}.{nameof(GraphicsFeatures.ForeignQueueFamily)}."),
+                _ => throw new ArgumentOutOfRangeException(nameof(transfers), owner, "Unknown owner.")
+            };
+            var family = owner == ExternalTextureOwner.None ? VK_QUEUE_FAMILY_IGNORED : _device.QueueFamilyIndex;
+
+            // The accesses of the outside are ordered by the semaphores
+            const VkAccessFlags2 AllAccess = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+            var outsideAccess = owner == ExternalTextureOwner.None ? AllAccess : 0;
+            var image = texture.Tracking!;
+            Resources.Barriers.AddImage(new VkImageMemoryBarrier2
+            {
+                srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                srcAccessMask = isAcquire ? outsideAccess : AllAccess,
+                dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                dstAccessMask = isAcquire ? AllAccess : outsideAccess,
+                oldLayout = isAcquire ? outsideLayout : image.RestingLayout,
+                newLayout = isAcquire ? image.RestingLayout : outsideLayout,
+                srcQueueFamilyIndex = isAcquire ? outsideFamily : family,
+                dstQueueFamilyIndex = isAcquire ? family : outsideFamily,
+                image = image.Image,
+                subresourceRange = new VkImageSubresourceRange { aspectMask = image.Aspect, levelCount = image.MipLevels, layerCount = image.Layers }
+            });
+        }
+        FlushBarriers();
+    }
+
+    private VkImageLayout ToVulkan(TextureLayout layout) => layout switch
+    {
+        TextureLayout.Undefined => VK_IMAGE_LAYOUT_UNDEFINED,
+        TextureLayout.General => VK_IMAGE_LAYOUT_GENERAL,
+        TextureLayout.ColorAttachment => VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        TextureLayout.ShaderReadOnly => VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        TextureLayout.TransferSource => VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        TextureLayout.TransferDestination => VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        TextureLayout.PresentSource when (_device.Features & GraphicsFeatures.Presentation) != 0 => VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+        TextureLayout.PresentSource => throw new GraphicsException($"{nameof(TextureLayout)}.{nameof(TextureLayout.PresentSource)} requires {nameof(GraphicsFeatures)}.{nameof(GraphicsFeatures.Presentation)}."),
+        _ => throw new ArgumentOutOfRangeException(nameof(layout), layout, null)
+    };
+
+    /// <summary>
     /// Gets memory for data that the commands of this recording copy.
     /// </summary>
     public byte* AllocateUpload(uint size, uint alignment, out VkBuffer buffer, out uint offset)

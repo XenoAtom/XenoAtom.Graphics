@@ -204,6 +204,24 @@ internal sealed unsafe class VkMemoryAllocator : IDisposable
         return allocation;
     }
 
+    /// <summary>
+    /// Allocates memory shared with the outside, for one image. It is not bound, and the CPU cannot access it. When it throws, the driver has not taken the imported handle.
+    /// </summary>
+    /// <param name="dedicatedImage">The image to which the memory is dedicated, or the default value when it was exported without being dedicated.</param>
+    /// <param name="size">The size of the memory.</param>
+    /// <param name="typeBits">The memory types that are possible, for the image and for the handle.</param>
+    /// <param name="external">The structure that describes the import or the export.</param>
+    public VkMemoryAllocation AllocateExternal(VkImage dedicatedImage, ulong size, uint typeBits, void* external)
+    {
+        var dedicatedInfo = new VkMemoryDedicatedAllocateInfo { pNext = external, image = dedicatedImage };
+        var next = dedicatedImage == default ? external : &dedicatedInfo;
+        for (; TryFindMemoryType(typeBits, VkMemoryKind.Device, out var typeIndex); typeBits &= ~(1u << (int)typeIndex))
+        {
+            if (TryAllocateBlock(typeIndex, size, next, ignoreBudget: true, isMapped: false, out var allocation)) return allocation;
+        }
+        throw new GraphicsException($"Unable to allocate {size} bytes of external memory: no memory type is good for both the image and the handle, or there is not enough memory.");
+    }
+
     public void Free(in VkMemoryAllocation allocation)
     {
         var block = allocation.Block;
@@ -356,8 +374,12 @@ internal sealed unsafe class VkMemoryAllocator : IDisposable
     }
 
     private bool TryAllocateDedicated(uint typeIndex, ulong size, VkMemoryDedicatedAllocateInfo dedicatedInfo, bool ignoreBudget, out VkMemoryAllocation allocation)
+        => TryAllocateBlock(typeIndex, size, &dedicatedInfo, ignoreBudget, isMapped: true, out allocation);
+
+    // Allocates a block for a single resource
+    private bool TryAllocateBlock(uint typeIndex, ulong size, void* pNext, bool ignoreBudget, bool isMapped, out VkMemoryAllocation allocation)
     {
-        if (!TryCreateBlock(typeIndex, size, &dedicatedInfo, ignoreBudget, null, out var block))
+        if (!TryCreateBlock(typeIndex, size, pNext, ignoreBudget, null, out var block, isMapped))
         {
             allocation = default;
             return false;
@@ -369,7 +391,7 @@ internal sealed unsafe class VkMemoryAllocator : IDisposable
         return true;
     }
 
-    private bool TryCreateBlock(uint typeIndex, ulong size, void* pNext, bool ignoreBudget, VkMemoryPool? pool, out VkMemoryBlock block)
+    private bool TryCreateBlock(uint typeIndex, ulong size, void* pNext, bool ignoreBudget, VkMemoryPool? pool, out VkMemoryBlock block, bool isMapped = true)
     {
         block = null!;
         if (size > _maxAllocationSize) return false;
@@ -393,7 +415,7 @@ internal sealed unsafe class VkMemoryAllocator : IDisposable
 
         var flags = GetFlags(typeIndex);
         void* mappedPointer = null;
-        if ((flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0)
+        if (isMapped && (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0)
         {
             result = vkMapMemory(_device, memory, 0, VK_WHOLE_SIZE, default, &mappedPointer);
             if (result != VK_SUCCESS)

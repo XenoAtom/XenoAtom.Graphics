@@ -139,9 +139,30 @@ public enum GraphicsFeatures : ulong
     /// </summary>
     RobustImageAccess = 1UL << 36,
 
+    /// <summary>Import and export of the memory of textures as opaque file descriptors (<c>VK_KHR_external_memory_fd</c>).</summary>
+    ExternalMemoryFd = 1UL << 37,
+
+    /// <summary>Import and export of the memory of textures as Linux dma-bufs (<c>VK_EXT_external_memory_dma_buf</c>).</summary>
+    ExternalMemoryDmaBuf = 1UL << 38,
+
+    /// <summary>Import and export of the memory of textures as opaque Windows handles (<c>VK_KHR_external_memory_win32</c>).</summary>
+    ExternalMemoryWin32 = 1UL << 39,
+
+    /// <summary>Textures whose memory has the layout of a DRM format modifier (<c>VK_EXT_image_drm_format_modifier</c>).</summary>
+    DrmFormatModifier = 1UL << 40,
+
+    /// <summary>Import and export of semaphores as opaque file descriptors and sync files (<c>VK_KHR_external_semaphore_fd</c>).</summary>
+    ExternalSemaphoreFd = 1UL << 41,
+
+    /// <summary>Import and export of semaphores as opaque Windows handles (<c>VK_KHR_external_semaphore_win32</c>).</summary>
+    ExternalSemaphoreWin32 = 1UL << 42,
+
+    /// <summary><see cref="ExternalTextureOwner.Foreign"/>: textures shared with something else than Vulkan (<c>VK_EXT_queue_family_foreign</c>).</summary>
+    ForeignQueueFamily = 1UL << 43,
+
     /// <summary>
     /// The features enabled by default when the adapter supports them: all the ones that cost nothing when they are not used, that is, all but
     /// <see cref="RobustBufferAccess"/> and <see cref="RobustImageAccess"/>.
     /// </summary>
-    Default = (1UL << 35) - 1
+    Default = ((1UL << 44) - 1) & ~(RobustBufferAccess | RobustImageAccess)
 }

@@ -81,11 +81,12 @@ namespace XenoAtom.Graphics.Vk
             }
         }
 
-        internal static VkImageUsageFlags VdToVkTextureUsage(TextureUsage vdUsage)
+        internal static VkImageUsageFlags VdToVkTextureUsage(TextureUsage vdUsage, bool isExternal = false)
         {
-            VkImageUsageFlags vkUsage = (VkImageUsageFlags)0;
-
-            vkUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            // Always possible with an ordinary texture, so that the library can initialize and update it. An external one must ask for it: it can restrict its layout.
+            var vkUsage = isExternal ? 0 : VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            if ((vdUsage & TextureUsage.TransferSource) != 0) vkUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            if ((vdUsage & TextureUsage.TransferDestination) != 0) vkUsage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
             bool isDepthStencil = (vdUsage & TextureUsage.DepthStencil) == TextureUsage.DepthStencil;
             if ((vdUsage & TextureUsage.Sampled) == TextureUsage.Sampled)
             {

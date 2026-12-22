@@ -83,8 +83,8 @@ public sealed unsafe class VulkanDeviceInfo
     {
         GetTracking(texture);
         vkFormat = (uint)texture.VkFormat;
-        vkImageUsageFlags = (uint)VkFormats.VdToVkTextureUsage(texture.Usage);
-        vkImageTiling = (uint)VK_IMAGE_TILING_OPTIMAL;
+        vkImageUsageFlags = (uint)texture.VkUsage;
+        vkImageTiling = (uint)texture.VkTiling;
     }
 
     private static TrackedImage GetTracking(Texture texture)

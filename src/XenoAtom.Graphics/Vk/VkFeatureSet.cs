@@ -40,7 +40,7 @@ internal unsafe struct VkFeatureSet
         for (var bits = (ulong)(GraphicsFeatures.Default | GraphicsFeatures.RobustBufferAccess | GraphicsFeatures.RobustImageAccess); bits != 0; bits &= bits - 1)
         {
             var feature = (GraphicsFeatures)(1UL << BitOperations.TrailingZeroCount(bits));
-            if (GetRequiredExtension(feature) is not { } extension || supportsExtension(extension))
+            if (AreSupported(GetRequiredExtensions(feature), supportsExtension))
             {
                 candidates |= feature;
             }
@@ -99,15 +99,31 @@ internal unsafe struct VkFeatureSet
     }
 
     /// <summary>
-    /// Gets the device extension that a feature needs, or null.
+    /// Gets the device extensions that a feature needs. May be empty.
     /// </summary>
-    public static string? GetRequiredExtension(GraphicsFeatures feature) => feature switch
+    public static string[] GetRequiredExtensions(GraphicsFeatures feature) => feature switch
     {
-        GraphicsFeatures.ShaderSubgroupRotate => "VK_KHR_shader_subgroup_rotate",
-        GraphicsFeatures.WorkgroupMemoryExplicitLayout => "VK_KHR_workgroup_memory_explicit_layout",
-        GraphicsFeatures.Presentation => "VK_KHR_swapchain",
-        _ => null
+        GraphicsFeatures.ShaderSubgroupRotate => ["VK_KHR_shader_subgroup_rotate"],
+        GraphicsFeatures.WorkgroupMemoryExplicitLayout => ["VK_KHR_workgroup_memory_explicit_layout"],
+        GraphicsFeatures.Presentation => ["VK_KHR_swapchain"],
+        GraphicsFeatures.ExternalMemoryFd => ["VK_KHR_external_memory_fd"],
+        GraphicsFeatures.ExternalMemoryDmaBuf => ["VK_KHR_external_memory_fd", "VK_EXT_external_memory_dma_buf"],
+        GraphicsFeatures.ExternalMemoryWin32 => ["VK_KHR_external_memory_win32"],
+        GraphicsFeatures.DrmFormatModifier => ["VK_EXT_image_drm_format_modifier"],
+        GraphicsFeatures.ExternalSemaphoreFd => ["VK_KHR_external_semaphore_fd"],
+        GraphicsFeatures.ExternalSemaphoreWin32 => ["VK_KHR_external_semaphore_win32"],
+        GraphicsFeatures.ForeignQueueFamily => ["VK_EXT_queue_family_foreign"],
+        _ => []
     };
+
+    private static bool AreSupported(ReadOnlySpan<string> extensions, Func<string, bool> supportsExtension)
+    {
+        foreach (var extension in extensions)
+        {
+            if (!supportsExtension(extension)) return false;
+        }
+        return true;
+    }
 
     // Features that Vulkan 1.3 requires of every device.
     private bool AccessBaseline(bool enable)
@@ -172,7 +188,10 @@ internal unsafe struct VkFeatureSet
                                                               & Bit(ref _workgroupLayout.workgroupMemoryExplicitLayout16BitAccess, enable),
             GraphicsFeatures.RobustBufferAccess => Bit(ref core.robustBufferAccess, enable),
             GraphicsFeatures.RobustImageAccess => Bit(ref _vulkan13.robustImageAccess, enable),
-            GraphicsFeatures.Presentation => true, // The extension is enough
+            // The extensions are enough
+            GraphicsFeatures.Presentation
+                or GraphicsFeatures.ExternalMemoryFd or GraphicsFeatures.ExternalMemoryDmaBuf or GraphicsFeatures.ExternalMemoryWin32 or GraphicsFeatures.DrmFormatModifier
+                or GraphicsFeatures.ExternalSemaphoreFd or GraphicsFeatures.ExternalSemaphoreWin32 or GraphicsFeatures.ForeignQueueFamily => true,
             _ => throw new ArgumentOutOfRangeException(nameof(feature), feature, "Unknown feature")
         };
     }

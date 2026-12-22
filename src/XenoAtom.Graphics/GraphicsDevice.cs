@@ -31,6 +31,7 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
     internal readonly VkDevice VkDevice;
     internal readonly VkQueue VkQueue;
     internal readonly VkPipelineCache VkPipelineCache;
+    internal readonly ExternalFunctions ExternalFunctions;
     internal readonly VkMemoryAllocator MemoryAllocator;
     internal readonly UploadChunkPool UploadChunks;
     internal readonly UploadChunkPool TransientChunks;
@@ -45,6 +46,7 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
         VkDevice = CreateVkDevice(adapter, options, out var features, out _enabledExtensions);
         Features = features;
         vkGetDeviceQueue(VkDevice, QueueFamilyIndex, 0, out VkQueue);
+        ExternalFunctions = new ExternalFunctions(VkDevice, features);
         adapter.Manager.AddReference();
 
         MemoryAllocator = new VkMemoryAllocator(VkDevice, adapter, _enabledExtensions.Contains(MemoryBudgetExtensionName));
@@ -274,7 +276,7 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
         extensions = new HashSet<string>(StringComparer.Ordinal);
         for (var bits = (ulong)features; bits != 0; bits &= bits - 1)
         {
-            if (VkFeatureSet.GetRequiredExtension((GraphicsFeatures)(1UL << BitOperations.TrailingZeroCount(bits))) is { } extension)
+            foreach (var extension in VkFeatureSet.GetRequiredExtensions((GraphicsFeatures)(1UL << BitOperations.TrailingZeroCount(bits))))
             {
                 extensions.Add(extension);
             }

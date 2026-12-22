@@ -4,7 +4,9 @@
 
 using System;
 using System.Buffers;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using XenoAtom.Interop;
 using static XenoAtom.Interop.vulkan;
 
@@ -27,6 +29,11 @@ internal sealed class TrackedImage(int id, VkImage image, VkImageAspectFlags asp
     public readonly uint MipLevels = mipLevels;
     public readonly uint Layers = layers;
     public readonly VkImageLayout RestingLayout = restingLayout;
+
+    /// <summary>
+    /// The texture of the image when it is shared with the outside, or null.
+    /// </summary>
+    public Texture? ExternalTexture { get; init; }
 
     /// <summary>
     /// True when the shaders can read the image in its resting layout.
@@ -241,6 +248,7 @@ internal sealed class ResourceTracker
     private int[] _modified = new int[32];
     private int _modifiedCount;
     private uint _batch = 1;
+    private readonly List<Texture> _externalTextures = new();
     private bool _isBoundaryRecorded;
     private bool _isBoundaryPending;
 
@@ -265,6 +273,11 @@ internal sealed class ResourceTracker
     public bool IsInPass { get; private set; }
 
     public int ResourceCount => _entryCount;
+
+    /// <summary>
+    /// The external textures used by the recording: a submission must check that the device has them.
+    /// </summary>
+    public ReadOnlySpan<Texture> ExternalTextures => CollectionsMarshal.AsSpan(_externalTextures);
 
     public void BeginPass()
     {
@@ -440,6 +453,7 @@ internal sealed class ResourceTracker
             owner?.ReleaseReference();
         }
 
+        _externalTextures.Clear();
         _entryCount = 0;
         _modifiedCount = 0;
         _batch++;
@@ -468,7 +482,11 @@ internal sealed class ResourceTracker
         slot = new Slot { Generation = _generation, Index = _entryCount };
         ref var entry = ref _entries[_entryCount++];
         entry = new Entry { Id = id, Owner = owner, Image = image };
-        if (image is not null) entry.State.Layout = image.RestingLayout;
+        if (image is not null)
+        {
+            entry.State.Layout = image.RestingLayout;
+            if (image.ExternalTexture is { } texture) _externalTextures.Add(texture);
+        }
         return ref entry;
     }
 

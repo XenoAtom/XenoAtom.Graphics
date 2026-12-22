@@ -15,15 +15,18 @@ namespace XenoAtom.Graphics;
 /// See <see cref="TextureDescription"/>.
 /// </summary>
 /// <remarks>
-/// It owns its native image or buffer, and its memory. The library manages the layout of the image: it has no meaning for the caller.
+/// <para>It owns its native image or buffer, and its memory, except when it is created by <see cref="GraphicsDevice.WrapTexture"/>.</para>
+/// <para>The library manages the layout of the image. It has a meaning for the caller only outside of the library: see <see cref="IsExternal"/>.</para>
 /// </remarks>
-public sealed unsafe class Texture : GraphicsDeviceObject, IMappableResource
+public sealed unsafe partial class Texture : GraphicsDeviceObject, IMappableResource
 {
     // An image, or a buffer when the texture is a staging one
     internal readonly VkImage VkImage;
     internal readonly VkBuffer VkStagingBuffer;
     internal readonly VkMemoryAllocation Memory;
     internal readonly VkFormat VkFormat;
+    internal readonly VkImageUsageFlags VkUsage;
+    internal readonly VkImageTiling VkTiling;
     internal readonly uint ActualArrayLayers;
 
     // Null for a staging texture
@@ -63,7 +66,7 @@ public sealed unsafe class Texture : GraphicsDeviceObject, IMappableResource
             arrayLayers = ActualArrayLayers,
             imageType = VkFormats.VdToVkTextureType(Kind),
             initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-            usage = VkFormats.VdToVkTextureUsage(Usage),
+            usage = VkUsage,
             tiling = VK_IMAGE_TILING_OPTIMAL,
             format = VkFormat,
             extent = new(Width, Height, Depth),
@@ -111,6 +114,8 @@ public sealed unsafe class Texture : GraphicsDeviceObject, IMappableResource
         SampleCount = description.SampleCount;
         ActualArrayLayers = (Usage & TextureUsage.Cubemap) != 0 ? ArrayLayers * 6 : ArrayLayers;
         VkFormat = format;
+        VkUsage = VkFormats.VdToVkTextureUsage(Usage);
+        VkTiling = VK_IMAGE_TILING_OPTIMAL;
     }
 
     /// <summary>
@@ -222,7 +227,7 @@ public sealed unsafe class Texture : GraphicsDeviceObject, IMappableResource
         var aspect = (Usage & TextureUsage.DepthStencil) == 0 ? VK_IMAGE_ASPECT_COLOR_BIT
             : FormatHelpers.IsStencilFormat(Format) ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT
             : VK_IMAGE_ASPECT_DEPTH_BIT;
-        return new TrackedImage(Id, VkImage, aspect, MipLevels, ActualArrayLayers, restingLayout);
+        return new TrackedImage(Id, VkImage, aspect, MipLevels, ActualArrayLayers, restingLayout) { ExternalTexture = IsExternal ? this : null };
     }
 
     // The layout between command buffers is the one of the most common use, so that this use needs no barrier.

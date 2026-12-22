@@ -3,8 +3,8 @@
 // See license.txt file in the project root for full license information.
 
 using System;
-using System.Buffers;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Threading;
 using XenoAtom.Graphics.Vk;
 using XenoAtom.Interop;
@@ -22,14 +22,21 @@ public sealed unsafe partial class GraphicsDevice
 
     // The submissions that the GPU has not completed, and the last value of the timeline
     private readonly Lock _queueLock = new();
-    private readonly Queue<(ulong Value, CommandRecording Recording)> _pending = new();
+    private readonly Queue<PendingReference> _pending = new();
     private ulong _submittedValue;
     private ulong _completedValue;
     private volatile bool _isLost;
 
+    // What a submission needs, reused by the next one. It is protected by the lock of the queue.
+    private readonly List<(GraphicsSemaphore Semaphore, GraphicsSemaphore.SubmissionState OldState)> _changedSemaphores = new();
+    private readonly List<(GraphicsSemaphore Semaphore, ulong Value, ulong Submission)> _unresolvedWaits = new();
+    private VkCommandBufferSubmitInfo[] _commandBufferInfos = new VkCommandBufferSubmitInfo[16];
+    private VkSemaphoreSubmitInfo[] _semaphoreInfos = new VkSemaphoreSubmitInfo[8];
+
     // The commands of the device itself (the updates and the first layouts), submitted before the next command buffers
     private readonly Lock _uploadLock = new();
     private readonly List<CommandRecording> _endedUploads = new();
+    private readonly List<CommandRecording> _submitting = new();
     private CommandRecording? _upload;
 
     private readonly Lock _recordingLock = new();
@@ -57,7 +64,27 @@ public sealed unsafe partial class GraphicsDevice
     /// <param name="commandBuffers">The command buffers, in their order of execution.</param>
     /// <returns>A token to know when the GPU has completed all the commands.</returns>
     /// <inheritdoc cref="Submit(CommandBuffer)" path="/exception" />
-    public SubmissionToken Submit(params ReadOnlySpan<CommandBuffer> commandBuffers)
+    public SubmissionToken Submit(params ReadOnlySpan<CommandBuffer> commandBuffers) => Submit(new SubmitDescription { CommandBuffers = commandBuffers });
+
+    /// <summary>
+    /// Submits command buffers to the GPU, after the updates made by this device until now, with semaphores and external textures.
+    /// </summary>
+    /// <param name="description">What to submit.</param>
+    /// <returns>A token to know when the GPU has completed all the commands.</returns>
+    /// <remarks>
+    /// <para>The GPU waits for the semaphores, takes the acquired textures, executes the command buffers, gives back the released textures, then signals the semaphores.</para>
+    /// <para>A submission can wait for a value of a timeline semaphore that nothing has signaled yet. Until then, neither this submission nor the next ones progress, and
+    /// <see cref="WaitForIdle"/> or the disposal of the device wait too.</para>
+    /// <para>When it throws, nothing is submitted and nothing changes, unless the device is lost.</para>
+    /// </remarks>
+    /// <exception cref="GraphicsException">
+    /// A command buffer is not recorded, belongs to another device or cannot be submitted again. A command buffer uses an external texture that is not acquired. A texture is acquired
+    /// twice, or released without being acquired. A binary semaphore would wait without a signal, or be signaled twice. Or the driver failed.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">The value that signals a timeline semaphore does not increase.</exception>
+    /// <exception cref="GraphicsDeviceLostException">The device is lost.</exception>
+    /// <exception cref="ObjectDisposedException">The device, a command buffer, a semaphore or a texture is disposed.</exception>
+    public SubmissionToken Submit(scoped in SubmitDescription description)
     {
         ThrowIfDisposed();
 
@@ -66,7 +93,7 @@ public sealed unsafe partial class GraphicsDevice
         lock (_uploadLock)
         {
             EndUploads();
-            return SubmitUnderUploadLock(commandBuffers);
+            return SubmitUnderUploadLock(description);
         }
     }
 
@@ -158,7 +185,7 @@ public sealed unsafe partial class GraphicsDevice
     {
         if (_upload is null || _upload.UploadedSize < MaxPendingUploadSize) return;
         EndUploads();
-        SubmitUnderUploadLock([]);
+        SubmitUnderUploadLock(default);
     }
 
     private void EndUploads()
@@ -177,21 +204,23 @@ public sealed unsafe partial class GraphicsDevice
         _endedUploads.Add(upload);
     }
 
-    private SubmissionToken SubmitUnderUploadLock(ReadOnlySpan<CommandBuffer> commandBuffers)
+    private SubmissionToken SubmitUnderUploadLock(scoped in SubmitDescription description)
     {
         if (_isLost) throw new GraphicsDeviceLostException();
 
-        var count = _endedUploads.Count + commandBuffers.Length;
-        CommandRecording[]? rentedRecordings = null;
-        VkCommandBufferSubmitInfo[]? rentedInfos = null;
+        CommandRecording? acquire = null;
+        CommandRecording? release = null;
         try
         {
-            rentedRecordings = ArrayPool<CommandRecording>.Shared.Rent(Math.Max(count, 1));
-            rentedInfos = ArrayPool<VkCommandBufferSubmitInfo>.Shared.Rent(Math.Max(count, 1));
-            var recordings = rentedRecordings.AsSpan(0, count);
-            _endedUploads.CopyTo(rentedRecordings);
-            for (var i = 0; i < commandBuffers.Length; i++) recordings[_endedUploads.Count + i] = commandBuffers[i].GetRecordingToSubmit(this);
-            var token = SubmitRecordings(recordings, rentedInfos);
+            _submitting.AddRange(_endedUploads);
+            if (!description.AcquiredTextures.IsEmpty) _submitting.Add(acquire = RecordTransfers(description.AcquiredTextures, isAcquire: true));
+            foreach (var commandBuffer in description.CommandBuffers)
+            {
+                ArgumentNullException.ThrowIfNull(commandBuffer);
+                _submitting.Add(commandBuffer.GetRecordingToSubmit(this));
+            }
+            if (!description.ReleasedTextures.IsEmpty) _submitting.Add(release = RecordTransfers(description.ReleasedTextures, isAcquire: false));
+            var token = SubmitRecordings(CollectionsMarshal.AsSpan(_submitting), description);
 
             // The submission has its own references. When it failed, the uploads stay here for the next one.
             foreach (var upload in _endedUploads) upload.Release();
@@ -200,58 +229,176 @@ public sealed unsafe partial class GraphicsDevice
         }
         finally
         {
-            if (rentedRecordings is not null) ArrayPool<CommandRecording>.Shared.Return(rentedRecordings, clearArray: true);
-            if (rentedInfos is not null) ArrayPool<VkCommandBufferSubmitInfo>.Shared.Return(rentedInfos);
+            _submitting.Clear();
+            acquire?.Release();
+            release?.Release();
         }
     }
 
-    private SubmissionToken SubmitRecordings(ReadOnlySpan<CommandRecording> recordings, VkCommandBufferSubmitInfo[] infos)
+    private CommandRecording RecordTransfers(ReadOnlySpan<ExternalTextureTransfer> transfers, bool isAcquire)
     {
+        var recording = RentRecording(CommandBufferBeginFlags.OneTime);
+        try
+        {
+            recording.TransferTextures(transfers, isAcquire);
+            recording.End();
+            return recording;
+        }
+        catch
+        {
+            recording.Release();
+            throw;
+        }
+    }
+
+    private SubmissionToken SubmitRecordings(ReadOnlySpan<CommandRecording> recordings, scoped in SubmitDescription description)
+    {
+        var waits = description.WaitSemaphores;
+        var signals = description.SignalSemaphores;
         lock (_queueLock)
         {
-            if (recordings.IsEmpty) return new SubmissionToken(this, _submittedValue);
+            if (recordings.IsEmpty && waits.IsEmpty && signals.IsEmpty) return new SubmissionToken(this, _submittedValue);
 
-            var retained = 0;
+            var value = _submittedValue + 1;
+            var retainedCount = 0;
+            var acquiredCount = 0;
+            var releasedCount = 0;
+            RemoveResolvedWaits();
+            var unresolvedCount = _unresolvedWaits.Count;
             try
             {
-                for (; retained < recordings.Length; retained++)
+                Util.EnsureArrayMinimumSize(ref _commandBufferInfos, recordings.Length);
+                Util.EnsureArrayMinimumSize(ref _semaphoreInfos, waits.Length + signals.Length);
+
+                for (; retainedCount < recordings.Length; retainedCount++)
                 {
-                    recordings[retained].AddSubmission();
-                    infos[retained] = new VkCommandBufferSubmitInfo { commandBuffer = recordings[retained].CommandBuffer };
+                    recordings[retainedCount].AddSubmission();
+                    _commandBufferInfos[retainedCount] = new VkCommandBufferSubmitInfo { commandBuffer = recordings[retainedCount].CommandBuffer };
                 }
 
-                // Nothing can fail once the GPU has the commands
-                _pending.EnsureCapacity(_pending.Count + recordings.Length);
-                var value = _submittedValue + 1;
-                var signal = new VkSemaphoreSubmitInfo { semaphore = _timeline, value = value, stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT };
-                VkResult result;
-                fixed (VkCommandBufferSubmitInfo* pInfos = infos)
+                for (; acquiredCount < description.AcquiredTextures.Length; acquiredCount++)
                 {
-                    var submit = new VkSubmitInfo2
-                    {
-                        commandBufferInfoCount = (uint)recordings.Length,
-                        pCommandBufferInfos = pInfos,
-                        signalSemaphoreInfoCount = 1,
-                        pSignalSemaphoreInfos = &signal
-                    };
-                    result = vkQueueSubmit2(VkQueue, 1, &submit);
+                    var texture = description.AcquiredTextures[acquiredCount].Texture;
+                    if (texture.IsAcquired) throw new GraphicsException("An external texture is acquired twice.");
+                    texture.IsAcquired = true;
                 }
+                foreach (var recording in recordings)
+                {
+                    foreach (var texture in recording.Resources.ExternalTextures)
+                    {
+                        if (!texture.IsAcquired) throw new GraphicsException("A command buffer uses an external texture that is not acquired. The image of a swapchain can be used only in the submission with this swapchain.");
+                    }
+                }
+                for (; releasedCount < description.ReleasedTextures.Length; releasedCount++)
+                {
+                    var texture = description.ReleasedTextures[releasedCount].Texture;
+                    if (!texture.IsAcquired) throw new GraphicsException("An external texture is released, but it is not acquired.");
+                    texture.IsAcquired = false;
+                }
+
+                for (var i = 0; i < waits.Length; i++) PrepareSemaphore(waits[i], isWait: true, value, i);
+                for (var i = 0; i < signals.Length; i++) PrepareSemaphore(signals[i], isWait: false, value, waits.Length + i);
+
+                // Nothing can fail once the GPU has the commands
+                _pending.EnsureCapacity(_pending.Count + recordings.Length + _changedSemaphores.Count);
+                var result = SubmitNative(recordings.Length, waits.Length, signals.Length, value);
 
                 // When the device is lost, the GPU may still use what was submitted: it is released with the device
                 if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST)
                 {
                     _submittedValue = value;
-                    foreach (var recording in recordings) _pending.Enqueue((value, recording));
-                    retained = 0;
+                    foreach (var recording in recordings) _pending.Enqueue(new PendingReference(value, recording, null));
+                    foreach (var (semaphore, _) in _changedSemaphores) _pending.Enqueue(new PendingReference(value, null, semaphore));
+                    retainedCount = 0;
+                    acquiredCount = 0;
+                    releasedCount = 0;
+                    unresolvedCount = _unresolvedWaits.Count;
+                    _changedSemaphores.Clear();
                 }
                 CheckDeviceResult(result, "Unable to submit command buffers.");
                 return new SubmissionToken(this, value);
             }
             catch
             {
-                for (var i = 0; i < retained; i++) recordings[i].CancelSubmission();
+                for (var i = _changedSemaphores.Count - 1; i >= 0; i--)
+                {
+                    var (semaphore, oldState) = _changedSemaphores[i];
+                    semaphore.Restore(oldState);
+                    semaphore.ReleaseReference();
+                }
+                _changedSemaphores.Clear();
+                _unresolvedWaits.RemoveRange(unresolvedCount, _unresolvedWaits.Count - unresolvedCount);
+                for (var i = 0; i < releasedCount; i++) description.ReleasedTextures[i].Texture.IsAcquired = true;
+                for (var i = 0; i < acquiredCount; i++) description.AcquiredTextures[i].Texture.IsAcquired = false;
+                for (var i = 0; i < retainedCount; i++) recordings[i].CancelSubmission();
                 throw;
             }
+        }
+    }
+
+    private void PrepareSemaphore(in SemaphoreOperation operation, bool isWait, ulong submission, int index)
+    {
+        var semaphore = operation.Semaphore ?? throw new ArgumentException("A wait or a signal has no semaphore.");
+        if (semaphore.Device != this) throw new GraphicsException("A semaphore can be used only by the device that created it.");
+
+        var oldState = isWait ? semaphore.PrepareWait(submission) : semaphore.PrepareSignal(submission, operation.Value);
+        semaphore.AddReference();
+        _changedSemaphores.Add((semaphore, oldState));
+        if (isWait && semaphore.Kind == SemaphoreKind.Timeline && !semaphore.IsValueSubmitted(operation.Value))
+        {
+            _unresolvedWaits.Add((semaphore, operation.Value, submission));
+        }
+
+        // An external texture changes hands with the semaphores: all the commands must wait for it
+        _semaphoreInfos[index] = new VkSemaphoreSubmitInfo { semaphore = semaphore.VkSemaphore, value = operation.Value, stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT };
+    }
+
+    private VkResult SubmitNative(int recordingCount, int waitCount, int signalCount, ulong value)
+    {
+        var signal = new VkSemaphoreSubmitInfo { semaphore = _timeline, value = value, stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT };
+        fixed (VkCommandBufferSubmitInfo* commandBuffers = _commandBufferInfos)
+        fixed (VkSemaphoreSubmitInfo* semaphores = _semaphoreInfos)
+        {
+            var submits = stackalloc VkSubmitInfo2[2];
+            submits[0] = new VkSubmitInfo2
+            {
+                waitSemaphoreInfoCount = (uint)waitCount,
+                pWaitSemaphoreInfos = semaphores,
+                commandBufferInfoCount = (uint)recordingCount,
+                pCommandBufferInfos = commandBuffers,
+                signalSemaphoreInfoCount = (uint)signalCount,
+                pSignalSemaphoreInfos = semaphores + waitCount
+            };
+
+            // The signals of one batch are not ordered between them: a token that is completed must say that the semaphores of the caller are signaled too
+            var last = signalCount == 0 ? 0u : 1u;
+            if (last == 1) submits[1] = new VkSubmitInfo2();
+            submits[last].signalSemaphoreInfoCount = 1;
+            submits[last].pSignalSemaphoreInfos = &signal;
+            return vkQueueSubmit2(VkQueue, last + 1, submits);
+        }
+    }
+
+    /// <summary>
+    /// Says whether a submission, or an earlier one, waits for a timeline value that nothing has submitted yet. The caller has the lock of the queue.
+    /// </summary>
+    internal bool HasUnresolvedWait(ulong submission)
+    {
+        RemoveResolvedWaits();
+        foreach (var wait in _unresolvedWaits)
+        {
+            if (wait.Submission <= submission) return true;
+        }
+        return false;
+    }
+
+    // A semaphore of the list is alive as long as its submission is not completed
+    private void RemoveResolvedWaits()
+    {
+        for (var i = _unresolvedWaits.Count - 1; i >= 0; i--)
+        {
+            var (semaphore, value, submission) = _unresolvedWaits[i];
+            if (submission <= Volatile.Read(ref _completedValue) || semaphore.IsValueSubmitted(value)) _unresolvedWaits.RemoveAt(i);
         }
     }
 
@@ -270,19 +417,19 @@ public sealed unsafe partial class GraphicsDevice
         return value;
     }
 
-    // The recordings are released outside of the lock, because they can destroy resources
+    // The references are released outside of the lock, because they can destroy resources
     private void ReleaseCompleted(ulong completedValue)
     {
         while (true)
         {
-            CommandRecording recording;
+            PendingReference pending;
             lock (_queueLock)
             {
-                if (!_pending.TryPeek(out var pending) || pending.Value > completedValue) return;
-                recording = pending.Recording;
+                if (!_pending.TryPeek(out pending) || pending.Value > completedValue) return;
                 _pending.Dequeue();
             }
-            recording.ReleaseSubmission();
+            pending.Recording?.ReleaseSubmission();
+            pending.Semaphore?.ReleaseReference();
         }
     }
 
@@ -306,4 +453,9 @@ public sealed unsafe partial class GraphicsDevice
         foreach (var recording in _recordings) recording.Destroy();
         vkDestroySemaphore(VkDevice, _timeline, null);
     }
+
+    /// <summary>
+    /// What a submission keeps alive until the GPU has completed it: a recording or a semaphore.
+    /// </summary>
+    private readonly record struct PendingReference(ulong Value, CommandRecording? Recording, GraphicsSemaphore? Semaphore);
 }

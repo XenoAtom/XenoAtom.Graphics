@@ -43,5 +43,17 @@ namespace XenoAtom.Graphics
         /// Indicates that a <see cref="TextureView"/> can have another format than the texture. It can make the accesses of the GPU slower.
         /// </summary>
         MutableFormat = 1 << 7,
+
+        /// <summary>
+        /// The Texture can be the source of a copy, of a resolve or of the generation of mipmaps. It is implied, except for a texture shared with the outside (see
+        /// <see cref="Texture.IsExternal"/>).
+        /// </summary>
+        TransferSource = 1 << 8,
+
+        /// <summary>
+        /// The Texture can be the destination of an update, of a copy, of a resolve or of the generation of mipmaps. It is implied, except for a texture shared with the
+        /// outside (see <see cref="Texture.IsExternal"/>).
+        /// </summary>
+        TransferDestination = 1 << 9,
     }
 }

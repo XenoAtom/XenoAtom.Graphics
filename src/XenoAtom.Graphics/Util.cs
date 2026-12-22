@@ -80,4 +80,24 @@ internal static unsafe class Util
             }
         }
     }
+
+    /// <summary>
+    /// Makes sure that an array has a minimum length. Its content is lost when it is replaced.
+    /// </summary>
+    internal static void EnsureArrayMinimumSize<T>(ref T[] array, int size)
+    {
+        if (array.Length < size) array = new T[Math.Max(size, array.Length * 2)];
+    }
+
+    /// <summary>
+    /// Converts a timeout for Vulkan.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The timeout is negative, and is not <see cref="System.Threading.Timeout.InfiniteTimeSpan"/>.</exception>
+    internal static ulong ToNanoseconds(TimeSpan timeout)
+    {
+        if (timeout == System.Threading.Timeout.InfiniteTimeSpan) return ulong.MaxValue;
+        ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.Zero);
+        const ulong NanosecondsPerTick = (ulong)TimeSpan.NanosecondsPerTick;
+        return (ulong)timeout.Ticks > ulong.MaxValue / NanosecondsPerTick ? ulong.MaxValue : (ulong)timeout.Ticks * NanosecondsPerTick;
+    }
 }

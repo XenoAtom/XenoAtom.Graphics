@@ -166,6 +166,44 @@ public sealed unsafe partial class GraphicsDevice
     }
 
     /// <summary>
+    /// Creates a texture whose memory can be exported: see <see cref="Texture.ExportMemory"/>.
+    /// </summary>
+    /// <param name="description">The description of the texture: a 2D one. A dma-buf has a single mip level, array layer and sample.</param>
+    /// <param name="export">How the memory can be exported.</param>
+    /// <returns>A new external texture, to be disposed by the caller. It must be acquired before it is used: see <see cref="Texture.IsExternal"/>.</returns>
+    /// <exception cref="GraphicsException">The device does not support this kind of texture, a feature is not enabled, the description is not valid, or the driver failed.</exception>
+    public Texture CreateExportableTexture(in TextureDescription description, in TextureExportDescription export) => OnCreated(new Texture(this, description, export));
+
+    /// <summary>
+    /// Creates a texture with the memory of a texture created elsewhere.
+    /// </summary>
+    /// <param name="description">The description of the texture, the same as the one of the texture that was exported.</param>
+    /// <param name="import">The memory. The handle still belongs to the caller, who can close it after this call.</param>
+    /// <returns>A new external texture, to be disposed by the caller. It must be acquired before it is used: see <see cref="Texture.IsExternal"/>.</returns>
+    /// <exception cref="GraphicsException">
+    /// The device does not support this kind of texture, a feature is not enabled, the memory does not match the description, or the driver failed.
+    /// </exception>
+    public Texture ImportTexture(in TextureDescription description, in TextureImportDescription import) => OnCreated(new Texture(this, description, import));
+
+    /// <summary>
+    /// Creates a texture for a native image that was created by other code with the same <c>VkDevice</c>.
+    /// </summary>
+    /// <param name="description">The description of the image. Its usage must not say more than the usage of the image.</param>
+    /// <param name="vkImage">The native <c>VkImage</c>. It still belongs to the caller, who destroys it after the texture is disposed and the GPU has completed the submissions that use it.</param>
+    /// <returns>A new external texture, to be disposed by the caller. It must be acquired before it is used: see <see cref="Texture.IsExternal"/>.</returns>
+    /// <exception cref="ArgumentException">The image is null.</exception>
+    /// <exception cref="GraphicsException">The description is not valid.</exception>
+    public Texture WrapTexture(in TextureDescription description, nint vkImage) => OnCreated(new Texture(this, description, vkImage));
+
+    /// <summary>
+    /// Creates a semaphore, to order the submissions of this device with the outside.
+    /// </summary>
+    /// <param name="description">The description of the semaphore.</param>
+    /// <returns>A new semaphore, to be disposed by the caller.</returns>
+    /// <exception cref="GraphicsException">The device cannot export this kind of semaphore, a feature is not enabled, or the driver failed.</exception>
+    public GraphicsSemaphore CreateSemaphore(in SemaphoreDescription description) => OnCreated(new GraphicsSemaphore(this, description));
+
+    /// <summary>
     /// Creates a view of a whole texture.
     /// </summary>
     /// <param name="target">The texture.</param>

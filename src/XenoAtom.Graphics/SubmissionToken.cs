@@ -49,12 +49,7 @@ public readonly record struct SubmissionToken
     /// <exception cref="GraphicsDeviceLostException">The device is lost.</exception>
     public bool Wait(TimeSpan timeout)
     {
-        var nanoseconds = ulong.MaxValue;
-        if (timeout != System.Threading.Timeout.InfiniteTimeSpan)
-        {
-            ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.Zero);
-            nanoseconds = (ulong)timeout.Ticks * TimeSpan.NanosecondsPerTick;
-        }
+        var nanoseconds = Util.ToNanoseconds(timeout);
         return _device is null || _device.Wait(Value, nanoseconds);
     }
 }
