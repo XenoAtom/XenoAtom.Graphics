@@ -36,9 +36,9 @@ internal sealed class TrackedImage(int id, VkImage image, VkImageAspectFlags asp
     public Texture? GuardedTexture { get; set; }
 
     /// <summary>
-    /// True once the image of a swapchain is destroyed, which does not wait for the references on its texture.
+    /// True once the swapchain of the image is retired: the image is then destroyed at any time, whatever has a reference on its texture. See <see cref="GraphicsDevice.RetiredImagesVersion"/>.
     /// </summary>
-    public bool IsDestroyed { get; set; }
+    public bool IsRetired { get; set; }
 
     /// <summary>
     /// True once a command buffer has used the image. The updates by the device do not count.
@@ -493,21 +493,22 @@ internal sealed class ResourceTracker
     }
 
     /// <summary>
-    /// Checks that no image used by the recording is destroyed: Vulkan could then only reset the command buffer.
+    /// Says whether the recording uses an image of a retired swapchain: Vulkan can then only reset the command buffer.
     /// </summary>
-    public void ThrowIfImageDestroyed()
+    public bool HasRetiredImage()
     {
-        foreach (var texture in _guardedTextures) ThrowIfDestroyed(texture.Tracking);
+        foreach (var texture in _guardedTextures)
+        {
+            if (texture.Tracking!.IsRetired) return true;
+        }
+        return false;
     }
 
-    private static void ThrowIfDestroyed(TrackedImage? image)
-    {
-        if (image is { IsDestroyed: true }) throw new ObjectDisposedException(nameof(Texture), "The image belongs to a swapchain that is resized or disposed.");
-    }
+    public static void ThrowRetired() => throw new ObjectDisposedException(nameof(Texture), "The image belongs to a swapchain that is resized or disposed.");
 
     private ref Entry GetEntry(int id, GraphicsObject? owner, TrackedImage? image = null)
     {
-        ThrowIfDestroyed(image);
+        if (image is { IsRetired: true }) ThrowRetired();
         if (id >= _slots.Length) Array.Resize(ref _slots, Math.Max(id + 1, Math.Max(64, _slots.Length * 2)));
         ref var slot = ref _slots[id];
         if (slot.Generation == _generation)

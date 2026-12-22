@@ -22,13 +22,15 @@ namespace XenoAtom.Graphics;
 /// </para>
 /// <para>
 /// The disposal waits for the last frames, and for the submissions before them: the window can then be destroyed, or have another swapchain. If the wait fails or if the device is lost, this is true
-/// only after the disposal of the device. The images that a <see cref="Swapchain.Resize"/> replaces are destroyed by a later call to this object, without waiting.
+/// only after the disposal of the device: <see cref="IsWindowInUse"/> says it. The images that a <see cref="Swapchain.Resize"/> replaces are destroyed by a later call to this object, without waiting.
 /// </para>
 /// <para>
-/// Command buffers that use destroyed images do not keep them: they cannot be submitted any more, and recording other commands with these images throws an <see cref="ObjectDisposedException"/>.
+/// The command buffers do not keep the images after a <see cref="Swapchain.Resize"/> or the disposal. The ones that use them cannot be submitted any more, and the next command of a recording that uses
+/// them throws an <see cref="ObjectDisposedException"/>. No other thread can record commands with these images during these two calls.
 /// </para>
 /// <para>
 /// On Windows, the driver can send messages to the window during the calls to this object: make them in the thread of the window, or be sure that this thread is not waiting for the one that makes them.
+/// This is also true for the disposal of the device while <see cref="IsWindowInUse"/> is <c>true</c>.
 /// </para>
 /// </remarks>
 public sealed unsafe class SurfaceSwapchain : Swapchain
@@ -84,6 +86,12 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             _syncToVerticalBlank = value;
         }
     }
+
+    /// <summary>
+    /// Gets a value indicating whether the window is still used by Vulkan: it cannot be destroyed, nor have another swapchain. After the disposal of this object, it is <c>true</c> only if
+    /// something failed: dispose the device before the window. It can be read by any thread, also after the disposal.
+    /// </summary>
+    public bool IsWindowInUse => _surface is { IsDestroyed: false };
 
     /// <inheritdoc />
     protected override SwapchainStatus AcquireCore(TimeSpan timeout, out SwapchainAcquisition acquisition)
@@ -351,8 +359,15 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     private sealed class Surface(GraphicsDevice device, SwapchainFunctions functions, VkSurfaceKHR handle) : GraphicsObject
     {
         public readonly VkSurfaceKHR Handle = handle;
+        private volatile bool _isDestroyed;
 
-        internal override void Destroy() => functions.vkDestroySurfaceKHR.Invoke(device.Adapter.Manager.VkInstance, Handle, null);
+        public bool IsDestroyed => _isDestroyed;
+
+        internal override void Destroy()
+        {
+            functions.vkDestroySurfaceKHR.Invoke(device.Adapter.Manager.VkInstance, Handle, null);
+            _isDestroyed = true;
+        }
     }
 
     /// <summary>
@@ -416,11 +431,13 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         public void SetPresented(int imageIndex) => _isPresented[imageIndex] = true;
 
         /// <summary>
-        /// Must be called after the last present. The end of the submissions that follow does not matter.
+        /// Must be called after the last present, and before the creation of the next swapchain, which can destroy the images. The end of the submissions that follow does not matter.
         /// </summary>
         /// <param name="lastSubmission">The last submission that uses an image.</param>
         public void Retire(ulong lastSubmission)
         {
+            foreach (var texture in Textures) texture.Tracking!.IsRetired = true;
+            _device.OnImagesRetired();
             _lastSubmission = NeedsMarker ? 0 : lastSubmission;
             TrySubmitMarker();
         }
@@ -456,9 +473,6 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
 
         public void Dispose()
         {
-            // The images are destroyed, whatever has a reference on their textures
-            foreach (var texture in Textures) texture.Tracking!.IsDestroyed = true;
-
             // An element is null when the creation has failed
             foreach (var fence in _presentFences) vkDestroyFence(_device.VkDevice, fence, null);
             foreach (var semaphore in PresentSemaphores) semaphore?.Dispose();

@@ -124,6 +124,9 @@ public sealed unsafe partial class CommandBuffer
     private bool _areViewportsDirty;
     private bool _areScissorsDirty;
 
+    // The last version for which the images of the recording were checked
+    private int _retiredImagesVersion;
+
     /// <summary>
     /// Gets the recording that a submission must execute.
     /// </summary>
@@ -165,6 +168,7 @@ public sealed unsafe partial class CommandBuffer
         ReleaseRecording();
         _recording = Device.RentRecording(flags);
         _recording.Resources.IsCommandBuffer = true;
+        _retiredImagesVersion = Device.RetiredImagesVersion;
         _cb = _recording.CommandBuffer;
         State = CommandBufferState.Recording;
         if (Name is { } name && Device.Adapter.Manager.IsDebugEnabled) SetNativeName(name);
@@ -174,9 +178,8 @@ public sealed unsafe partial class CommandBuffer
     {
         try
         {
-            _recording!.Resources.ThrowIfImageDestroyed();
             EndPass();
-            _recording.End();
+            _recording!.End();
             State = CommandBufferState.Recorded;
         }
         catch

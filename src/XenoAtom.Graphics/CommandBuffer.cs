@@ -70,7 +70,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// Ends the recording: it can now be submitted. When it fails, the recording is lost, and another one can begin.
     /// </summary>
     /// <exception cref="GraphicsException">No recording has begun, or the driver failed.</exception>
-    /// <exception cref="ObjectDisposedException">An image of a <see cref="SurfaceSwapchain"/> was destroyed since its use: the swapchain is resized or disposed.</exception>
+    /// <exception cref="ObjectDisposedException">The recording uses an image of a <see cref="SurfaceSwapchain"/> that was resized or disposed since. The next command, whatever it is, throws it too.</exception>
     public void End()
     {
         EnsureRecording();
@@ -960,6 +960,16 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     private void EnsureRecording()
     {
         if (State != CommandBufferState.Recording) ThrowNotRecording();
+        if (_retiredImagesVersion != Device.RetiredImagesVersion) CheckRetiredImages();
+    }
+
+    // The images of a window are destroyed by its swapchain. Vulkan can then only reset a command buffer that uses one.
+    private void CheckRetiredImages()
+    {
+        _retiredImagesVersion = Device.RetiredImagesVersion;
+        if (!_recording!.Resources.HasRetiredImage()) return;
+        ReleaseRecording();
+        ResourceTracker.ThrowRetired();
     }
 
     private void EnsureCanUse(GraphicsDeviceObject resource)

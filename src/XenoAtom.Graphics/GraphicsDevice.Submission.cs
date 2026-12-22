@@ -28,6 +28,7 @@ public sealed unsafe partial class GraphicsDevice
     private ulong _submittedValue;
     private ulong _completedValue;
     private volatile bool _isLost;
+    private int _retiredImagesVersion;
 
     // What a submission needs, reused by the next one. It is protected by the lock of the queue.
     private readonly List<(GraphicsSemaphore Semaphore, GraphicsSemaphore.SubmissionState OldState)> _changedSemaphores = new();
@@ -188,6 +189,13 @@ public sealed unsafe partial class GraphicsDevice
         }
         result.VkCheck(message);
     }
+
+    /// <summary>
+    /// It changes when the images of a swapchain are retired: the recordings must then check theirs. Most of the commands only compare it.
+    /// </summary>
+    internal int RetiredImagesVersion => Volatile.Read(ref _retiredImagesVersion);
+
+    internal void OnImagesRetired() => Interlocked.Increment(ref _retiredImagesVersion);
 
     /// <summary>
     /// The next native call that must fail, for the tests.

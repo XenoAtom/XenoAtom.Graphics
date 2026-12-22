@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -172,13 +173,27 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
     [DataRow(false)]
     public void Dispose_BeforeTheEndOfThePresents(bool usesPresentFences)
     {
-        // The native swapchain is then destroyed with the device: the validation layer says if it is not
-        GD.UsesPresentFences &= usesPresentFences;
-        var swapchain = CreateSwapchain(vsync: false);
-        RenderFrame(swapchain, RgbaFloat.Red);
-        GD.FailingCall = NativeCall.WaitForPresents;
+        // The native swapchain is then destroyed with its device, which must come before the end of the window
+        var messages = new List<string>();
+        var device = TestUtils.CreateVulkanDevice((level, _, message) =>
+        {
+            if (level != DebugLogLevel.Warning || !message.Contains("in ICD")) lock (messages) messages.Add(message);
+        }, _ => { });
+        device.UsesPresentFences &= usesPresentFences;
+        var swapchain = device.CreateSwapchain(new SwapchainDescription(CreateSource(), InitialWidth, InitialHeight, null, false));
+        Assert.AreEqual(SwapchainStatus.Success, swapchain.Acquire());
+        device.Submit(new SubmitDescription { Swapchain = swapchain });
+        Assert.AreEqual(SwapchainStatus.Success, swapchain.Present());
+        Assert.IsTrue(swapchain.IsWindowInUse);
+        device.FailingCall = NativeCall.WaitForPresents;
         swapchain.Dispose();
-        Assert.AreEqual(NativeCall.None, GD.FailingCall);
+        Assert.AreEqual(NativeCall.None, device.FailingCall);
+        Assert.IsTrue(swapchain.IsWindowInUse);
+        var manager = device.Adapter.Manager;
+        device.Dispose();
+        Assert.IsFalse(swapchain.IsWindowInUse);
+        manager.Dispose();
+        Assert.AreEqual(0, messages.Count, string.Join('\n', messages));
     }
 
     [TestMethod]
@@ -256,15 +271,16 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
         recording.Begin();
         recording.SetFramebuffer(framebuffer);
         recording.ClearColorTarget(0, RgbaFloat.Red);
-        recording.InsertStorageBarrier();
         GD.Submit(submitted, swapchain);
         Assert.AreEqual(SwapchainStatus.Success, swapchain.Present());
         swapchain.Dispose();
+        Assert.IsFalse(swapchain.IsWindowInUse);
 
         // The window is free, although two command buffers and a framebuffer still use the image
         using var next = CreateSwapchain(source, vsync: false, srgb: false, depth: true);
         RenderFrame(next, RgbaFloat.Green);
 
+        // The clear is not recorded yet
         Assert.Throws<ObjectDisposedException>(recording.End);
         Assert.AreEqual(CommandBufferState.Ready, recording.State);
         recording.Begin();
@@ -277,6 +293,45 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
         Assert.AreEqual(SwapchainStatus.Success, next.Acquire());
         Assert.Throws<GraphicsException>(() => GD.Submit(submitted, next));
         framebuffer.Dispose();
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void Recording_ThatUsesOldImagesIsLost(bool isDisposed)
+    {
+        using var swapchain = CreateSwapchain(vsync: false);
+        var target = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget));
+        var otherFramebuffer = GD.CreateFramebuffer(new FramebufferDescription(null, target));
+        var source = GD.CreateBuffer(new BufferDescription(16, BufferUsage.VertexBuffer));
+        var destination = GD.CreateBuffer(new BufferDescription(16, BufferUsage.VertexBuffer));
+        Assert.AreEqual(SwapchainStatus.Success, swapchain.Acquire());
+
+        // The change of framebuffer records the clear
+        using var recording = GD.CreateCommandBuffer();
+        recording.Begin();
+        recording.SetFramebuffer(swapchain.Framebuffer);
+        recording.ClearColorTarget(0, RgbaFloat.Red);
+        recording.SetFramebuffer(otherFramebuffer);
+        using var otherRecording = GD.CreateCommandBuffer();
+        otherRecording.Begin();
+        otherRecording.CopyBuffer(source, 0, destination, 0, 16);
+
+        if (isDisposed) swapchain.Dispose();
+        else swapchain.Resize(InitialWidth, InitialHeight);
+
+        // A command without any relation with the image
+        Assert.Throws<ObjectDisposedException>(() => recording.CopyBuffer(source, 0, destination, 0, 16));
+        Assert.AreEqual(CommandBufferState.Ready, recording.State);
+
+        // The other recordings go on
+        otherRecording.CopyBuffer(source, 0, destination, 0, 16);
+        otherRecording.End();
+        recording.Begin();
+        recording.CopyBuffer(source, 0, destination, 0, 16);
+        recording.End();
+        GD.Submit(new SubmitDescription { CommandBuffers = [otherRecording, recording] }).Wait();
+        if (!isDisposed) RenderFrame(swapchain, RgbaFloat.Green);
     }
 
     private SurfaceSwapchain CreateSwapchain(bool vsync, bool srgb = false, bool depth = false) => CreateSwapchain(CreateSource(), vsync, srgb, depth);

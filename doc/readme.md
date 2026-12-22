@@ -207,7 +207,8 @@ while (isRunning)
 
 - `Framebuffer` is another one after each `Acquire`: read it for each frame. Pipelines are created with `OutputDescription`.
 - `State` says where the swapchain is. It is `NeedsResize` when it has no image, for example while the window is minimized (the size is 0).
-- Dispose the swapchain before the window. The disposal waits for the last frames and frees the window, even when command buffers have used the images. After a failure or a lost device, dispose the device too before the window.
+- Dispose the swapchain before the window. The disposal waits for the last frames and frees the window, even when command buffers have used the images. If `IsWindowInUse` is still true, after a failure or a lost device, dispose the device too before the window.
+- `Resize` and the disposal end the use of the images: a recording that has used one is lost, and its next command throws. Begin a new one for each frame.
 - On Windows, call the swapchain from the thread of the window. The driver can send messages to the window during these calls, which never end if this thread waits for the one that makes them.
 - `SwapchainSource` creates the surface of a Win32, Xlib or Wayland window. `CreateHeadless` gives a surface that nothing shows, for tests.
 
