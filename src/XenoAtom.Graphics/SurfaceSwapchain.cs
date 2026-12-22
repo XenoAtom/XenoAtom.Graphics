@@ -25,8 +25,12 @@ namespace XenoAtom.Graphics;
 /// only after the disposal of the device: <see cref="IsWindowInUse"/> says it. The images that a <see cref="Swapchain.Resize"/> replaces are destroyed by a later call to this object, without waiting.
 /// </para>
 /// <para>
-/// The command buffers do not keep the images after a <see cref="Swapchain.Resize"/> or the disposal. The ones that use them cannot be submitted any more, and the next command of a recording that uses
-/// them throws an <see cref="ObjectDisposedException"/>. No other thread can record commands with these images during these two calls.
+/// The command buffers do not keep the images when they are replaced or when this object is disposed. The ones that use them cannot be submitted any more, and the next command of a recording that uses
+/// them throws an <see cref="ObjectDisposedException"/>. The images are replaced by a <see cref="Swapchain.Resize"/> to a size that is not empty, and by the <see cref="Swapchain.Acquire()"/> that
+/// follows a change of <see cref="SyncToVerticalBlank"/>.
+/// </para>
+/// <para>
+/// During a call that replaces the images and during the disposal, no other thread can use a command buffer whose current recording uses one of them, even for a command that has nothing to do with them.
 /// </para>
 /// <para>
 /// On Windows, the driver can send messages to the window during the calls to this object: make them in the thread of the window, or be sure that this thread is not waiting for the one that makes them.
@@ -77,6 +81,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     /// <summary>
     /// Gets or sets a value indicating whether an image is shown only when the display begins a new one. A change applies to the next image acquired.
     /// </summary>
+    /// <remarks>After a change, the next <see cref="Swapchain.Acquire()"/> replaces the images, with the same rules for the other threads as a <see cref="Swapchain.Resize"/>.</remarks>
     public bool SyncToVerticalBlank
     {
         get => _syncToVerticalBlank;
