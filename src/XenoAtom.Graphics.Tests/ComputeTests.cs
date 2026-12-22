@@ -167,8 +167,8 @@ namespace XenoAtom.Graphics.Tests
             uint width = 1024;
             uint height = 1024;
             DeviceBuffer paramsBuffer = GD.CreateBuffer(new BufferDescription((uint)Unsafe.SizeOf<BasicComputeTestParams>(), BufferUsage.UniformBuffer));
-            DeviceBuffer sourceBuffer = GD.CreateBuffer(new BufferDescription(width * height * 4, BufferUsage.StructuredBufferReadWrite, 4));
-            DeviceBuffer destinationBuffer = GD.CreateBuffer(new BufferDescription(width * height * 4, BufferUsage.StructuredBufferReadWrite, 4));
+            DeviceBuffer sourceBuffer = GD.CreateBuffer(new BufferDescription(width * height * 4, BufferUsage.StructuredBufferReadWrite));
+            DeviceBuffer destinationBuffer = GD.CreateBuffer(new BufferDescription(width * height * 4, BufferUsage.StructuredBufferReadWrite));
 
             GD.UpdateBuffer(paramsBuffer, 0, new BasicComputeTestParams { Width = width, Height = height });
 
@@ -380,9 +380,9 @@ namespace XenoAtom.Graphics.Tests
             uint totalDstAlignment = GD.StructuredBufferMinOffsetAlignment * (dstSetMultiple + dstBindingMultiple);
 
             DeviceBuffer copySrc = GD.CreateBuffer(
-                new BufferDescription(totalSrcAlignment + dataSize, BufferUsage.StructuredBufferReadOnly, sizeof(uint)));
+                new BufferDescription(totalSrcAlignment + dataSize, BufferUsage.StructuredBufferReadOnly));
             DeviceBuffer copyDst = GD.CreateBuffer(
-                new BufferDescription(totalDstAlignment + dataSize, BufferUsage.StructuredBufferReadWrite, sizeof(uint)));
+                new BufferDescription(totalDstAlignment + dataSize, BufferUsage.StructuredBufferReadWrite));
 
             ResourceLayout[] layouts;
             ResourceSet[] sets;

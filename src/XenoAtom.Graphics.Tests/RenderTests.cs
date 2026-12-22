@@ -738,11 +738,9 @@ namespace XenoAtom.Graphics.Tests
                 TextureDescription.Texture2D(width, height, 1, 1, PixelFormat.R32_G32_B32_A32_Float, TextureUsage.RenderTarget));
             Framebuffer framebuffer = GD.CreateFramebuffer(new FramebufferDescription(null, output));
 
-            uint vertexSize = (uint)Unsafe.SizeOf<ColoredVertex>();
             DeviceBuffer buffer = GD.CreateBuffer(new BufferDescription(
-                vertexSize * 4,
-                BufferUsage.StructuredBufferReadWrite,
-                vertexSize));
+                (uint)Unsafe.SizeOf<ColoredVertex>() * 4,
+                BufferUsage.StructuredBufferReadWrite));
 
             ResourceLayout computeLayout = GD.CreateResourceLayout(new ResourceLayoutDescription(
                 new ResourceLayoutElementDescription("OutputVertices", ResourceKind.StructuredBufferReadWrite, ShaderStages.Compute)));
@@ -790,6 +788,67 @@ namespace XenoAtom.Graphics.Tests
                 {
                     Assert.AreEqual(RgbaFloat.Red, readView[x, y]);
                 }
+            GD.Unmap(readback);
+        }
+
+        [TestMethod]
+        public void ComputeGeneratedIndexedIndirectDraw()
+        {
+            const uint size = 64;
+            var output = GD.CreateTexture(TextureDescription.Texture2D(size, size, 1, 1, PixelFormat.R32_G32_B32_A32_Float, TextureUsage.RenderTarget));
+            var framebuffer = GD.CreateFramebuffer(new FramebufferDescription(null, output));
+
+            var vertexBuffer = GD.CreateBuffer(new BufferDescription((uint)Unsafe.SizeOf<ColoredVertex>() * 4, BufferUsage.StructuredBufferReadWrite | BufferUsage.VertexBuffer));
+            var indexBuffer = GD.CreateBuffer(new BufferDescription(6 * sizeof(uint), BufferUsage.StructuredBufferReadWrite | BufferUsage.IndexBuffer));
+            var arguments = GD.CreateBuffer(new BufferDescription((uint)Unsafe.SizeOf<IndirectDrawIndexedArguments>(), BufferUsage.StructuredBufferReadWrite | BufferUsage.IndirectBuffer));
+
+            var computeLayout = GD.CreateResourceLayout(new ResourceLayoutDescription(
+                new ResourceLayoutElementDescription("Vertices", ResourceKind.StructuredBufferReadWrite, ShaderStages.Compute),
+                new ResourceLayoutElementDescription("Indices", ResourceKind.StructuredBufferReadWrite, ShaderStages.Compute),
+                new ResourceLayoutElementDescription("Arguments", ResourceKind.StructuredBufferReadWrite, ShaderStages.Compute)));
+            var computePipeline = GD.CreateComputePipeline(new ComputePipelineDescription(TestShaders.LoadCompute(GD, "GpuDrivenQuad"), computeLayout));
+
+            var graphicsPipeline = GD.CreateGraphicsPipeline(new GraphicsPipelineDescription(
+                BlendStateDescription.SingleOverrideBlend,
+                DepthStencilStateDescription.Disabled,
+                RasterizerStateDescription.CullNone,
+                PrimitiveTopology.TriangleList,
+                new ShaderSetDescription(
+                    [
+                        new VertexLayoutDescription(
+                            (uint)Unsafe.SizeOf<ColoredVertex>(),
+                            new VertexElementDescription("Color", VertexElementFormat.Float4),
+                            new VertexElementDescription("Position", VertexElementFormat.Float2))
+                    ],
+                    TestShaders.LoadVertexFragment(GD, "GpuDrivenQuad")),
+                Array.Empty<ResourceLayout>(),
+                framebuffer.OutputDescription));
+
+            using (var cb = GD.CreateCommandBuffer())
+            {
+                cb.Begin();
+                cb.SetPipeline(computePipeline);
+                cb.SetComputeResources(0, vertexBuffer, indexBuffer, arguments);
+                cb.Dispatch(1, 1, 1);
+                cb.SetFramebuffer(framebuffer);
+                cb.ClearColorTarget(0, RgbaFloat.Red);
+                cb.SetPipeline(graphicsPipeline);
+                cb.SetVertexBuffer(0, vertexBuffer);
+                cb.SetIndexBuffer(indexBuffer, IndexFormat.UInt32);
+                cb.DrawIndexedIndirect(arguments, 0, 1, (uint)Unsafe.SizeOf<IndirectDrawIndexedArguments>());
+                cb.End();
+                GD.Submit(cb).Wait();
+            }
+
+            var readback = GetReadback(output);
+            var view = GD.Map<RgbaFloat>(readback, MapMode.Read);
+            for (uint y = 0; y < size; y++)
+            {
+                for (uint x = 0; x < size; x++)
+                {
+                    Assert.AreEqual(x < size / 2 ? RgbaFloat.Green : RgbaFloat.Red, view[x, y], $"at {x},{y}");
+                }
+            }
             GD.Unmap(readback);
         }
 
@@ -1323,8 +1382,7 @@ namespace XenoAtom.Graphics.Tests
             uint vertexSize = (uint)Unsafe.SizeOf<ColoredVertex>();
             using var buffer = GD.CreateBuffer(new BufferDescription(
                 vertexSize * (uint)vertices.Length,
-                BufferUsage.StructuredBufferReadOnly,
-                vertexSize));
+                BufferUsage.StructuredBufferReadOnly));
             GD.UpdateBuffer(buffer, 0, vertices);
 
             using var graphicsLayout = GD.CreateResourceLayout(new ResourceLayoutDescription(
@@ -1432,8 +1490,7 @@ namespace XenoAtom.Graphics.Tests
             uint vertexSize = (uint)Unsafe.SizeOf<ColoredVertex>();
             using var buffer = GD.CreateBuffer(new BufferDescription(
                 vertexSize * (uint)vertices.Length,
-                BufferUsage.StructuredBufferReadOnly,
-                vertexSize));
+                BufferUsage.StructuredBufferReadOnly));
             GD.UpdateBuffer(buffer, 0, vertices);
 
             using var graphicsLayout = GD.CreateResourceLayout(new ResourceLayoutDescription(

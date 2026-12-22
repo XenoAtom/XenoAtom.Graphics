@@ -69,8 +69,8 @@ public class CommandBenchmarks : GraphicsBenchmark
 
         _vertexBuffer = Device.CreateBuffer(new BufferDescription((uint)(3 * Unsafe.SizeOf<Vector2>()), BufferUsage.VertexBuffer));
         Device.UpdateBuffer(_vertexBuffer, 0, new Vector2[] { new(-0.1f, -0.1f), new(0.1f, -0.1f), new(0.0f, 0.1f) });
-        _source = Device.CreateBuffer(new BufferDescription(256, BufferUsage.StructuredBufferReadOnly, 4));
-        _destination = Device.CreateBuffer(new BufferDescription(256, BufferUsage.StructuredBufferReadWrite, 4));
+        _source = Device.CreateBuffer(new BufferDescription(256, BufferUsage.StructuredBufferReadOnly));
+        _destination = Device.CreateBuffer(new BufferDescription(256, BufferUsage.StructuredBufferReadWrite));
 
         _uniformBuffers = new DeviceBuffer[UpdateCount];
         _drawSets = new ResourceSet[UpdateCount];

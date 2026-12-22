@@ -22,8 +22,8 @@ public class ResourceBenchmarks : GraphicsBenchmark
         _layout = Device.CreateResourceLayout(new ResourceLayoutDescription(
             new ResourceLayoutElementDescription("Source", ResourceKind.StructuredBufferReadOnly, ShaderStages.Compute),
             new ResourceLayoutElementDescription("Destination", ResourceKind.StructuredBufferReadWrite, ShaderStages.Compute)));
-        _source = Device.CreateBuffer(new BufferDescription(256, BufferUsage.StructuredBufferReadOnly, 4));
-        _destination = Device.CreateBuffer(new BufferDescription(256, BufferUsage.StructuredBufferReadWrite, 4));
+        _source = Device.CreateBuffer(new BufferDescription(256, BufferUsage.StructuredBufferReadOnly));
+        _destination = Device.CreateBuffer(new BufferDescription(256, BufferUsage.StructuredBufferReadWrite));
     }
 
     protected override void Uninitialize()

@@ -222,30 +222,10 @@ public sealed unsafe partial class GraphicsDevice
     public DeviceBuffer CreateBuffer(in BufferDescription description)
     {
         BufferUsage usage = description.Usage;
-        if ((usage & BufferUsage.StructuredBufferReadOnly) == BufferUsage.StructuredBufferReadOnly
-            || (usage & BufferUsage.StructuredBufferReadWrite) == BufferUsage.StructuredBufferReadWrite)
+        if ((usage & BufferUsage.StructuredBufferReadWrite) != 0 && (usage & BufferUsage.Dynamic) != 0)
         {
-            if (description.StructureByteStride == 0)
-            {
-                throw new GraphicsException("Structured Buffer objects must have a non-zero StructureByteStride.");
-            }
-
-            if ((usage & BufferUsage.StructuredBufferReadWrite) != 0 && usage != BufferUsage.StructuredBufferReadWrite)
-            {
-                throw new GraphicsException(
-                    $"{nameof(BufferUsage)}.{nameof(BufferUsage.StructuredBufferReadWrite)} cannot be combined with any other flag.");
-            }
-            else if ((usage & BufferUsage.VertexBuffer) != 0
-                || (usage & BufferUsage.IndexBuffer) != 0
-                || (usage & BufferUsage.IndirectBuffer) != 0)
-            {
-                throw new GraphicsException(
-                    $"Read-Only Structured Buffer objects cannot specify {nameof(BufferUsage)}.{nameof(BufferUsage.VertexBuffer)}, {nameof(BufferUsage)}.{nameof(BufferUsage.IndexBuffer)}, or {nameof(BufferUsage)}.{nameof(BufferUsage.IndirectBuffer)}.");
-            }
-        }
-        else if (description.StructureByteStride != 0)
-        {
-            throw new GraphicsException("Non-structured Buffers must have a StructureByteStride of zero.");
+            throw new GraphicsException(
+                $"{nameof(BufferUsage)}.{nameof(BufferUsage.StructuredBufferReadWrite)} cannot be combined with {nameof(BufferUsage)}.{nameof(BufferUsage.Dynamic)}.");
         }
         if ((usage & BufferUsage.Staging) != 0 && usage != BufferUsage.Staging)
         {

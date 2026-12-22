@@ -1,0 +1,32 @@
+#version 450
+
+// Writes everything that an indexed indirect draw reads: a quad that covers the left half of the target.
+struct Vertex
+{
+    vec4 Color;
+    vec2 Position;
+    vec2 _padding0;
+};
+
+layout(std430, set = 0, binding = 0) writeonly buffer Vertices { Vertex _Vertices[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Indices { uint _Indices[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer Arguments { uint _Arguments[]; };
+
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+void main()
+{
+    const uint indices[6] = uint[](0, 1, 2, 2, 1, 3);
+    for (uint i = 0; i < 4; i++)
+    {
+        _Vertices[i].Color = vec4(0, 1, 0, 1);
+        _Vertices[i].Position = vec2((i & 1) == 0 ? -1.0f : 0.0f, (i & 2) == 0 ? -1.0f : 1.0f);
+    }
+    for (uint i = 0; i < 6; i++) _Indices[i] = indices[i];
+
+    _Arguments[0] = 6; // IndexCount
+    _Arguments[1] = 1; // InstanceCount
+    _Arguments[2] = 0; // FirstIndex
+    _Arguments[3] = 0; // VertexOffset
+    _Arguments[4] = 0; // FirstInstance
+}

@@ -26,25 +26,23 @@ namespace XenoAtom.Graphics
         /// <summary>
         /// Indicates that a <see cref="DeviceBuffer"/> can be used as a read-only structured Buffer.
         /// This flag enables the use of a Buffer in a <see cref="ResourceSet"/> as a read-only structured Buffer.
-        /// This flag can only be combined with <see cref="Dynamic"/>.
         /// </summary>
         StructuredBufferReadOnly = 1 << 3,
         /// <summary>
         /// Indicates that a <see cref="DeviceBuffer"/> can be used as a read-write structured Buffer.
         /// This flag enables the use of a Buffer in a <see cref="ResourceSet"/> as a read-write structured Buffer.
-        /// This flag cannot be combined with any other flag.
+        /// It can be combined with <see cref="VertexBuffer"/>, <see cref="IndexBuffer"/> or <see cref="IndirectBuffer"/> for shaders
+        /// that write what a draw reads. This flag cannot be combined with <see cref="Dynamic"/>.
         /// </summary>
         StructuredBufferReadWrite = 1 << 4,
         /// <summary>
         /// Indicates that a <see cref="DeviceBuffer"/> can be used as the source of indirect drawing information.
         /// This flag enables the use of a Buffer in the *Indirect methods of <see cref="CommandBuffer"/>.
-        /// This flag cannot be combined with <see cref="Dynamic"/>.
         /// </summary>
         IndirectBuffer = 1 << 5,
         /// <summary>
         /// Indicates that a <see cref="DeviceBuffer"/> will be updated with new data very frequently. Dynamic Buffers can be
-        /// mapped with <see cref="MapMode.Write"/>. This flag cannot be combined with <see cref="StructuredBufferReadWrite"/>
-        /// or <see cref="IndirectBuffer"/>.
+        /// mapped with <see cref="MapMode.Write"/>. This flag cannot be combined with <see cref="StructuredBufferReadWrite"/>.
         /// </summary>
         Dynamic = 1 << 6,
         /// <summary>

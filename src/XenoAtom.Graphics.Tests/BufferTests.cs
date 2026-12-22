@@ -440,25 +440,22 @@ namespace XenoAtom.Graphics.Tests
         [DataRow(BufferUsage.VertexBuffer | BufferUsage.IndexBuffer | BufferUsage.Dynamic)]
         [DataRow(BufferUsage.VertexBuffer | BufferUsage.IndexBuffer | BufferUsage.IndirectBuffer)]
         [DataRow(BufferUsage.IndexBuffer | BufferUsage.IndirectBuffer)]
+        [DataRow(BufferUsage.IndirectBuffer | BufferUsage.Dynamic)]
+        [DataRow(BufferUsage.StructuredBufferReadOnly | BufferUsage.VertexBuffer | BufferUsage.IndexBuffer)]
+        [DataRow(BufferUsage.StructuredBufferReadWrite | BufferUsage.VertexBuffer | BufferUsage.IndexBuffer | BufferUsage.IndirectBuffer)]
         [DataRow(BufferUsage.Staging)]
         public void CreateBuffer_UsageFlagsCoverage(BufferUsage usage)
         {
-            if ((usage & BufferUsage.StructuredBufferReadOnly) != 0
-                || (usage & BufferUsage.StructuredBufferReadWrite) != 0)
-            {
-                return;
-            }
-
-            BufferDescription description = new BufferDescription(64, usage);
-            if ((usage & BufferUsage.StructuredBufferReadOnly) != 0 || (usage & BufferUsage.StructuredBufferReadWrite) != 0)
-            {
-                description.StructureByteStride = 16;
-            }
-
-            DeviceBuffer buffer = GD.CreateBuffer(description);
+            DeviceBuffer buffer = GD.CreateBuffer(new BufferDescription(64, usage));
             GD.UpdateBuffer(buffer, 0, new Vector4[4]);
             GD.WaitForIdle();
         }
+
+        [TestMethod]
+        [DataRow(BufferUsage.StructuredBufferReadWrite | BufferUsage.Dynamic)]
+        [DataRow(BufferUsage.Staging | BufferUsage.VertexBuffer)]
+        public void CreateBuffer_InvalidUsage_Fails(BufferUsage usage)
+            => Assert.Throws<GraphicsException>(() => GD.CreateBuffer(new BufferDescription(64, usage)));
 
         [TestMethod]
         [DataRow(BufferUsage.UniformBuffer)]

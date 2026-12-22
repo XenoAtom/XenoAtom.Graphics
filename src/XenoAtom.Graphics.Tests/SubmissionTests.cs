@@ -19,7 +19,7 @@ public class SubmissionTests : GraphicsDeviceTestBase
 
     private DeviceBuffer CreateStorage(uint value = 0)
     {
-        var buffer = GD.CreateBuffer(new BufferDescription(ValueCount * sizeof(uint), BufferUsage.StructuredBufferReadWrite, sizeof(uint)));
+        var buffer = GD.CreateBuffer(new BufferDescription(ValueCount * sizeof(uint), BufferUsage.StructuredBufferReadWrite));
         GD.UpdateBuffer(buffer, 0, Enumerable.Repeat(value, ValueCount).ToArray());
         return buffer;
     }
@@ -316,7 +316,7 @@ public class SubmissionTests : GraphicsDeviceTestBase
     {
         const int SourceCount = 6;
         var alignment = Math.Max(GD.StructuredBufferMinOffsetAlignment, sizeof(uint));
-        var source = GD.CreateBuffer(new BufferDescription(alignment * (SourceCount + 1), BufferUsage.StructuredBufferReadOnly, sizeof(uint)));
+        var source = GD.CreateBuffer(new BufferDescription(alignment * (SourceCount + 1), BufferUsage.StructuredBufferReadOnly));
         for (var i = 0u; i <= SourceCount; i++) GD.UpdateBuffer(source, i * alignment, 100 + i);
         var destination = CreateStorage();
 
