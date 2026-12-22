@@ -17,7 +17,7 @@ namespace XenoAtom.Graphics;
 /// <remarks>
 /// <para>Its images have <see cref="TextureUsage.TransferSource"/> and <see cref="TextureUsage.TransferDestination"/> when the window system allows it.</para>
 /// <para>
-/// Vulkan says when a presented image is not used any more only with <c>VK_EXT_swapchain_maintenance1</c>, which is enabled when it is supported. Without it, the native objects are
+/// Vulkan says when a presented image is not used any more only with <c>VK_EXT_swapchain_maintenance1</c> or <c>VK_KHR_swapchain_maintenance1</c>, which is enabled when it is supported. Without it, the native objects are
 /// destroyed when the queue has executed all that it had, which is what the other libraries do but is not guaranteed by the specification.
 /// </para>
 /// <para>
@@ -384,7 +384,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         private readonly SwapchainFunctions _functions;
         private readonly Surface _surface;
 
-        // They tell when a present does not use its semaphore any more. Empty without VK_EXT_swapchain_maintenance1.
+        // They tell when a present does not use its semaphore any more. Empty without the extension swapchain_maintenance1.
         private VkFence[] _presentFences = [];
         private bool[] _isPresented = [];
 

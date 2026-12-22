@@ -25,6 +25,7 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
 {
     private const string MemoryBudgetExtensionName = "VK_EXT_memory_budget";
     private const string SwapchainMaintenanceExtensionName = "VK_EXT_swapchain_maintenance1";
+    private const string SwapchainMaintenanceKhrExtensionName = "VK_KHR_swapchain_maintenance1";
 
     private readonly HashSet<string> _enabledExtensions;
     private readonly ConcurrentDictionary<VkFormat, VkFormatFeatureFlags> _formatFeatures = new();
@@ -48,9 +49,9 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
         adapter.Manager.AddReference();
         try
         {
-            VkDevice = CreateVkDevice(adapter, options, out var features, out _enabledExtensions);
+            VkDevice = CreateVkDevice(adapter, options, out var features, out _enabledExtensions, out var hasPresentFences);
             Features = features;
-            UsesPresentFences = _enabledExtensions.Contains(SwapchainMaintenanceExtensionName);
+            UsesPresentFences = hasPresentFences;
             vkGetDeviceQueue(VkDevice, QueueFamilyIndex, 0, out VkQueue);
             ExternalFunctions = new ExternalFunctions(VkDevice, features);
 
@@ -324,7 +325,15 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
         }
     }
 
-    private static VkDevice CreateVkDevice(GraphicsAdapter adapter, in GraphicsDeviceOptions options, out GraphicsFeatures features, out HashSet<string> extensions)
+    /// <summary>
+    /// Gets the extension that tells when a present is finished. Each one needs the extension of the instance from the same family. The validation layers know the first one since longer.
+    /// </summary>
+    internal static string? GetSwapchainMaintenanceExtension(IReadOnlySet<string> deviceExtensions, IReadOnlySet<string> instanceExtensions)
+        => deviceExtensions.Contains(SwapchainMaintenanceExtensionName) && instanceExtensions.Contains(GraphicsManager.SurfaceMaintenanceExtensionName) ? SwapchainMaintenanceExtensionName
+            : deviceExtensions.Contains(SwapchainMaintenanceKhrExtensionName) && instanceExtensions.Contains(GraphicsManager.SurfaceMaintenanceKhrExtensionName) ? SwapchainMaintenanceKhrExtensionName
+            : null;
+
+    private static VkDevice CreateVkDevice(GraphicsAdapter adapter, in GraphicsDeviceOptions options, out GraphicsFeatures features, out HashSet<string> extensions, out bool hasPresentFences)
     {
         var missingFeatures = options.RequiredFeatures & ~adapter.SupportedFeatures;
         if (missingFeatures != 0)
@@ -363,10 +372,10 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
         // The caller can also name the extension of a feature
         features |= VkFeatureSet.GetFeatures(extensions) & adapter.SupportedFeatures;
 
-        // Its feature is supported by all the devices that have the extension
-        var hasPresentFences = (features & GraphicsFeatures.Presentation) != 0 && adapter.SupportedExtensions.Contains(SwapchainMaintenanceExtensionName)
-                                                                              && adapter.Manager.EnabledInstanceExtensions.Contains(GraphicsManager.SurfaceMaintenanceExtensionName);
-        if (hasPresentFences) extensions.Add(SwapchainMaintenanceExtensionName);
+        // Its feature is supported by all the devices that have the extension. The structures of the two extensions are the same.
+        var maintenanceExtension = (features & GraphicsFeatures.Presentation) != 0 ? GetSwapchainMaintenanceExtension(adapter.SupportedExtensions, adapter.Manager.EnabledInstanceExtensions) : null;
+        hasPresentFences = maintenanceExtension is not null;
+        if (maintenanceExtension is not null) extensions.Add(maintenanceExtension);
         var presentFenceFeature = new VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT { swapchainMaintenance1 = true };
 
         var priority = 1.0f;

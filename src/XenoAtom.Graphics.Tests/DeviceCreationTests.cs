@@ -181,4 +181,15 @@ public class DeviceCreationTests
             }
         });
     }
+
+    [TestMethod]
+    [DataRow("VK_EXT_swapchain_maintenance1", "VK_EXT_surface_maintenance1", "VK_EXT_swapchain_maintenance1")]
+    [DataRow("VK_KHR_swapchain_maintenance1", "VK_KHR_surface_maintenance1", "VK_KHR_swapchain_maintenance1")]
+    [DataRow("VK_KHR_swapchain_maintenance1 VK_EXT_swapchain_maintenance1", "VK_KHR_surface_maintenance1 VK_EXT_surface_maintenance1", "VK_EXT_swapchain_maintenance1")]
+    [DataRow("VK_KHR_swapchain_maintenance1 VK_EXT_swapchain_maintenance1", "VK_KHR_surface_maintenance1", "VK_KHR_swapchain_maintenance1")]
+    [DataRow("VK_KHR_swapchain_maintenance1", "VK_EXT_surface_maintenance1", null)]
+    [DataRow("VK_EXT_swapchain_maintenance1", "", null)]
+    [DataRow("", "VK_KHR_surface_maintenance1", null)]
+    public void SwapchainMaintenance_NeedsTheTwoExtensionsOfAFamily(string deviceExtensions, string instanceExtensions, string? expected)
+        => Assert.AreEqual(expected, GraphicsDevice.GetSwapchainMaintenanceExtension(new HashSet<string>(deviceExtensions.Split(' ')), new HashSet<string>(instanceExtensions.Split(' '))));
 }

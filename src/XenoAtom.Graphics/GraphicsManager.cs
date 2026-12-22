@@ -43,6 +43,7 @@ public sealed unsafe class GraphicsManager : GraphicsObject
     internal const string HeadlessSurfaceExtensionName = "VK_EXT_headless_surface";
     internal const string SurfaceCapabilitiesExtensionName = "VK_KHR_get_surface_capabilities2";
     internal const string SurfaceMaintenanceExtensionName = "VK_EXT_surface_maintenance1";
+    internal const string SurfaceMaintenanceKhrExtensionName = "VK_KHR_surface_maintenance1";
 
     private readonly GCHandle _thisHandle;
     private readonly DebugLogDelegate? _debugLog;
@@ -101,11 +102,12 @@ public sealed unsafe class GraphicsManager : GraphicsObject
             }
         }
 
-        // One needs the other
-        if (_enabledExtensions.Contains(SurfaceExtensionName) && availableExtensions.Contains(SurfaceCapabilitiesExtensionName) && availableExtensions.Contains(SurfaceMaintenanceExtensionName))
+        // Both do the same, and the older validation layers warn about the second one. They need the extension of the capabilities.
+        var maintenanceExtension = availableExtensions.Contains(SurfaceMaintenanceExtensionName) ? SurfaceMaintenanceExtensionName : SurfaceMaintenanceKhrExtensionName;
+        if (_enabledExtensions.Contains(SurfaceExtensionName) && availableExtensions.Contains(SurfaceCapabilitiesExtensionName) && availableExtensions.Contains(maintenanceExtension))
         {
             _enabledExtensions.Add(SurfaceCapabilitiesExtensionName);
-            _enabledExtensions.Add(SurfaceMaintenanceExtensionName);
+            _enabledExtensions.Add(maintenanceExtension);
         }
 
         if (_enabledExtensions.Contains(PortabilityEnumerationExtensionName))
