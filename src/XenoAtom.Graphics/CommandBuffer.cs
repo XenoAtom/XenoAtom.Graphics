@@ -486,8 +486,8 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// </exception>
     public void Draw(uint vertexCount, uint instanceCount, uint vertexStart, uint instanceStart)
     {
-        PrepareDraw(null);
         ValidateInstanceStart(instanceStart);
+        PrepareDraw(null);
         DrawCore(vertexCount, instanceCount, vertexStart, instanceStart);
     }
 
@@ -518,8 +518,8 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
             throw new GraphicsException(
                 $"The active index buffer does not contain enough data to satisfy the given draw command. {bytesNeeded} bytes are needed, but there are only {availableBytes}.");
         }
-        PrepareDraw(null);
         ValidateInstanceStart(instanceStart);
+        PrepareDraw(null);
         DrawIndexedCore(indexCount, instanceCount, indexStart, vertexOffset, instanceStart);
     }
 
@@ -997,7 +997,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
 
     private void ValidateInstanceStart(uint instanceStart)
     {
-        if (instanceStart != 0 && _graphics.Pipeline!.HasInstanceDivisor && !Device.Adapter.SupportsFirstInstanceWithDivisor)
+        if (instanceStart != 0 && _graphics.Pipeline is { HasInstanceDivisor: true } && !Device.Adapter.SupportsFirstInstanceWithDivisor)
         {
             throw new GraphicsException("The adapter does not support a first instance other than 0 with a vertex layout whose InstanceStepRate is above 1.");
         }
