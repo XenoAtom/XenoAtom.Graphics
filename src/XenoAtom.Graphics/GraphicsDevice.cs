@@ -50,6 +50,7 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
         {
             VkDevice = CreateVkDevice(adapter, options, out var features, out _enabledExtensions);
             Features = features;
+            UsesPresentFences = _enabledExtensions.Contains(SwapchainMaintenanceExtensionName);
             vkGetDeviceQueue(VkDevice, QueueFamilyIndex, 0, out VkQueue);
             ExternalFunctions = new ExternalFunctions(VkDevice, features);
 
@@ -137,7 +138,7 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
     /// <summary>
     /// True when a present can signal a fence.
     /// </summary>
-    internal bool HasPresentFences => _enabledExtensions.Contains(SwapchainMaintenanceExtensionName);
+    internal bool UsesPresentFences { get; set; }
 
     /// <summary>
     /// Gets the maximum count of samples of a 2D texture that is both a target and sampled.

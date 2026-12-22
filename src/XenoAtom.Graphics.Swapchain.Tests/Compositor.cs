@@ -34,8 +34,16 @@ internal sealed class Compositor : IDisposable
         _device = adapter.CreateDevice();
         Mode = mode;
         if (mode.UsesSyncFiles) return;
-        _clientTimeline = _device.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
-        _timeline = _device.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline) { ExportType = mode.Semaphore });
+        try
+        {
+            _clientTimeline = _device.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
+            _timeline = _device.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline) { ExportType = mode.Semaphore });
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
     }
 
     public SharingMode Mode { get; }
@@ -201,9 +209,9 @@ internal sealed class Compositor : IDisposable
 }
 
 /// <summary>
-/// The handles used between the application and the compositor.
+/// The handles used between the application and the compositor, and for a dma-buf the DRM format modifiers that both can use.
 /// </summary>
-internal readonly record struct SharingMode(ExternalMemoryHandleType Memory, ExternalSemaphoreHandleType Semaphore)
+internal readonly record struct SharingMode(ExternalMemoryHandleType Memory, ExternalSemaphoreHandleType Semaphore, ulong[]? Modifiers)
 {
     public bool UsesSyncFiles => Semaphore == ExternalSemaphoreHandleType.SyncFd;
 
@@ -212,23 +220,33 @@ internal readonly record struct SharingMode(ExternalMemoryHandleType Memory, Ext
     /// </summary>
     public static SharingMode? Find(GraphicsAdapter adapter, in TextureDescription description, ExternalMemoryHandleType memory)
     {
-        ulong? modifier = null;
+        ulong[]? modifiers = null;
         if (memory == ExternalMemoryHandleType.DmaBuf)
         {
-            var modifiers = adapter.GetDrmFormatModifiers(description.Format);
-            if (modifiers.Length == 0) return null;
-            modifier = modifiers[0].Modifier;
+            var candidates = new List<ulong>();
+            foreach (var candidate in adapter.GetDrmFormatModifiers(description.Format))
+            {
+                if (CanShare(adapter, description, memory, candidate.Modifier)) candidates.Add(candidate.Modifier);
+            }
+            if (candidates.Count == 0) return null;
+            modifiers = candidates.ToArray();
         }
-        if (!adapter.TryGetExternalTextureProperties(description, memory, modifier, out var properties) || !properties.IsExportable || !properties.IsImportable) return null;
+        else if (!CanShare(adapter, description, memory, null))
+        {
+            return null;
+        }
 
         if (adapter.GetExternalSemaphoreProperties(SemaphoreKind.Binary, ExternalSemaphoreHandleType.SyncFd) is { IsExportable: true, IsImportable: true })
         {
-            return new SharingMode(memory, ExternalSemaphoreHandleType.SyncFd);
+            return new SharingMode(memory, ExternalSemaphoreHandleType.SyncFd, modifiers);
         }
         foreach (var semaphore in new[] { ExternalSemaphoreHandleType.OpaqueWin32, ExternalSemaphoreHandleType.OpaqueFd })
         {
-            if (adapter.GetExternalSemaphoreProperties(SemaphoreKind.Timeline, semaphore) is { IsExportable: true, IsImportable: true }) return new SharingMode(memory, semaphore);
+            if (adapter.GetExternalSemaphoreProperties(SemaphoreKind.Timeline, semaphore) is { IsExportable: true, IsImportable: true }) return new SharingMode(memory, semaphore, modifiers);
         }
         return null;
     }
+
+    private static bool CanShare(GraphicsAdapter adapter, in TextureDescription description, ExternalMemoryHandleType memory, ulong? modifier)
+        => adapter.TryGetExternalTextureProperties(description, memory, modifier, out var properties) && properties is { IsExportable: true, IsImportable: true };
 }

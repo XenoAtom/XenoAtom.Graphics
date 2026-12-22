@@ -614,17 +614,21 @@ public class SubmissionTests : GraphicsDeviceTestBase
     }
 
     [TestMethod]
-    public void WaitForQueue_LetsAnotherThreadSignal()
+    public void Marker_WaitLetsAnotherThreadSignal()
     {
         // As the disposal of a swapchain, when the driver cannot say that the presents are over
         var gate = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
         GD.Submit(new SubmitDescription { WaitSemaphores = [new(gate, 1)] });
-        var wait = Task.Run(() => GD.TryWaitForQueue());
+        var marker = GD.TrySubmitMarker();
+        Assert.AreNotEqual(0ul, marker);
+        Assert.IsFalse(GD.IsMarkerCompleted(marker));
+        var wait = Task.Run(() => GD.Wait(marker, ulong.MaxValue));
         Assert.IsFalse(wait.Wait(50));
         var signal = Task.Run(() => gate.Signal(1));
         Assert.IsTrue(signal.Wait(TimeSpan.FromSeconds(10)));
         Assert.IsTrue(wait.Wait(TimeSpan.FromSeconds(10)));
         Assert.IsTrue(wait.Result);
+        Assert.IsTrue(GD.IsMarkerCompleted(marker));
         GD.WaitForIdle();
     }
 

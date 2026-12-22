@@ -36,6 +36,11 @@ internal sealed class TrackedImage(int id, VkImage image, VkImageAspectFlags asp
     public Texture? GuardedTexture { get; set; }
 
     /// <summary>
+    /// True once a command buffer has used the image. The updates by the device do not count.
+    /// </summary>
+    public bool IsRecorded { get; set; }
+
+    /// <summary>
     /// True when the shaders can read the image in its resting layout.
     /// </summary>
     public bool IsRestingForShaders => RestingLayout is VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL or VK_IMAGE_LAYOUT_GENERAL;
@@ -281,6 +286,11 @@ internal sealed class ResourceTracker
     public int ResourceCount => _entryCount;
 
     /// <summary>
+    /// True for the recording of a command buffer, and false for the ones of the device itself.
+    /// </summary>
+    public bool IsCommandBuffer { get; set; }
+
+    /// <summary>
     /// The external textures and the images of swapchains used by the recording: a submission must check that it can use them.
     /// </summary>
     public ReadOnlySpan<Texture> GuardedTextures => CollectionsMarshal.AsSpan(_guardedTextures);
@@ -460,6 +470,7 @@ internal sealed class ResourceTracker
         }
 
         _guardedTextures.Clear();
+        IsCommandBuffer = false;
         _entryCount = 0;
         _modifiedCount = 0;
         _batch++;
@@ -497,6 +508,7 @@ internal sealed class ResourceTracker
         if (image is not null)
         {
             entry.State.Layout = image.RestingLayout;
+            if (IsCommandBuffer) image.IsRecorded = true;
             if (image.GuardedTexture is { } texture) _guardedTextures.Add(texture);
         }
         return ref entry;

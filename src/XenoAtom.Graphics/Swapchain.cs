@@ -203,13 +203,13 @@ public abstract class Swapchain : GraphicsDeviceObject
     /// <param name="depthFormat">The format of the depth texture shared by the framebuffers, or <c>null</c>.</param>
     /// <param name="resources">
     /// What must live as long as the images, or <c>null</c>. It is disposed once, when they are destroyed: released, and used by no command buffer and no pending submission any more. This
-    /// can happen in any thread that uses the device, or in the one that disposes a command buffer.
+    /// can happen in any thread that uses the device, or in the one that disposes a command buffer. It must not throw: its exceptions are ignored.
     /// </param>
     /// <remarks>
     /// It can be called by the constructor, <see cref="ResizeCore"/> and <see cref="AcquireCore"/>, once everything else that can fail is done. When they throw after this call, there is nothing to
     /// acquire until the next <see cref="Resize"/>.
     /// </remarks>
-    /// <exception cref="ArgumentException">There is no image, or they are not different render targets of the device with the same size and format, or one is already in a swapchain.</exception>
+    /// <exception cref="ArgumentException">There is no image, or they are not different render targets of the device with the same size and format, or one is already in a swapchain, or is an ordinary texture that a command buffer has used.</exception>
     /// <exception cref="InvalidOperationException">An image is acquired.</exception>
     /// <exception cref="GraphicsException">The driver failed.</exception>
     /// <exception cref="ObjectDisposedException">The swapchain or an image is disposed.</exception>
@@ -234,12 +234,16 @@ public abstract class Swapchain : GraphicsDeviceObject
             var isDuplicate = texture.Owner is not null;
             for (var j = 0; j < i; j++) isDuplicate |= images[j].Texture == texture;
             if (isDuplicate) throw new ArgumentException("A texture can be only one image of one swapchain.", nameof(images));
+
+            // This recording could be submitted without the swapchain. The recordings that use an external texture are always checked.
+            if (texture.Tracking is { GuardedTexture: null, IsRecorded: true }) throw new ArgumentException("A texture that a command buffer has already used cannot be an image of a swapchain.", nameof(images));
         }
 
         var set = new ImageSet(Device, images, depthFormat, resources);
-        _images?.ReleaseAll();
+        var previous = _images;
         _images = set;
         State = SwapchainState.Idle;
+        previous?.ReleaseAll();
     }
 
     /// <summary>
@@ -513,7 +517,17 @@ public abstract class Swapchain : GraphicsDeviceObject
             Dispose();
         }
 
-        internal override void Destroy() => _resources?.Dispose();
+        internal override void Destroy()
+        {
+            try
+            {
+                _resources?.Dispose();
+            }
+            catch
+            {
+                // The caller is any code that releases an image: it can do nothing about it, and has other things to release
+            }
+        }
     }
 
     /// <summary>

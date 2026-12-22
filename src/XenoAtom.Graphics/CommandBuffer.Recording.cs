@@ -164,6 +164,7 @@ public sealed unsafe partial class CommandBuffer
     {
         ReleaseRecording();
         _recording = Device.RentRecording(flags);
+        _recording.Resources.IsCommandBuffer = true;
         _cb = _recording.CommandBuffer;
         State = CommandBufferState.Recording;
         if (Name is { } name && Device.Adapter.Manager.IsDebugEnabled) SetNativeName(name);

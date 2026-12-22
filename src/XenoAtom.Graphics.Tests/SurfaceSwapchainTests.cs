@@ -4,6 +4,7 @@
 
 using System;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using XenoAtom.Graphics.Vk;
 
@@ -167,22 +168,67 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
     }
 
     [TestMethod]
-    public void Dispose_CannotWaitForThePresents()
+    [DataRow(true)]
+    [DataRow(false)]
+    public void Dispose_BeforeTheEndOfThePresents(bool usesPresentFences)
     {
-        // What the window system may still use is destroyed with the device
+        GD.UsesPresentFences &= usesPresentFences;
         var source = CreateSource();
-        using (var device = GD.Adapter.CreateDevice())
-        {
-            var swapchain = device.CreateSwapchain(new SwapchainDescription(source, InitialWidth, InitialHeight, null, false));
-            Assert.AreEqual(SwapchainStatus.Success, swapchain.Acquire());
-            Assert.AreEqual(SwapchainStatus.Success, swapchain.Present());
-            device.WaitForIdle();
-            device.FailingCall = NativeCall.WaitForPresents;
-            swapchain.Dispose();
-            Assert.AreEqual(NativeCall.None, device.FailingCall);
-        }
+        var swapchain = CreateSwapchain(source, vsync: false, srgb: false, depth: false);
+        RenderFrame(swapchain, RgbaFloat.Red);
+        GD.FailingCall = NativeCall.WaitForPresents;
+        swapchain.Dispose();
+        Assert.AreEqual(NativeCall.None, GD.FailingCall);
+
+        // The native swapchain is destroyed by the next call that releases something, then the window is free
+        GD.Refresh();
         using var next = CreateSwapchain(source, vsync: false, srgb: false, depth: false);
         RenderFrame(next, RgbaFloat.Red);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void Frames_WithAndWithoutPresentFences(bool usesPresentFences)
+    {
+        GD.UsesPresentFences &= usesPresentFences;
+        var source = CreateSource();
+        for (var i = 0; i < 2; i++)
+        {
+            using var swapchain = CreateSwapchain(source, vsync: false, srgb: false, depth: true);
+            for (var j = 0; j < 6; j++)
+            {
+                RenderFrame(swapchain, RgbaFloat.Green);
+                if (j % 2 == 1) swapchain.Resize(InitialWidth, InitialHeight);
+            }
+        }
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void OldImages_AreReleasedWithoutWaiting(bool usesPresentFences)
+    {
+        GD.UsesPresentFences &= usesPresentFences;
+        using var swapchain = CreateSwapchain(vsync: false);
+        Assert.AreEqual(SwapchainStatus.Success, swapchain.Acquire());
+        var commands = GD.CreateCommandBuffer();
+        commands.Begin();
+        commands.SetFramebuffer(swapchain.Framebuffer);
+        commands.ClearColorTarget(0, RgbaFloat.Red);
+        commands.End();
+        GD.Submit(commands, swapchain);
+        Assert.AreEqual(SwapchainStatus.Success, swapchain.Present());
+        GD.WaitForIdle();
+
+        // The recording keeps the old images. Its disposal does not depend on what was submitted since the resize.
+        swapchain.Resize(InitialWidth, InitialHeight);
+        var gate = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
+        GD.Submit(new SubmitDescription { WaitSemaphores = [new(gate, 1)] });
+        Assert.IsTrue(Task.Run(commands.Dispose).Wait(TimeSpan.FromSeconds(10)));
+        GD.Refresh();
+        gate.Signal(1);
+        RenderFrame(swapchain, RgbaFloat.Red);
     }
 
     private SurfaceSwapchain CreateSwapchain(bool vsync, bool srgb = false, bool depth = false) => CreateSwapchain(CreateSource(), vsync, srgb, depth);

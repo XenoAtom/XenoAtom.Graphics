@@ -413,6 +413,12 @@ public class SwapchainTests : GraphicsDeviceTestBase
         Assert.Throws<ObjectDisposedException>(() => swapchain.SetTextures(texture, disposed));
         Assert.Throws<ArgumentException>(() => swapchain.SetTextures(texture, GD.CreateTexture(description with { Width = 8 })));
 
+        // Its recording would escape the checks of the swapchain
+        var recorded = GD.CreateTexture(description);
+        using var framebuffer = GD.CreateFramebuffer(new FramebufferDescription(null, recorded));
+        using var commands = Clear(framebuffer, RgbaFloat.Red);
+        Assert.Throws<ArgumentException>(() => swapchain.SetTextures(recorded));
+
         // The textures still belong to the caller, and the swapchain has its image
         Assert.IsFalse(texture.IsDisposed);
         RenderFrame(swapchain, RgbaFloat.Red);
@@ -431,6 +437,20 @@ public class SwapchainTests : GraphicsDeviceTestBase
         swapchain.LateResizeError = null;
         swapchain.Resize(8, 8);
         RenderFrame(swapchain, RgbaFloat.Red);
+    }
+
+    [TestMethod]
+    public void Resources_ThatThrowDoNotLoseTheNewImages()
+    {
+        using var swapchain = new FakeSwapchain(GD) { DisposeError = new InvalidOperationException("The resources cannot be disposed") };
+        for (var i = 1u; i <= 3; i++)
+        {
+            swapchain.Resize(8 * i, 8);
+            Assert.AreEqual(8 * i, swapchain.Width);
+            Assert.AreEqual((int)i, swapchain.ResourcesDisposedCount);
+            RenderFrame(swapchain, RgbaFloat.Red);
+            GD.WaitForIdle();
+        }
     }
 
     [TestMethod]
@@ -498,6 +518,7 @@ public class SwapchainTests : GraphicsDeviceTestBase
         public Exception? PresentError { get; set; }
         public Exception? ResizeError { get; set; }
         public Exception? LateResizeError { get; set; }
+        public Exception? DisposeError { get; init; }
         public GraphicsSemaphore? PresentSemaphore { get; init; }
         public int ImageIndex { get; set; }
         public int CancelCount { get; private set; }
@@ -544,7 +565,11 @@ public class SwapchainTests : GraphicsDeviceTestBase
 
         private sealed class Resources(FakeSwapchain swapchain) : IDisposable
         {
-            public void Dispose() => swapchain.ResourcesDisposedCount++;
+            public void Dispose()
+            {
+                swapchain.ResourcesDisposedCount++;
+                if (swapchain.DisposeError is not null) throw swapchain.DisposeError;
+            }
         }
     }
 }

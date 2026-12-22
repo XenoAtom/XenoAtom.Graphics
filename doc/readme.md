@@ -317,10 +317,12 @@ sealed class SharedSwapchain(GraphicsDevice device, ICompositor compositor) : Sw
                 _frames[i].Rendered ??= Device.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Binary) { ExportType = ExternalSemaphoreHandleType.SyncFd });
 
                 var texture = textures[i] = Device.CreateExportableTexture(description, export);
+                var planes = new TexturePlaneLayout[texture.PlaneCount];
+                for (var plane = 0; plane < planes.Length; plane++) planes[plane] = texture.GetPlaneLayout(plane);
                 var fd = texture.ExportMemory(out _);
                 try
                 {
-                    _compositor.Attach(surface, i, fd, texture.DrmFormatModifier, texture.GetPlaneLayout(0)); // Duplicates the descriptor
+                    _compositor.Attach(surface, i, fd, texture.DrmFormatModifier, planes); // Duplicates the descriptor
                 }
                 finally
                 {
@@ -353,8 +355,14 @@ sealed class SharedSwapchain(GraphicsDevice device, ICompositor compositor) : Sw
 
         // The compositor gives the image back with a fence, -1 when it has already finished
         if (!_compositor.TryGetRelease(_surface, _next, timeout, out var fence)) return SwapchainStatus.Timeout;
-        frame.Acquired!.ImportHandle(ExternalSemaphoreHandleType.SyncFd, fence);
-        _compositor.Close(fence);
+        try
+        {
+            frame.Acquired!.ImportHandle(ExternalSemaphoreHandleType.SyncFd, fence);
+        }
+        finally
+        {
+            _compositor.Close(fence);
+        }
 
         acquisition = new SwapchainAcquisition(_next, frame.Acquired!);
         _next = (_next + 1) % FrameCount;

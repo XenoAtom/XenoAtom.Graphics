@@ -71,11 +71,7 @@ internal sealed class SharedSwapchain : Swapchain
         {
             for (var i = 0; i < FrameCount; i++)
             {
-                var export = new TextureExportDescription(_compositor.Mode.Memory);
-                if (_compositor.Mode.Memory == ExternalMemoryHandleType.DmaBuf)
-                {
-                    export = export with { DrmFormatModifiers = Array.ConvertAll(Device.Adapter.GetDrmFormatModifiers(description.Format), modifier => modifier.Modifier) };
-                }
+                var export = new TextureExportDescription(_compositor.Mode.Memory) { DrmFormatModifiers = _compositor.Mode.Modifiers };
                 textures.Add(Device.CreateExportableTexture(description, export));
             }
             Attach(surface, description, textures);
