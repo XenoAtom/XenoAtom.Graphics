@@ -211,7 +211,7 @@ public sealed unsafe partial class GraphicsDevice
             throw new GraphicsException($"A target cannot be larger than {Adapter.Limits.maxFramebufferWidth}x{Adapter.Limits.maxFramebufferHeight}.");
         }
         var layers = (ulong)description.ArrayLayers * ((description.Usage & TextureUsage.Cubemap) != 0 ? 6u : 1u);
-        if (layers > Adapter.Limits.maxImageArrayLayers) throw new GraphicsException($"A texture cannot have more than {Adapter.Limits.maxImageArrayLayers} array layers.");
+        if ((description.Usage & TextureUsage.Staging) == 0 && layers > Adapter.Limits.maxImageArrayLayers) throw new GraphicsException($"A texture cannot have more than {Adapter.Limits.maxImageArrayLayers} array layers.");
     }
 
     /// <summary>

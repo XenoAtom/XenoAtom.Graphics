@@ -387,4 +387,14 @@ public class ValidationTests : GraphicsDeviceTestBase
         cb.End();
         GD.Submit(cb);
     }
+
+    [TestMethod]
+    public void StagingTexture_CanHaveMoreLayersThanAnImage()
+    {
+        // It is a buffer, which can be copied to several images
+        var layers = GD.Adapter.Limits.maxImageArrayLayers + 1;
+        var description = TextureDescription.Texture2D(1, 1, 1, layers, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Staging);
+        Assert.AreEqual(layers, GD.CreateTexture(description).ArrayLayers);
+        Assert.Throws<GraphicsException>(() => GD.CreateTexture(description with { Usage = TextureUsage.Sampled }));
+    }
 }
