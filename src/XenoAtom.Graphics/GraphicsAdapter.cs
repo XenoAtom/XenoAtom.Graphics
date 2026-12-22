@@ -33,7 +33,9 @@ public sealed unsafe partial class GraphicsAdapter
     internal readonly uint QueueFamilyIndex = uint.MaxValue;
 
     internal readonly bool SupportsTimestamps;
-    internal readonly ulong MaxTimelineValueDifference;
+
+    // A test changes it, to have a small limit with any driver
+    internal ulong MaxTimelineValueDifference;
     internal readonly bool SupportsComputeSubgroupSize;
     internal readonly uint MaxVertexAttributeDivisor;
 

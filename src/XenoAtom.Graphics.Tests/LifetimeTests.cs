@@ -105,6 +105,7 @@ public class LifetimeTests : GraphicsDeviceTestBase
     public void FailedWait_LetsTheDeviceBeDisposedAgain()
     {
         var device = GD.Adapter.CreateDevice();
+        using (var semaphore = device.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline))) device.Submit(new SubmitDescription { SignalSemaphores = [new(semaphore, 1)] });
         device.FailingCall = NativeCall.WaitDeviceIdle;
         Assert.Throws<GraphicsException>(device.Dispose);
         Assert.IsFalse(device.IsDisposed);
@@ -343,8 +344,10 @@ public class LifetimeTests : GraphicsDeviceTestBase
         var count = 0;
         Assert.Throws<InvalidOperationException>(() => manager.GetBestAdapter().CreateDevice(new GraphicsDeviceOptions
         {
-            OnResourceCreated = _ =>
+            OnResourceCreated = resource =>
             {
+                // Nobody would have the device to dispose it again
+                ((GraphicsDeviceObject)resource).Device.FailingCall = NativeCall.WaitDeviceIdle;
                 if (++count == failingSampler) throw new InvalidOperationException("Test");
             }
         }));

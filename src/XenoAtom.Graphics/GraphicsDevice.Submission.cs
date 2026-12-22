@@ -425,13 +425,14 @@ public sealed unsafe partial class GraphicsDevice
         var semaphore = operation.Semaphore ?? throw new ArgumentException("A wait or a signal has no semaphore.");
         if (semaphore.Device != this) throw new GraphicsException("A semaphore can be used only by the device that created it.");
 
+        var value = operation.Value;
         semaphore.AddReference();
         try
         {
             var isResolved = true;
-            var oldState = isWait ? semaphore.PrepareWait(submission, operation.Value, out isResolved) : semaphore.PrepareSignal(submission, operation.Value);
+            var oldState = isWait ? semaphore.PrepareWait(submission, ref value, out isResolved) : semaphore.PrepareSignal(submission, value);
             _changedSemaphores.Add((semaphore, oldState));
-            if (!isResolved) _unresolvedWaits.Add((semaphore, operation.Value, submission));
+            if (!isResolved) _unresolvedWaits.Add((semaphore, value, submission));
         }
         catch
         {
@@ -440,7 +441,7 @@ public sealed unsafe partial class GraphicsDevice
         }
 
         // An external texture changes hands with the semaphores: all the commands must wait for it
-        _semaphoreInfos[index] = new VkSemaphoreSubmitInfo { semaphore = semaphore.VkSemaphore, value = operation.Value, stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT };
+        _semaphoreInfos[index] = new VkSemaphoreSubmitInfo { semaphore = semaphore.VkSemaphore, value = value, stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT };
     }
 
     private VkResult SubmitNative(int recordingCount, int waitCount, int signalCount, ulong value)
@@ -474,10 +475,10 @@ public sealed unsafe partial class GraphicsDevice
     /// </summary>
     internal bool HasUnresolvedWait(ulong submission)
     {
-        RemoveResolvedWaits();
+        // The list does not change here: a submission that fails removes what it has added at the end
         foreach (var wait in _unresolvedWaits)
         {
-            if (wait.Submission <= submission) return true;
+            if (wait.Submission <= submission && !IsResolved(wait)) return true;
         }
         return false;
     }
@@ -487,10 +488,12 @@ public sealed unsafe partial class GraphicsDevice
     {
         for (var i = _unresolvedWaits.Count - 1; i >= 0; i--)
         {
-            var (semaphore, value, submission) = _unresolvedWaits[i];
-            if (submission <= Volatile.Read(ref _completedValue) || semaphore.GetCurrentValue() >= value) _unresolvedWaits.RemoveAt(i);
+            if (IsResolved(_unresolvedWaits[i])) _unresolvedWaits.RemoveAt(i);
         }
     }
+
+    private bool IsResolved(in (GraphicsSemaphore Semaphore, ulong Value, ulong Submission) wait)
+        => wait.Submission <= Volatile.Read(ref _completedValue) || wait.Semaphore.GetCurrentValue() >= wait.Value;
 
     /// <summary>
     /// Waits until the queue has executed all that was given to it, the presents included, as <c>vkQueueWaitIdle</c> does. But it does not have the lock of the queue during the wait,
@@ -581,7 +584,9 @@ public sealed unsafe partial class GraphicsDevice
         {
             // Another thread may already be destroying the device
             if (_isIdleForDispose || VkDevice == default) return;
-            var result = IsFailing(NativeCall.WaitDeviceIdle) ? VK_ERROR_OUT_OF_HOST_MEMORY : vkDeviceWaitIdle(VkDevice);
+
+            // Without a submission there is nothing to wait for. A constructor that fails then has nothing else that can fail.
+            var result = _submittedValue == 0 ? VK_SUCCESS : IsFailing(NativeCall.WaitDeviceIdle) ? VK_ERROR_OUT_OF_HOST_MEMORY : vkDeviceWaitIdle(VkDevice);
             if (result != VK_ERROR_DEVICE_LOST) result.VkCheck("Unable to wait for the end of the commands: the device is not disposed.");
             _isIdleForDispose = true;
         }

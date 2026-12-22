@@ -71,6 +71,9 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     // The values that the pending submissions will set in a timeline semaphore, in increasing order. It can also contain values that are already reached.
     private readonly List<ulong> _pendingSignals = new();
 
+    // The values of a timeline semaphore that submissions wait for, in the order of the submissions. It can also contain submissions that are already completed.
+    private readonly List<(ulong Value, ulong Submission)> _pendingWaits = new();
+
     internal GraphicsSemaphore(GraphicsDevice device, in SemaphoreDescription description) : base(device)
     {
         Kind = description.Kind;
@@ -336,6 +339,7 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
                     // What is known of the previous semaphore does not hold for this one
                     _state = new SubmissionState { Payload = PayloadKind.Shared, LastSubmission = _state.LastSubmission };
                     _pendingSignals.Clear();
+                    _pendingWaits.Clear();
                     _isImported = true;
                 }
             }
@@ -350,22 +354,22 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     /// Changes the state for a submission that waits for the semaphore, and returns the old one. The caller has the lock of the queue, and a reference on the semaphore.
     /// </summary>
     /// <param name="submission">The number of the submission.</param>
-    /// <param name="value">The value of a timeline semaphore.</param>
+    /// <param name="value">The value of a timeline semaphore. A value that is already passed is replaced by the current one, because Vulkan limits the distance between them.</param>
     /// <param name="isResolved">False when nothing that is submitted will end the wait: the CPU has to do it.</param>
-    internal SubmissionState PrepareWait(ulong submission, ulong value, out bool isResolved)
+    internal SubmissionState PrepareWait(ulong submission, ref ulong value, out bool isResolved)
     {
         ThrowIfDisposed();
         var state = _state;
         isResolved = true;
         if (Kind == SemaphoreKind.Timeline)
         {
+            var current = GetCurrentValue();
+            value = Math.Max(value, current);
+            ThrowIfTooFar(value, current);
+
             // The outside can have submitted the signal of a shared one: only the caller knows it
-            if (_state.LastSignalValue < value)
-            {
-                var current = GetCurrentValue();
-                ThrowIfTooFar(value, current);
-                isResolved = current >= value || _state.Payload == PayloadKind.Shared;
-            }
+            isResolved = value <= Math.Max(current, _state.LastSignalValue) || _state.Payload == PayloadKind.Shared;
+            _pendingWaits.Add((value, submission));
             _state.LastWaitValue = Math.Max(_state.LastWaitValue, value);
         }
         else
@@ -418,6 +422,7 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     /// </summary>
     internal void Restore(in SubmissionState state)
     {
+        while (_pendingWaits.Count > 0 && _pendingWaits[^1].Submission == _state.LastSubmission) _pendingWaits.RemoveAt(_pendingWaits.Count - 1);
         if (_state.LastSignalValue != state.LastSignalValue) _pendingSignals.RemoveAt(_pendingSignals.Count - 1);
         _state = state;
     }
@@ -451,9 +456,22 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
 
     private void ThrowIfTooFar(ulong value, ulong current)
     {
-        if (value > current && value - current > Device.Adapter.MaxTimelineValueDifference)
+        // The distance counts from the values that the pending submissions wait for and signal too
+        var lowest = current;
+        var highest = _pendingSignals.Count == 0 ? current : Math.Max(current, _pendingSignals[^1]);
+        var completedCount = 0;
+        while (completedCount < _pendingWaits.Count && Device.IsCompleted(_pendingWaits[completedCount].Submission)) completedCount++;
+        _pendingWaits.RemoveRange(0, completedCount);
+        foreach (var wait in _pendingWaits)
         {
-            throw new ArgumentOutOfRangeException(nameof(value), value, $"The value of a timeline semaphore cannot be more than {Device.Adapter.MaxTimelineValueDifference} above the current one.");
+            lowest = Math.Min(lowest, wait.Value);
+            highest = Math.Max(highest, wait.Value);
+        }
+
+        var maximum = Device.Adapter.MaxTimelineValueDifference;
+        if ((value > lowest && value - lowest > maximum) || (highest > value && highest - value > maximum))
+        {
+            throw new ArgumentOutOfRangeException(nameof(value), value, $"The value of a timeline semaphore cannot be more than {maximum} away from the current one and from the pending ones.");
         }
     }
 
@@ -477,6 +495,17 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
         get
         {
             lock (Device.QueueLock) return Kind == SemaphoreKind.Binary && _state.Payload is PayloadKind.Unsignaled or PayloadKind.Faulted;
+        }
+    }
+
+    /// <summary>
+    /// The count of threads that wait for the semaphore, for the tests.
+    /// </summary>
+    internal int HostWaitCount
+    {
+        get
+        {
+            lock (Device.QueueLock) return _hostWaitCount;
         }
     }
 

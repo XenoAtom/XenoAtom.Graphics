@@ -250,6 +250,38 @@ public class SemaphoreTests : GraphicsDeviceTestBase
     }
 
     [TestMethod]
+    public void Timeline_DistanceBetweenValuesIsLimited()
+    {
+        // A small limit, that each driver supports
+        var maximum = GD.Adapter.MaxTimelineValueDifference;
+        GD.Adapter.MaxTimelineValueDifference = 100;
+        try
+        {
+            // A value that is passed since a long time
+            var gate = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
+            var timeline = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline) { InitialValue = 1000 });
+            Assert.IsTrue(GD.Submit(new SubmitDescription { WaitSemaphores = [new(timeline, 0)] }).Wait(LongTime));
+
+            // From a pending wait, and not only from the current value
+            var token = GD.Submit(new SubmitDescription { WaitSemaphores = [new(gate, 1), new(timeline, 1000)] });
+            timeline.Signal(1050);
+            Assert.Throws<ArgumentOutOfRangeException>(() => timeline.Signal(1101));
+            Assert.Throws<ArgumentOutOfRangeException>(() => GD.Submit(new SubmitDescription { SignalSemaphores = [new(timeline, 1101)] }));
+            Assert.Throws<ArgumentOutOfRangeException>(() => GD.Submit(new SubmitDescription { WaitSemaphores = [new(timeline, 1100), new(timeline, 1101)] }));
+            timeline.Signal(1060);
+
+            gate.Signal(1);
+            Assert.IsTrue(token.Wait(LongTime));
+            GD.Submit(new SubmitDescription { SignalSemaphores = [new(timeline, 1160)] }).Wait();
+            Assert.AreEqual(1160ul, timeline.Value);
+        }
+        finally
+        {
+            GD.Adapter.MaxTimelineValueDifference = maximum;
+        }
+    }
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public void Binary_WaitIsRefusedUntilTheCpuSignals(bool signalsGate)
@@ -281,14 +313,8 @@ public class SemaphoreTests : GraphicsDeviceTestBase
         var semaphore = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
         GD.Submit(new SubmitDescription { WaitSemaphores = [new(gate, 1)], SignalSemaphores = [new(semaphore, 1)] });
 
-        using var isStarted = new ManualResetEventSlim();
-        var wait = Task.Run(() =>
-        {
-            isStarted.Set();
-            return semaphore.Wait(1, LongTime);
-        });
-        isStarted.Wait();
-        Thread.Sleep(20);
+        var wait = Task.Run(() => semaphore.Wait(1, LongTime));
+        Assert.IsTrue(SpinWait.SpinUntil(() => semaphore.HostWaitCount == 1, LongTime));
         semaphore.Dispose();
         gate.Signal(1);
         GD.WaitForIdle();
