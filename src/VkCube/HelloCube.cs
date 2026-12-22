@@ -106,7 +106,8 @@ public class HelloCube
 
         // A frame begins with an image of the swapchain...
         var status = _swapChain.Acquire();
-        if (status is SwapchainStatus.Success or SwapchainStatus.Suboptimal)
+        var isSuboptimal = status == SwapchainStatus.Suboptimal;
+        if (isSuboptimal || status == SwapchainStatus.Success)
         {
             Render();
 
@@ -115,16 +116,15 @@ public class HelloCube
             status = _swapChain.Present();
         }
 
-        switch (status)
+        if (status == SwapchainStatus.SurfaceLost)
         {
-            case SwapchainStatus.Suboptimal:
-            case SwapchainStatus.OutOfDate:
-                _windowClientSize = default; // Resized at the next frame
-                break;
-            case SwapchainStatus.SurfaceLost:
-                _swapChain.Dispose();
-                _swapChain = CreateSwapchain();
-                break;
+            _swapChain.Dispose();
+            _swapChain = CreateSwapchain();
+        }
+        else if (isSuboptimal || status is SwapchainStatus.Suboptimal or SwapchainStatus.OutOfDate)
+        {
+            // Resized at the next frame, even when the present of a suboptimal image succeeds
+            _windowClientSize = default;
         }
     }
 

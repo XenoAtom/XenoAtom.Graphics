@@ -211,6 +211,7 @@ while (window.IsOpen)
     var status = swapchain.Acquire();
     if (status is SwapchainStatus.Success or SwapchainStatus.Suboptimal)
     {
+        mustResize |= status == SwapchainStatus.Suboptimal; // The present can succeed all the same
         commands.Begin();
         commands.SetFramebuffer(swapchain.Framebuffer);
         commands.ClearColorTarget(0, RgbaFloat.CornflowerBlue);
