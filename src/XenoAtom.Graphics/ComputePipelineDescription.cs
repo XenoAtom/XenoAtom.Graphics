@@ -97,7 +97,7 @@ public readonly struct ComputePipelineDescription : IEquatable<ComputePipelineDe
         return ReferenceEquals(ComputeShader, other.ComputeShader)
             && Util.ArrayEquals(ResourceLayouts, other.ResourceLayouts)
             && Util.ArrayEqualsEquatable(Specializations, other.Specializations)
-            && Util.ArrayEqualsEquatable(PushConstantRanges, other.PushConstantRanges)
+            && PushConstantRanges.AsSpan().SequenceEqual(other.PushConstantRanges)
             && RequestedSubgroupSize == other.RequestedSubgroupSize;
     }
 

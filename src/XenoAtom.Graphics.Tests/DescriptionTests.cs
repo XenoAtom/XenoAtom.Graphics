@@ -107,12 +107,23 @@ public class DescriptionTests : GraphicsDeviceTestBase
 
         AssertContent(new BlendStateDescription(default, BlendAttachmentDescription.OverrideBlend), new BlendStateDescription(default, BlendAttachmentDescription.OverrideBlend), new BlendStateDescription(default, BlendAttachmentDescription.AlphaBlend));
         AssertContent(Layout(ShaderStages.Vertex), Layout(ShaderStages.Vertex), Layout(ShaderStages.Fragment));
-        AssertContent(Compute(16), Compute(16), Compute(32));
-        AssertContent(Compute(16), Compute(16), Compute(16) with { RequestedSubgroupSize = 8 });
+
+        var shader = TestShaders.LoadCompute(GD, "FillBuffer");
+        var otherShader = TestShaders.LoadCompute(GD, "FillBuffer");
+        var resources = GD.CreateResourceLayout(Layout(ShaderStages.Compute));
+        var otherResources = GD.CreateResourceLayout(Layout(ShaderStages.Compute));
+        var compute = Compute();
+        AssertContent(compute, Compute(), compute with { ComputeShader = otherShader });
+        AssertContent(compute, Compute(), compute with { ResourceLayouts = [otherResources] });
+        AssertContent(compute, Compute(), compute with { Specializations = [new SpecializationConstant(1, 32u)] });
+        AssertContent(compute, Compute(), compute with { PushConstantRanges = [new(ShaderStages.Compute, 0, 32)] });
+        AssertContent(compute, Compute(), compute with { RequestedSubgroupSize = 8 });
+        // A constructor gives an empty array, and an initializer can leave null
+        AssertContent(compute with { PushConstantRanges = [] }, compute with { PushConstantRanges = null! }, compute);
 
         static ResourceLayoutDescription Layout(ShaderStages stages) => new(new ResourceLayoutElementDescription("Texture", ResourceKind.TextureReadOnly, stages));
 
-        static ComputePipelineDescription Compute(uint size) => new() { PushConstantRanges = [new(ShaderStages.Compute, 0, size)], Specializations = [new SpecializationConstant(1, size)] };
+        ComputePipelineDescription Compute() => new(shader, resources, [new SpecializationConstant(1, 16u)]) { PushConstantRanges = [new(ShaderStages.Compute, 0, 16)] };
 
         static void AssertContent(object value, object same, object other)
         {
