@@ -1,35 +1,35 @@
 using static XenoAtom.Interop.vulkan;
-using static XenoAtom.Graphics.Vk.VulkanUtil;
+using XenoAtom.Interop;
 
 namespace XenoAtom.Graphics.Vk
 {
     internal static unsafe class VkSurfaceUtil
     {
-        internal static VkSurfaceKHR CreateSurface(VkGraphicsDevice gd, VkInstance instance, SwapchainSource swapchainSource)
+        internal static VkSurfaceKHR CreateSurface(GraphicsManager manager, SwapchainSource swapchainSource)
         {
-            if (!gd.Manager.EnabledInstanceExtensions.Contains(GraphicsManager.SurfaceExtensionName))
+            if (!manager.EnabledInstanceExtensions.Contains(GraphicsManager.SurfaceExtensionName))
                 throw new GraphicsException($"The required instance extension was not available: {GraphicsManager.SurfaceExtensionName}");
 
             switch (swapchainSource)
             {
                 case XlibSwapchainSource xlibSource:
-                    if (!gd.Manager.EnabledInstanceExtensions.Contains(GraphicsManager.XlibSurfaceExtensionName))
+                    if (!manager.EnabledInstanceExtensions.Contains(GraphicsManager.XlibSurfaceExtensionName))
                     {
                         throw new GraphicsException($"The required instance extension was not available: {GraphicsManager.XlibSurfaceExtensionName}");
                     }
-                    return CreateXlib(instance, xlibSource);
+                    return CreateXlib(manager.VkInstance, xlibSource);
                 case WaylandSwapchainSource waylandSource:
-                    if (!gd.Manager.EnabledInstanceExtensions.Contains(GraphicsManager.WaylandSurfaceExtensionName))
+                    if (!manager.EnabledInstanceExtensions.Contains(GraphicsManager.WaylandSurfaceExtensionName))
                     {
                         throw new GraphicsException($"The required instance extension was not available: {GraphicsManager.WaylandSurfaceExtensionName}");
                     }
-                    return CreateWayland(instance, waylandSource);
+                    return CreateWayland(manager.VkInstance, waylandSource);
                 case Win32SwapchainSource win32Source:
-                    if (!gd.Manager.EnabledInstanceExtensions.Contains(GraphicsManager.Win32SurfaceExtensionName))
+                    if (!manager.EnabledInstanceExtensions.Contains(GraphicsManager.Win32SurfaceExtensionName))
                     {
                         throw new GraphicsException($"The required instance extension was not available: {GraphicsManager.Win32SurfaceExtensionName}");
                     }
-                    return CreateWin32(instance, win32Source);
+                    return CreateWin32(manager.VkInstance, win32Source);
                 default:
                     throw new GraphicsException($"The provided SwapchainSource cannot be used to create a Vulkan surface.");
             }
@@ -42,7 +42,7 @@ namespace XenoAtom.Graphics.Vk
             surfaceCI.hinstance = win32Source.Hinstance;
             var vkCreateWin32SurfaceKHR = vkGetInstanceProcAddr<PFN_vkCreateWin32SurfaceKHR>(instance);
             VkResult result = vkCreateWin32SurfaceKHR.Invoke(instance, surfaceCI, null, out VkSurfaceKHR surface);
-            CheckResult(result);
+            result.VkCheck("Unable to create a surface.");
             return surface;
         }
 
@@ -53,7 +53,7 @@ namespace XenoAtom.Graphics.Vk
             xsci.window = (nuint)xlibSource.Window;
             var vkCreateXlibSurfaceKHR = vkGetInstanceProcAddr<PFN_vkCreateXlibSurfaceKHR>(instance);
             VkResult result = vkCreateXlibSurfaceKHR.Invoke(instance, xsci, null, out VkSurfaceKHR surface);
-            CheckResult(result);
+            result.VkCheck("Unable to create a surface.");
             return surface;
         }
 
@@ -66,7 +66,7 @@ namespace XenoAtom.Graphics.Vk
             };
             var vkCreateWaylandSurfaceKHR = vkGetInstanceProcAddr<PFN_vkCreateWaylandSurfaceKHR>(instance);
             VkResult result = vkCreateWaylandSurfaceKHR.Invoke(instance, wsci, null, out VkSurfaceKHR surface);
-            CheckResult(result);
+            result.VkCheck("Unable to create a surface.");
             return surface;
         }
     }

@@ -5,42 +5,22 @@
 namespace XenoAtom.Graphics;
 
 /// <summary>
-/// Describes the state of a <see cref="CommandBuffer"/>.
+/// The state of a <see cref="CommandBuffer"/>. It does not say whether the GPU has completed the commands: see <see cref="SubmissionToken"/>.
 /// </summary>
 public enum CommandBufferState
 {
     /// <summary>
-    /// The command buffer is in an unallocated state and cannot be used.
+    /// There is no recording: <see cref="CommandBuffer.Begin()"/> can be called.
     /// </summary>
-    Unallocated = 0,
-    
-    /// <summary>
-    /// The command buffer is idle and ready for recording commands.
-    /// </summary>
-    Ready = 1,
+    Ready,
 
     /// <summary>
-    /// The command buffer is actively recording commands.
+    /// The commands can be recorded, until <see cref="CommandBuffer.End"/>.
     /// </summary>
-    Recording = 2,
+    Recording,
 
     /// <summary>
-    /// The command buffer has finished recording commands.
+    /// The recording can be submitted. <see cref="CommandBuffer.Begin()"/> replaces it.
     /// </summary>
-    Recorded = 3,
-
-    /// <summary>
-    /// The command buffer has been submitted to a queue for execution.
-    /// </summary>
-    Submitted = 4,
-
-    /// <summary>
-    /// The command buffer has completed execution.
-    /// </summary>
-    Completed = 5,
-
-    /// <summary>
-    /// The command buffer has been disposed and can no longer be used.
-    /// </summary>
-    Disposed = 6,
+    Recorded
 }

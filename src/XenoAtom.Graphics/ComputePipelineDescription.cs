@@ -3,7 +3,7 @@ using System;
 namespace XenoAtom.Graphics;
 
 /// <summary>
-/// Describes a compute <see cref="Pipeline"/>, for creation using a <see cref="ResourceFactory"/>.
+/// Describes a compute <see cref="Pipeline"/>, for creation using a <see cref="GraphicsDevice"/>.
 /// </summary>
 public readonly struct ComputePipelineDescription
 {

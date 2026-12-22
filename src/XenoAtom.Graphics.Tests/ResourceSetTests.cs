@@ -112,8 +112,7 @@ namespace XenoAtom.Graphics.Tests
 
             ResourceSet rs = GD.CreateResourceSet(new ResourceSetDescription(layout, ub));
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 Assert.Throws<GraphicsException>(() => cb.SetGraphicsResourceSet(0, rs));
@@ -153,8 +152,7 @@ namespace XenoAtom.Graphics.Tests
 
             Pipeline pipeline = GD.CreateGraphicsPipeline(gpd);
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetPipeline(pipeline);
@@ -209,8 +207,7 @@ namespace XenoAtom.Graphics.Tests
 
             Pipeline pipeline = GD.CreateGraphicsPipeline(gpd);
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetPipeline(pipeline);

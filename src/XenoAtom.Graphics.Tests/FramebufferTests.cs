@@ -16,8 +16,7 @@ namespace XenoAtom.Graphics.Tests
             Texture staging = GD.CreateTexture(
                 TextureDescription.Texture2D(1024, 1024, 1, 1, PixelFormat.R32_G32_B32_A32_Float, TextureUsage.Staging));
 
-            using (var cbp = GD.CreateCommandBufferPool(new(CommandBufferPoolFlags.CanResetCommandBuffer)))
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
 
@@ -25,7 +24,7 @@ namespace XenoAtom.Graphics.Tests
                 cb.SetFramebuffer(fb);
                 cb.ClearColorTarget(0, RgbaFloat.Red);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
                 
                 cb.Begin();
@@ -34,7 +33,7 @@ namespace XenoAtom.Graphics.Tests
                     staging, 0, 0, 0, 0, 0,
                     1024, 1024, 1, 1);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -53,8 +52,7 @@ namespace XenoAtom.Graphics.Tests
                 TextureDescription.Texture2D(1024, 1024, 1, 1, PixelFormat.R32_G32_B32_A32_Float, TextureUsage.RenderTarget));
             Framebuffer fb = GD.CreateFramebuffer(new FramebufferDescription(null, colorTarget));
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetFramebuffer(fb);
@@ -69,8 +67,7 @@ namespace XenoAtom.Graphics.Tests
                 TextureDescription.Texture2D(1024, 1024, 1, 1, PixelFormat.R16_UNorm, TextureUsage.DepthStencil));
             Framebuffer fb = GD.CreateFramebuffer(new FramebufferDescription(depthTarget));
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetFramebuffer(fb);
@@ -87,8 +84,7 @@ namespace XenoAtom.Graphics.Tests
             Texture colorTarget1 = GD.CreateTexture(desc);
             Framebuffer fb = GD.CreateFramebuffer(new FramebufferDescription(null, colorTarget0, colorTarget1));
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetFramebuffer(fb);
@@ -115,8 +111,7 @@ namespace XenoAtom.Graphics.Tests
             Texture readback = GD.CreateTexture(
                 TextureDescription.Texture2D(1024, 1024, 11, 1, PixelFormat.R32_G32_B32_A32_Float, TextureUsage.Staging));
 
-            using (var cbp = GD.CreateCommandBufferPool(new(CommandBufferPoolFlags.CanResetCommandBuffer)))
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 for (uint level = 0; level < 11; level++)
@@ -126,13 +121,13 @@ namespace XenoAtom.Graphics.Tests
                 }
 
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
 
                 cb.Begin();
                 cb.CopyTexture(testTex, readback);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 

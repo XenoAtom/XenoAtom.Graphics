@@ -1,47 +1,105 @@
-using System;
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
 
-namespace XenoAtom.Graphics
+using XenoAtom.Graphics.Vk;
+using XenoAtom.Interop;
+using static XenoAtom.Interop.vulkan;
+
+namespace XenoAtom.Graphics;
+
+/// <summary>
+/// A view of a part of a <see cref="Texture"/> for the shaders, which can also read its texels in another format. See <see cref="TextureViewDescription"/>.
+/// </summary>
+/// <remarks>
+/// It owns its native view, and keeps its texture alive.
+/// </remarks>
+public sealed unsafe class TextureView : GraphicsDeviceObject
 {
-    /// <summary>
-    /// A bindable device resource which provides a shader with access to a sampled <see cref="Texture"/> object.
-    /// See <see cref="TextureViewDescription"/>.
-    /// </summary>
-    public abstract class TextureView : GraphicsDeviceObject, IBindableResource
-    {
-        /// <summary>
-        /// The target <see cref="Texture"/> object to be sampled via this instance.
-        /// </summary>
-        public Texture Target { get; }
-        /// <summary>
-        /// The base mip level visible in the view.
-        /// </summary>
-        public uint BaseMipLevel { get; }
-        /// <summary>
-        /// The number of mip levels visible in the view.
-        /// </summary>
-        public uint MipLevels { get; }
-        /// <summary>
-        /// The base array layer visible in the view.
-        /// </summary>
-        public uint BaseArrayLayer { get; }
-        /// <summary>
-        /// The number of array layers visible in the view.
-        /// </summary>
-        public uint ArrayLayers { get; }
-        /// <summary>
-        /// The format used to interpret the contents of the target Texture. This may be different from the target Texture's
-        /// true storage format, but it will be the same size.
-        /// </summary>
-        public PixelFormat Format { get; }
+    internal readonly VkImageView VkImageView;
 
-        internal TextureView(GraphicsDevice device, in TextureViewDescription description) : base(device)
+    internal TextureView(GraphicsDevice device, in TextureViewDescription description) : base(device)
+    {
+        Target = description.Target;
+        BaseMipLevel = description.BaseMipLevel;
+        MipLevels = description.MipLevels;
+        BaseArrayLayer = description.BaseArrayLayer;
+        ArrayLayers = description.ArrayLayers;
+        Format = description.Format ?? Target.Format;
+        VkImageView = CreateNativeView(Target, description);
+        Target.AddReference();
+    }
+
+    /// <summary>
+    /// Gets the texture seen through this view.
+    /// </summary>
+    public Texture Target { get; }
+
+    /// <summary>
+    /// Gets the first visible mip level.
+    /// </summary>
+    public uint BaseMipLevel { get; }
+
+    /// <summary>
+    /// Gets the count of visible mip levels.
+    /// </summary>
+    public uint MipLevels { get; }
+
+    /// <summary>
+    /// Gets the first visible array layer.
+    /// </summary>
+    public uint BaseArrayLayer { get; }
+
+    /// <summary>
+    /// Gets the count of visible array layers.
+    /// </summary>
+    public uint ArrayLayers { get; }
+
+    /// <summary>
+    /// Gets the format in which the texels are read.
+    /// </summary>
+    public PixelFormat Format { get; }
+
+    internal SubresourceRange Range => GetRange(Target, BaseMipLevel, MipLevels, BaseArrayLayer, ArrayLayers);
+
+    internal static VkImageView CreateNativeView(Texture texture, in TextureViewDescription description)
+    {
+        var isDepth = (texture.Usage & TextureUsage.DepthStencil) != 0;
+        var isArray = description.ArrayLayers > 1;
+        var range = GetRange(texture, description.BaseMipLevel, description.MipLevels, description.BaseArrayLayer, description.ArrayLayers);
+        var info = new VkImageViewCreateInfo
         {
-            Target = description.Target;
-            BaseMipLevel = description.BaseMipLevel;
-            MipLevels = description.MipLevels;
-            BaseArrayLayer = description.BaseArrayLayer;
-            ArrayLayers = description.ArrayLayers;
-            Format = description.Format ?? description.Target.Format;
-        }
+            image = texture.VkImage,
+            format = VkFormats.VdToVkPixelFormat(description.Format ?? texture.Format, isDepth),
+            viewType = (texture.Usage & TextureUsage.Cubemap) != 0 ? isArray ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY : VK_IMAGE_VIEW_TYPE_CUBE
+                : texture.Kind == TextureKind.Texture1D ? isArray ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D
+                : texture.Kind == TextureKind.Texture2D ? isArray ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D
+                : VK_IMAGE_VIEW_TYPE_3D,
+            subresourceRange = new VkImageSubresourceRange
+            {
+                aspectMask = isDepth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
+                baseMipLevel = range.BaseMipLevel,
+                levelCount = range.MipLevels,
+                baseArrayLayer = range.BaseLayer,
+                layerCount = range.Layers
+            }
+        };
+        vkCreateImageView(texture.Device.VkDevice, info, null, out var view).VkCheck("Unable to create a view of a texture.");
+        return view;
+    }
+
+    private protected override void SetNativeName(string name) => Device.SetNativeName(VK_OBJECT_TYPE_IMAGE_VIEW, VkImageView.Value.Handle, name);
+
+    internal override void DestroyNative()
+    {
+        vkDestroyImageView(Device.VkDevice, VkImageView, null);
+        Target.ReleaseReference();
+    }
+
+    // The layers of a view count in elements for a cube map, and in faces for Vulkan
+    private static SubresourceRange GetRange(Texture texture, uint baseMipLevel, uint mipLevels, uint baseArrayLayer, uint arrayLayers)
+    {
+        var facesPerLayer = (texture.Usage & TextureUsage.Cubemap) != 0 ? 6u : 1u;
+        return new SubresourceRange(baseMipLevel, mipLevels, baseArrayLayer * facesPerLayer, arrayLayers * facesPerLayer);
     }
 }

@@ -1,714 +1,283 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
+using System.Numerics;
 using System.Text;
+using XenoAtom.Graphics.Vk;
+using XenoAtom.Interop;
+using static XenoAtom.Interop.vulkan;
 
-namespace XenoAtom.Graphics
+namespace XenoAtom.Graphics;
+
+/// <summary>
+/// A logical device: it creates all the graphics resources and submits the commands to the GPU. It is created by <see cref="GraphicsAdapter.CreateDevice()"/>.
+/// </summary>
+/// <remarks>
+/// <para>All the members can be used from any thread, except <see cref="GraphicsObject.Dispose"/>: the device must be disposed last, when nothing else uses it.</para>
+/// <para>It owns the native <c>VkDevice</c>.</para>
+/// </remarks>
+public sealed unsafe partial class GraphicsDevice : GraphicsObject
 {
-    /// <summary>
-    /// Represents an abstract graphics device, capable of creating device resources and executing commands.
-    /// </summary>
-    public abstract partial class GraphicsDevice : GraphicsObject
+    private const string MemoryBudgetExtensionName = "VK_EXT_memory_budget";
+
+    private readonly HashSet<string> _enabledExtensions;
+    private readonly ConcurrentDictionary<VkFormat, VkFormatFeatureFlags> _formatFeatures = new();
+    private readonly Action<GraphicsObject>? _onResourceCreated;
+
+    internal readonly VkDevice VkDevice;
+    internal readonly VkQueue VkQueue;
+    internal readonly VkMemoryAllocator MemoryAllocator;
+    internal readonly UploadChunkPool UploadChunks;
+    internal readonly ObjectIdAllocator ObjectIds = new();
+
+    internal GraphicsDevice(GraphicsAdapter adapter, in GraphicsDeviceOptions options)
     {
-        private readonly object _deferredDisposalLock = new();
-        private readonly List<IDisposable> _disposables = new();
+        Adapter = adapter;
+        IsClipSpaceYInverted = !options.PreferStandardClipSpaceYDirection;
+        _onResourceCreated = options.OnResourceCreated;
 
-        internal GraphicsDevice(GraphicsAdapter adapter)
+        VkDevice = CreateVkDevice(adapter, options, out var features, out _enabledExtensions);
+        Features = features;
+        vkGetDeviceQueue(VkDevice, QueueFamilyIndex, 0, out VkQueue);
+        adapter.Manager.AddReference();
+
+        MemoryAllocator = new VkMemoryAllocator(VkDevice, adapter, _enabledExtensions.Contains(MemoryBudgetExtensionName));
+        UploadChunks = new UploadChunkPool(this);
+        _timeline = CreateTimeline();
+        VulkanInfo = new VulkanDeviceInfo(this);
+
+        PointSampler = CreateSampler(SamplerDescription.Point);
+        LinearSampler = CreateSampler(SamplerDescription.Linear);
+        if ((features & GraphicsFeatures.SamplerAnisotropy) != 0)
         {
-            Adapter = adapter;
-            PoolManager = new CommandBufferPoolManager(this);
+            AnisotropicSampler4x = CreateSampler(SamplerDescription.Aniso4x);
+        }
+    }
+
+    /// <summary>
+    /// Gets the adapter of this device.
+    /// </summary>
+    public GraphicsAdapter Adapter { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether the Y values of the clip space increase from top (-1) to bottom (1), as Vulkan does by default. Otherwise, they increase from bottom (-1) to
+    /// top (1): see <see cref="GraphicsDeviceOptions.PreferStandardClipSpaceYDirection"/>.
+    /// </summary>
+    public bool IsClipSpaceYInverted { get; }
+
+    /// <summary>
+    /// Gets the optional features that are enabled. An API or a shader that needs another one is not valid with this device.
+    /// </summary>
+    public GraphicsFeatures Features { get; }
+
+    /// <summary>
+    /// Gets the names of the Vulkan device extensions that are enabled, the ones needed by <see cref="Features"/> included.
+    /// </summary>
+    public IReadOnlySet<string> EnabledExtensions => _enabledExtensions;
+
+    /// <summary>
+    /// Gets the native Vulkan handles of this device.
+    /// </summary>
+    public VulkanDeviceInfo VulkanInfo { get; }
+
+    /// <summary>
+    /// Gets the required alignment, in bytes, of the offsets of the uniform buffers: <see cref="DeviceBufferRange.Offset"/> plus the dynamic offset must be a multiple of it.
+    /// </summary>
+    public uint UniformBufferMinOffsetAlignment => (uint)Adapter.Limits.minUniformBufferOffsetAlignment;
+
+    /// <summary>
+    /// Gets the required alignment, in bytes, of the offsets of the structured buffers: <see cref="DeviceBufferRange.Offset"/> plus the dynamic offset must be a multiple of it.
+    /// </summary>
+    public uint StructuredBufferMinOffsetAlignment => (uint)Adapter.Limits.minStorageBufferOffsetAlignment;
+
+    /// <summary>
+    /// Gets a sampler created with <see cref="SamplerDescription.Point"/>, owned by this device.
+    /// </summary>
+    public Sampler PointSampler { get; }
+
+    /// <summary>
+    /// Gets a sampler created with <see cref="SamplerDescription.Linear"/>, owned by this device.
+    /// </summary>
+    public Sampler LinearSampler { get; }
+
+    /// <summary>
+    /// Gets a sampler created with <see cref="SamplerDescription.Aniso4x"/>, owned by this device. It is null when <see cref="GraphicsFeatures.SamplerAnisotropy"/> is not enabled.
+    /// </summary>
+    public Sampler? AnisotropicSampler4x { get; }
+
+    internal uint QueueFamilyIndex => Adapter.QueueFamilyIndex;
+
+    /// <summary>
+    /// Gets the maximum count of samples of a 2D texture that is both a target and sampled.
+    /// </summary>
+    /// <param name="format">The format of the texture.</param>
+    /// <param name="depthFormat"><c>true</c> for a depth target, <c>false</c> for a color target.</param>
+    /// <returns>The maximum count of samples.</returns>
+    public TextureSampleCount GetSampleCountLimit(PixelFormat format, bool depthFormat)
+    {
+        var usage = VK_IMAGE_USAGE_SAMPLED_BIT | (depthFormat ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+        var result = vkGetPhysicalDeviceImageFormatProperties(Adapter.VkPhysicalDevice, VkFormats.VdToVkPixelFormat(format, depthFormat), VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
+            usage, default, out var properties);
+        if (result != VK_SUCCESS) return TextureSampleCount.Count1;
+
+        // The library has no value for 64 samples
+        var counts = (uint)properties.sampleCounts & 0x3f;
+        return counts == 0 ? TextureSampleCount.Count1 : FormatHelpers.GetSampleCount(1u << BitOperations.Log2(counts));
+    }
+
+    /// <summary>
+    /// Checks whether a texture can be created.
+    /// </summary>
+    /// <param name="format">The format of the texture.</param>
+    /// <param name="kind">The kind of the texture.</param>
+    /// <param name="usage">The usage of the texture.</param>
+    /// <returns><c>true</c> if this combination is supported.</returns>
+    public bool GetPixelFormatSupport(PixelFormat format, TextureKind kind, TextureUsage usage) => GetPixelFormatSupport(format, kind, usage, out _);
+
+    /// <summary>
+    /// Checks whether a texture can be created, and gets its limits.
+    /// </summary>
+    /// <param name="format">The format of the texture.</param>
+    /// <param name="kind">The kind of the texture.</param>
+    /// <param name="usage">The usage of the texture.</param>
+    /// <param name="properties">The limits of the texture, when the combination is supported.</param>
+    /// <returns><c>true</c> if this combination is supported.</returns>
+    /// <exception cref="GraphicsException">The driver failed to answer.</exception>
+    public bool GetPixelFormatSupport(PixelFormat format, TextureKind kind, TextureUsage usage, out PixelFormatProperties properties)
+    {
+        var result = vkGetPhysicalDeviceImageFormatProperties(
+            Adapter.VkPhysicalDevice,
+            VkFormats.VdToVkPixelFormat(format, (usage & TextureUsage.DepthStencil) != 0),
+            VkFormats.VdToVkTextureType(kind),
+            usage == TextureUsage.Staging ? VK_IMAGE_TILING_LINEAR : VK_IMAGE_TILING_OPTIMAL,
+            VkFormats.VdToVkTextureUsage(usage),
+            default,
+            out var vkProperties);
+        if (result == VK_ERROR_FORMAT_NOT_SUPPORTED)
+        {
+            properties = default;
+            return false;
         }
 
-        /// <summary>
-        /// Gets the <see cref="GraphicsAdapter"/> associated with this device.
-        /// </summary>
-        public readonly GraphicsAdapter Adapter;
-        
-        /// <summary>
-        /// Gets the default <see cref="CommandBufferPoolManager"/> associated with this device.
-        /// </summary>
-        public CommandBufferPoolManager PoolManager { get; }
+        result.VkCheck("Unable to get the properties of a pixel format.");
+        properties = new PixelFormatProperties(
+            vkProperties.maxExtent.width,
+            vkProperties.maxExtent.height,
+            vkProperties.maxExtent.depth,
+            vkProperties.maxMipLevels,
+            vkProperties.maxArrayLayers,
+            (uint)vkProperties.sampleCounts);
+        return true;
+    }
 
-        /// <summary>
-        /// Gets a value indicating whether this device's clip space Y values increase from top (-1) to bottom (1).
-        /// If false, clip space Y values instead increase from bottom (-1) to top (1).
-        /// </summary>
-        public abstract bool IsClipSpaceYInverted { get; }
+    /// <summary>
+    /// Gets the device memory used by the resources of this device.
+    /// </summary>
+    /// <returns>The statistics at the time of the call.</returns>
+    public GraphicsMemoryStatistics GetMemoryStatistics() => MemoryAllocator.GetStatistics();
 
-        /// <summary>
-        /// Gets the optional features that are enabled. An API or a shader that needs another one is not valid with this device.
-        /// </summary>
-        public abstract GraphicsFeatures Features { get; }
-
-        /// <summary>
-        /// Gets the names of the Vulkan device extensions that are enabled, the ones needed by <see cref="Features"/> included.
-        /// </summary>
-        public abstract IReadOnlySet<string> EnabledExtensions { get; }
-
-        /// <summary>
-        /// Gets the native Vulkan handles of this device.
-        /// </summary>
-        public abstract VulkanDeviceInfo VulkanInfo { get; }
-
-        /// <summary>
-        /// The required alignment, in bytes, for uniform buffer offsets. <see cref="DeviceBufferRange.Offset"/> must be a
-        /// multiple of this value. When binding a <see cref="ResourceSet"/> to a <see cref="CommandBuffer"/> with an overload
-        /// accepting dynamic offsets, each offset must be a multiple of this value.
-        /// </summary>
-        public uint UniformBufferMinOffsetAlignment => GetUniformBufferMinOffsetAlignmentCore();
-
-        /// <summary>
-        /// The required alignment, in bytes, for structured buffer offsets. <see cref="DeviceBufferRange.Offset"/> must be a
-        /// multiple of this value. When binding a <see cref="ResourceSet"/> to a <see cref="CommandBuffer"/> with an overload
-        /// accepting dynamic offsets, each offset must be a multiple of this value.
-        /// </summary>
-        public uint StructuredBufferMinOffsetAlignment => GetStructuredBufferMinOffsetAlignmentCore();
-
-        internal abstract uint GetUniformBufferMinOffsetAlignmentCore();
-        internal abstract uint GetStructuredBufferMinOffsetAlignmentCore();
-
-        /// <summary>
-        /// Update the internal state of command buffers and other resources to reflect the current state of the device.
-        /// </summary>
-        public abstract void Refresh();
-
-        /// <summary>
-        /// Submits the given <see cref="CommandBuffer"/> for execution by this device.
-        /// Commands submitted in this way may not be completed when this method returns.
-        /// Use <see cref="WaitForIdle"/> to wait for all submitted commands to complete.
-        /// <see cref="CommandBuffer.End"/> must have been called on <paramref name="commandBuffer"/> for this method to succeed.
-        /// </summary>
-        /// <param name="commandBuffer">The completed <see cref="CommandBuffer"/> to execute. <see cref="CommandBuffer.End"/> must have
-        /// been previously called on this object.</param>
-        public void SubmitCommands(CommandBuffer commandBuffer) => SubmitCommandsCore(commandBuffer, null);
-
-        /// <summary>
-        /// Submits the given <see cref="CommandBuffer"/> for execution by this device.
-        /// Commands submitted in this way may not be completed when this method returns.
-        /// Use <see cref="WaitForIdle"/> to wait for all submitted commands to complete.
-        /// <see cref="CommandBuffer.End"/> must have been called on <paramref name="commandBuffer"/> for this method to succeed.
-        /// </summary>
-        /// <param name="commandBuffer">The completed <see cref="CommandBuffer"/> to execute. <see cref="CommandBuffer.End"/> must have
-        /// been previously called on this object.</param>
-        /// <param name="fence">A <see cref="Fence"/> which will become signaled after this submission fully completes
-        /// execution.</param>
-        public void SubmitCommands(CommandBuffer commandBuffer, Fence fence) => SubmitCommandsCore(commandBuffer, fence);
-
-        private protected abstract void SubmitCommandsCore(CommandBuffer commandBuffer,
-            Fence? fence);
-
-        /// <summary>
-        /// Blocks the calling thread until the given <see cref="Fence"/> becomes signaled.
-        /// </summary>
-        /// <param name="fence">The <see cref="Fence"/> instance to wait on.</param>
-        public void WaitForFence(Fence fence)
+    /// <summary>
+    /// Gets what the images of a format, with an optimal tiling, can do.
+    /// </summary>
+    internal VkFormatFeatureFlags GetFormatFeatures(VkFormat format)
+    {
+        if (!_formatFeatures.TryGetValue(format, out var features))
         {
-            if (!WaitForFence(fence, ulong.MaxValue))
+            vkGetPhysicalDeviceFormatProperties(Adapter.VkPhysicalDevice, format, out var properties);
+            features = properties.optimalTilingFeatures;
+            _formatFeatures.TryAdd(format, features);
+        }
+        return features;
+    }
+
+    /// <summary>
+    /// Names a native object. It must be called only when <see cref="GraphicsManager.IsDebugEnabled"/> is set.
+    /// </summary>
+    internal void SetNativeName(VkObjectType type, nint handle, string name)
+    {
+        var utf8Name = new byte[Encoding.UTF8.GetByteCount(name) + 1];
+        Encoding.UTF8.GetBytes(name, utf8Name);
+        fixed (byte* pName = utf8Name)
+        {
+            var info = new VkDebugUtilsObjectNameInfoEXT { objectType = type, objectHandle = (ulong)handle, pObjectName = pName };
+            Adapter.Manager.vkSetDebugUtilsObjectNameEXT.Invoke(VkDevice, &info).VkCheck("Unable to name an object.");
+        }
+    }
+
+    internal override void Destroy()
+    {
+        PointSampler.Dispose();
+        LinearSampler.Dispose();
+        AnisotropicSampler4x?.Dispose();
+        DestroySubmissions();
+        UploadChunks.Destroy();
+        MemoryAllocator.Dispose();
+        vkDestroyDevice(VkDevice, null);
+        Adapter.Manager.ReleaseReference();
+    }
+
+    private static VkDevice CreateVkDevice(GraphicsAdapter adapter, in GraphicsDeviceOptions options, out GraphicsFeatures features, out HashSet<string> extensions)
+    {
+        var missingFeatures = options.RequiredFeatures & ~adapter.SupportedFeatures;
+        if (missingFeatures != 0)
+        {
+            throw new GraphicsException($"The adapter `{adapter.DeviceName}` does not support the required features: {missingFeatures}");
+        }
+
+        features = options.RequiredFeatures | (options.OptionalFeatures & adapter.SupportedFeatures);
+        extensions = new HashSet<string>(StringComparer.Ordinal);
+        for (var bits = (ulong)features; bits != 0; bits &= bits - 1)
+        {
+            if (VkFeatureSet.GetRequiredExtension((GraphicsFeatures)(1UL << BitOperations.TrailingZeroCount(bits))) is { } extension)
             {
-                throw new GraphicsException("The operation timed out before the Fence was signaled.");
+                extensions.Add(extension);
             }
         }
 
-        /// <summary>
-        /// Blocks the calling thread until the given <see cref="Fence"/> becomes signaled, or until a time greater than the
-        /// given TimeSpan has elapsed.
-        /// </summary>
-        /// <param name="fence">The <see cref="Fence"/> instance to wait on.</param>
-        /// <param name="timeout">A TimeSpan indicating the maximum time to wait on the Fence.</param>
-        /// <returns>True if the Fence was signaled. False if the timeout was reached instead.</returns>
-        public bool WaitForFence(Fence fence, TimeSpan timeout)
-            => WaitForFence(fence, (ulong)timeout.TotalMilliseconds * 1_000_000);
-        /// <summary>
-        /// Blocks the calling thread until the given <see cref="Fence"/> becomes signaled, or until a time greater than the
-        /// given TimeSpan has elapsed.
-        /// </summary>
-        /// <param name="fence">The <see cref="Fence"/> instance to wait on.</param>
-        /// <param name="nanosecondTimeout">A value in nanoseconds, indicating the maximum time to wait on the Fence.</param>
-        /// <returns>True if the Fence was signaled. False if the timeout was reached instead.</returns>
-        public abstract bool WaitForFence(Fence fence, ulong nanosecondTimeout);
-
-        /// <summary>
-        /// Blocks the calling thread until one or all of the given <see cref="Fence"/> instances have become signaled.
-        /// </summary>
-        /// <param name="fences">An array of <see cref="Fence"/> objects to wait on.</param>
-        /// <param name="waitAll">If true, then this method blocks until all of the given Fences become signaled.
-        /// If false, then this method only waits until one of the Fences become signaled.</param>
-        public void WaitForFences(Fence[] fences, bool waitAll)
+        var requiredExtensions = options.RequiredExtensions ?? [];
+        var missingExtensions = Array.FindAll(requiredExtensions, name => !adapter.SupportedExtensions.Contains(name));
+        if (missingExtensions.Length > 0)
         {
-            if (!WaitForFences(fences, waitAll, ulong.MaxValue))
+            throw new GraphicsException($"The adapter `{adapter.DeviceName}` does not support the required extensions: {string.Join(", ", missingExtensions)}");
+        }
+        extensions.UnionWith(requiredExtensions);
+
+        // The specification asks to enable VK_KHR_portability_subset when it is there
+        ReadOnlySpan<string> optionalExtensions = [.. options.OptionalExtensions ?? [], MemoryBudgetExtensionName, "VK_KHR_portability_subset"];
+        foreach (var extension in optionalExtensions)
+        {
+            if (adapter.SupportedExtensions.Contains(extension))
             {
-                throw new GraphicsException("The operation timed out before the Fence(s) were signaled.");
+                extensions.Add(extension);
             }
         }
 
-        /// <summary>
-        /// Blocks the calling thread until one or all of the given <see cref="Fence"/> instances have become signaled,
-        /// or until the given timeout has been reached.
-        /// </summary>
-        /// <param name="fences">An array of <see cref="Fence"/> objects to wait on.</param>
-        /// <param name="waitAll">If true, then this method blocks until all of the given Fences become signaled.
-        /// If false, then this method only waits until one of the Fences become signaled.</param>
-        /// <param name="timeout">A TimeSpan indicating the maximum time to wait on the Fences.</param>
-        /// <returns>True if the Fence was signaled. False if the timeout was reached instead.</returns>
-        public bool WaitForFences(Fence[] fences, bool waitAll, TimeSpan timeout)
-            => WaitForFences(fences, waitAll, (ulong)timeout.TotalMilliseconds * 1_000_000);
-
-        /// <summary>
-        /// Blocks the calling thread until one or all of the given <see cref="Fence"/> instances have become signaled,
-        /// or until the given timeout has been reached.
-        /// </summary>
-        /// <param name="fences">An array of <see cref="Fence"/> objects to wait on.</param>
-        /// <param name="waitAll">If true, then this method blocks until all of the given Fences become signaled.
-        /// If false, then this method only waits until one of the Fences become signaled.</param>
-        /// <param name="nanosecondTimeout">A value in nanoseconds, indicating the maximum time to wait on the Fence.  Pass ulong.MaxValue to wait indefinitely.</param>
-        /// <returns>True if the Fence was signaled. False if the timeout was reached instead.</returns>
-        public abstract bool WaitForFences(Fence[] fences, bool waitAll, ulong nanosecondTimeout);
-
-        /// <summary>
-        /// Resets the given <see cref="Fence"/> to the unsignaled state.
-        /// </summary>
-        /// <param name="fence">The <see cref="Fence"/> instance to reset.</param>
-        public abstract void ResetFence(Fence fence);
-
-        /// <summary>
-        /// A blocking method that returns when all submitted <see cref="CommandBuffer"/> objects have fully completed.
-        /// </summary>
-        public void WaitForIdle()
+        var priority = 1.0f;
+        var queueInfo = new VkDeviceQueueCreateInfo
         {
-            WaitForIdleCore();
-            FlushDeferredDisposals();
-            Refresh();
-        }
+            queueFamilyIndex = adapter.QueueFamilyIndex,
+            queueCount = 1,
+            pQueuePriorities = &priority
+        };
 
-        private protected abstract void WaitForIdleCore();
-
-        /// <summary>
-        /// Gets the maximum sample count supported by the given <see cref="PixelFormat"/>.
-        /// </summary>
-        /// <param name="format">The format to query.</param>
-        /// <param name="depthFormat">Whether the format will be used in a depth texture.</param>
-        /// <returns>A <see cref="TextureSampleCount"/> value representing the maximum count that a <see cref="Texture"/> of that
-        /// format can be created with.</returns>
-        public abstract TextureSampleCount GetSampleCountLimit(PixelFormat format, bool depthFormat);
-
-        /// <summary>
-        /// Maps a <see cref="DeviceBuffer"/> or <see cref="Texture"/> into a CPU-accessible data region. For Texture resources, this
-        /// overload maps the first subresource.
-        /// </summary>
-        /// <param name="resource">The <see cref="DeviceBuffer"/> or <see cref="Texture"/> resource to map.</param>
-        /// <param name="mode">The <see cref="MapMode"/> to use.</param>
-        /// <returns>A <see cref="MappedResource"/> structure describing the mapped data region.</returns>
-        public MappedResource Map(IMappableResource resource, MapMode mode) => Map(resource, mode, 0);
-        /// <summary>
-        /// Maps a <see cref="DeviceBuffer"/> or <see cref="Texture"/> into a CPU-accessible data region.
-        /// </summary>
-        /// <param name="resource">The <see cref="DeviceBuffer"/> or <see cref="Texture"/> resource to map.</param>
-        /// <param name="mode">The <see cref="MapMode"/> to use.</param>
-        /// <param name="subresource">The subresource to map. Subresources are indexed first by mip slice, then by array layer.
-        /// For <see cref="DeviceBuffer"/> resources, this parameter must be 0.</param>
-        /// <returns>A <see cref="MappedResource"/> structure describing the mapped data region.</returns>
-        public MappedResource Map(IMappableResource resource, MapMode mode, uint subresource)
+        var featureSet = new VkFeatureSet();
+        featureSet.Enable(features);
+        using var nativeExtensions = new NativeStringArray(extensions);
+        var createInfo = new VkDeviceCreateInfo
         {
-            if (resource is DeviceBuffer buffer)
-            {
-                if ((buffer.Usage & BufferUsage.Dynamic) != BufferUsage.Dynamic
-                    && (buffer.Usage & BufferUsage.Staging) != BufferUsage.Staging)
-                {
-                    throw new GraphicsException("Buffers must have the Staging or Dynamic usage flag to be mapped.");
-                }
-                if (subresource != 0)
-                {
-                    throw new GraphicsException("Subresource must be 0 for Buffer resources.");
-                }
-                if ((mode == MapMode.Read || mode == MapMode.ReadWrite) && (buffer.Usage & BufferUsage.Staging) == 0)
-                {
-                    throw new GraphicsException(
-                        $"{nameof(MapMode)}.{nameof(MapMode.Read)} and {nameof(MapMode)}.{nameof(MapMode.ReadWrite)} can only be used on buffers created with {nameof(BufferUsage)}.{nameof(BufferUsage.Staging)}.");
-                }
-            }
-            else if (resource is Texture tex)
-            {
-                if ((tex.Usage & TextureUsage.Staging) == 0)
-                {
-                    throw new GraphicsException("Texture must have the Staging usage flag to be mapped.");
-                }
-                if (subresource >= tex.ArrayLayers * tex.MipLevels)
-                {
-                    throw new GraphicsException(
-                        "Subresource must be less than the number of subresources in the Texture being mapped.");
-                }
-            }
+            pNext = VkFeatureSet.Chain(&featureSet, features),
+            queueCreateInfoCount = 1,
+            pQueueCreateInfos = &queueInfo,
+            enabledExtensionCount = nativeExtensions.Count,
+            ppEnabledExtensionNames = nativeExtensions.Pointer
+        };
 
-            return MapCore(resource, mode, subresource);
-        }
-
-        /// <summary>
-        /// </summary>
-        /// <param name="resource"></param>
-        /// <param name="mode"></param>
-        /// <param name="subresource"></param>
-        /// <returns></returns>
-        protected abstract MappedResource MapCore(IMappableResource resource, MapMode mode, uint subresource);
-
-        /// <summary>
-        /// Maps a <see cref="DeviceBuffer"/> or <see cref="Texture"/> into a CPU-accessible data region, and returns a structured
-        /// view over that region. For Texture resources, this overload maps the first subresource.
-        /// </summary>
-        /// <param name="resource">The <see cref="DeviceBuffer"/> or <see cref="Texture"/> resource to map.</param>
-        /// <param name="mode">The <see cref="MapMode"/> to use.</param>
-        /// <typeparam name="T">The blittable value type which mapped data is viewed as.</typeparam>
-        /// <returns>A <see cref="MappedResource"/> structure describing the mapped data region.</returns>
-        public MappedResourceView<T> Map<T>(IMappableResource resource, MapMode mode) where T : unmanaged
-            => Map<T>(resource, mode, 0);
-        /// <summary>
-        /// Maps a <see cref="DeviceBuffer"/> or <see cref="Texture"/> into a CPU-accessible data region, and returns a structured
-        /// view over that region.
-        /// </summary>
-        /// <param name="resource">The <see cref="DeviceBuffer"/> or <see cref="Texture"/> resource to map.</param>
-        /// <param name="mode">The <see cref="MapMode"/> to use.</param>
-        /// <param name="subresource">The subresource to map. Subresources are indexed first by mip slice, then by array layer.</param>
-        /// <typeparam name="T">The blittable value type which mapped data is viewed as.</typeparam>
-        /// <returns>A <see cref="MappedResource"/> structure describing the mapped data region.</returns>
-        public MappedResourceView<T> Map<T>(IMappableResource resource, MapMode mode, uint subresource) where T : unmanaged
-        {
-            MappedResource mappedResource = Map(resource, mode, subresource);
-            return new MappedResourceView<T>(mappedResource);
-        }
-
-        /// <summary>
-        /// Invalidates a previously-mapped data region for the given <see cref="DeviceBuffer"/> or <see cref="Texture"/>.
-        /// For <see cref="Texture"/> resources, this unmaps the first subresource.
-        /// </summary>
-        /// <param name="resource">The resource to unmap.</param>
-        public void Unmap(IMappableResource resource) => Unmap(resource, 0);
-        /// <summary>
-        /// Invalidates a previously-mapped data region for the given <see cref="DeviceBuffer"/> or <see cref="Texture"/>.
-        /// </summary>
-        /// <param name="resource">The resource to unmap.</param>
-        /// <param name="subresource">The subresource to unmap. Subresources are indexed first by mip slice, then by array layer.
-        /// For <see cref="DeviceBuffer"/> resources, this parameter must be 0.</param>
-        public void Unmap(IMappableResource resource, uint subresource)
-        {
-            UnmapCore(resource, subresource);
-        }
-
-        /// <summary>
-        /// </summary>
-        /// <param name="resource"></param>
-        /// <param name="subresource"></param>
-        protected abstract void UnmapCore(IMappableResource resource, uint subresource);
-
-        /// <summary>
-        /// Updates a portion of a <see cref="Texture"/> resource with new data.
-        /// </summary>
-        /// <param name="texture">The resource to update.</param>
-        /// <param name="source">A pointer to the start of the data to upload. This must point to tightly-packed pixel data for
-        /// the region specified.</param>
-        /// <param name="sizeInBytes">The number of bytes to upload. This value must match the total size of the texture region
-        /// specified.</param>
-        /// <param name="x">The minimum X value of the updated region.</param>
-        /// <param name="y">The minimum Y value of the updated region.</param>
-        /// <param name="z">The minimum Z value of the updated region.</param>
-        /// <param name="width">The width of the updated region, in texels.</param>
-        /// <param name="height">The height of the updated region, in texels.</param>
-        /// <param name="depth">The depth of the updated region, in texels.</param>
-        /// <param name="mipLevel">The mipmap level to update. Must be less than the total number of mipmaps contained in the
-        /// <see cref="Texture"/>.</param>
-        /// <param name="arrayLayer">The array layer to update. Must be less than the total array layer count contained in the
-        /// <see cref="Texture"/>.</param>
-        public void UpdateTexture(
-            Texture texture,
-            IntPtr source,
-            uint sizeInBytes,
-            uint x, uint y, uint z,
-            uint width, uint height, uint depth,
-            uint mipLevel, uint arrayLayer)
-        {
-            ValidateUpdateTextureParameters(texture, sizeInBytes, x, y, z, width, height, depth, mipLevel, arrayLayer);
-            UpdateTextureCore(texture, source, sizeInBytes, x, y, z, width, height, depth, mipLevel, arrayLayer);
-        }
-
-        /// <summary>
-        /// Updates a portion of a <see cref="Texture"/> resource with new data contained in an array
-        /// </summary>
-        /// <param name="texture">The resource to update.</param>
-        /// <param name="source">An array containing the data to upload. This must contain tightly-packed pixel data for the
-        /// region specified.</param>
-        /// <param name="x">The minimum X value of the updated region.</param>
-        /// <param name="y">The minimum Y value of the updated region.</param>
-        /// <param name="z">The minimum Z value of the updated region.</param>
-        /// <param name="width">The width of the updated region, in texels.</param>
-        /// <param name="height">The height of the updated region, in texels.</param>
-        /// <param name="depth">The depth of the updated region, in texels.</param>
-        /// <param name="mipLevel">The mipmap level to update. Must be less than the total number of mipmaps contained in the
-        /// <see cref="Texture"/>.</param>
-        /// <param name="arrayLayer">The array layer to update. Must be less than the total array layer count contained in the
-        /// <see cref="Texture"/>.</param>
-        public void UpdateTexture<T>(
-            Texture texture,
-            T[] source,
-            uint x, uint y, uint z,
-            uint width, uint height, uint depth,
-            uint mipLevel, uint arrayLayer) where T : unmanaged
-        {
-            UpdateTexture(texture, (ReadOnlySpan<T>)source, x, y, z, width, height, depth, mipLevel, arrayLayer);
-        }
-
-        /// <summary>
-        /// Updates a portion of a <see cref="Texture"/> resource with new data contained in an array
-        /// </summary>
-        /// <param name="texture">The resource to update.</param>
-        /// <param name="source">A readonly span containing the data to upload. This must contain tightly-packed pixel data for the
-        /// region specified.</param>
-        /// <param name="x">The minimum X value of the updated region.</param>
-        /// <param name="y">The minimum Y value of the updated region.</param>
-        /// <param name="z">The minimum Z value of the updated region.</param>
-        /// <param name="width">The width of the updated region, in texels.</param>
-        /// <param name="height">The height of the updated region, in texels.</param>
-        /// <param name="depth">The depth of the updated region, in texels.</param>
-        /// <param name="mipLevel">The mipmap level to update. Must be less than the total number of mipmaps contained in the
-        /// <see cref="Texture"/>.</param>
-        /// <param name="arrayLayer">The array layer to update. Must be less than the total array layer count contained in the
-        /// <see cref="Texture"/>.</param>
-        public unsafe void UpdateTexture<T>(
-            Texture texture,
-            ReadOnlySpan<T> source,
-            uint x, uint y, uint z,
-            uint width, uint height, uint depth,
-            uint mipLevel, uint arrayLayer) where T : unmanaged
-        {
-            uint sizeInBytes = (uint)(sizeof(T) * source.Length);
-            ValidateUpdateTextureParameters(texture, sizeInBytes, x, y, z, width, height, depth, mipLevel, arrayLayer);
-
-            fixed (void* pin = &MemoryMarshal.GetReference(source))
-            {
-                UpdateTextureCore(
-                texture,
-                (IntPtr)pin,
-                sizeInBytes,
-                x, y, z,
-                width, height, depth,
-                mipLevel, arrayLayer);
-            }
-        }
-
-        /// <summary>
-        /// Updates a portion of a <see cref="Texture"/> resource with new data contained in an array
-        /// </summary>
-        /// <param name="texture">The resource to update.</param>
-        /// <param name="source">A readonly span containing the data to upload. This must contain tightly-packed pixel data for the
-        /// region specified.</param>
-        /// <param name="x">The minimum X value of the updated region.</param>
-        /// <param name="y">The minimum Y value of the updated region.</param>
-        /// <param name="z">The minimum Z value of the updated region.</param>
-        /// <param name="width">The width of the updated region, in texels.</param>
-        /// <param name="height">The height of the updated region, in texels.</param>
-        /// <param name="depth">The depth of the updated region, in texels.</param>
-        /// <param name="mipLevel">The mipmap level to update. Must be less than the total number of mipmaps contained in the
-        /// <see cref="Texture"/>.</param>
-        /// <param name="arrayLayer">The array layer to update. Must be less than the total array layer count contained in the
-        /// <see cref="Texture"/>.</param>
-        public void UpdateTexture<T>(
-            Texture texture,
-            Span<T> source,
-            uint x, uint y, uint z,
-            uint width, uint height, uint depth,
-            uint mipLevel, uint arrayLayer) where T : unmanaged
-        {
-            UpdateTexture(texture, (ReadOnlySpan<T>)source, x, y, z, width, height, depth, mipLevel, arrayLayer);
-        }
-
-        private protected abstract void UpdateTextureCore(
-            Texture texture,
-            IntPtr source,
-            uint sizeInBytes,
-            uint x, uint y, uint z,
-            uint width, uint height, uint depth,
-            uint mipLevel, uint arrayLayer);
-
-        private static void ValidateUpdateTextureParameters(
-            Texture texture,
-            uint sizeInBytes,
-            uint x, uint y, uint z,
-            uint width, uint height, uint depth,
-            uint mipLevel, uint arrayLayer)
-        {
-            if (FormatHelpers.IsCompressedFormat(texture.Format))
-            {
-                if (x % 4 != 0 || y % 4 != 0 || height % 4 != 0 || width % 4 != 0)
-                {
-                    Util.GetMipDimensions(texture, mipLevel, out uint mipWidth, out uint mipHeight, out _);
-                    if (width != mipWidth && height != mipHeight)
-                    {
-                        throw new GraphicsException($"Updates to block-compressed textures must use a region that is block-size aligned and sized.");
-                    }
-                }
-            }
-            uint expectedSize = FormatHelpers.GetRegionSize(width, height, depth, texture.Format);
-            if (sizeInBytes < expectedSize)
-            {
-                throw new GraphicsException(
-                    $"The data size is less than expected for the given update region. At least {expectedSize} bytes must be provided, but only {sizeInBytes} were.");
-            }
-
-            // Compressed textures don't necessarily need to have a Texture.Width and Texture.Height that are a multiple of 4.
-            // But the mipdata width and height *does* need to be a multiple of 4.
-            uint roundedTextureWidth, roundedTextureHeight;
-            if (FormatHelpers.IsCompressedFormat(texture.Format))
-            {
-                roundedTextureWidth = (texture.Width + 3) / 4 * 4;
-                roundedTextureHeight = (texture.Height + 3) / 4 * 4;
-            }
-            else
-            {
-                roundedTextureWidth = texture.Width;
-                roundedTextureHeight = texture.Height;
-            }
-
-            if (x + width > roundedTextureWidth || y + height > roundedTextureHeight || z + depth > texture.Depth)
-            {
-                throw new GraphicsException($"The given region does not fit into the Texture.");
-            }
-
-            if (mipLevel >= texture.MipLevels)
-            {
-                throw new GraphicsException(
-                    $"{nameof(mipLevel)} ({mipLevel}) must be less than the Texture's mip level count ({texture.MipLevels}).");
-            }
-
-            uint effectiveArrayLayers = texture.ArrayLayers;
-            if ((texture.Usage & TextureUsage.Cubemap) != 0)
-            {
-                effectiveArrayLayers *= 6;
-            }
-            if (arrayLayer >= effectiveArrayLayers)
-            {
-                throw new GraphicsException(
-                    $"{nameof(arrayLayer)} ({arrayLayer}) must be less than the Texture's effective array layer count ({effectiveArrayLayers}).");
-            }
-        }
-
-        /// <summary>
-        /// Updates a <see cref="DeviceBuffer"/> region with new data.
-        /// This function must be used with a blittable value type <typeparamref name="T"/>.
-        /// </summary>
-        /// <typeparam name="T">The type of data to upload.</typeparam>
-        /// <param name="buffer">The resource to update.</param>
-        /// <param name="bufferOffsetInBytes">An offset, in bytes, from the beginning of the <see cref="DeviceBuffer"/>'s storage, at
-        /// which new data will be uploaded.</param>
-        /// <param name="source">A reference to the single value to upload.</param>
-        public unsafe void UpdateBuffer<T>(
-            DeviceBuffer buffer,
-            uint bufferOffsetInBytes,
-            in T source) where T : unmanaged
-        {
-            ref byte sourceByteRef = ref Unsafe.AsRef<byte>(Unsafe.AsPointer(ref Unsafe.AsRef(in source)));
-            fixed (byte* ptr = &sourceByteRef)
-            {
-                UpdateBuffer(buffer, bufferOffsetInBytes, (IntPtr)ptr, (uint)sizeof(T));
-            }
-        }
-
-        /// <summary>
-        /// Updates a <see cref="DeviceBuffer"/> region with new data.
-        /// This function must be used with a blittable value type <typeparamref name="T"/>.
-        /// </summary>
-        /// <typeparam name="T">The type of data to upload.</typeparam>
-        /// <param name="buffer">The resource to update.</param>
-        /// <param name="bufferOffsetInBytes">An offset, in bytes, from the beginning of the <see cref="DeviceBuffer"/>'s storage, at
-        /// which new data will be uploaded.</param>
-        /// <param name="source">A reference to the first of a series of values to upload.</param>
-        /// <param name="sizeInBytes">The total size of the uploaded data, in bytes.</param>
-        public unsafe void UpdateBuffer<T>(
-            DeviceBuffer buffer,
-            uint bufferOffsetInBytes,
-            in T source,
-            uint sizeInBytes) where T : unmanaged
-        {
-            ref byte sourceByteRef = ref Unsafe.AsRef<byte>(Unsafe.AsPointer(ref Unsafe.AsRef(in source)));
-            fixed (byte* ptr = &sourceByteRef)
-            {
-                UpdateBuffer(buffer, bufferOffsetInBytes, (IntPtr)ptr, sizeInBytes);
-            }
-        }
-
-        /// <summary>
-        /// Updates a <see cref="DeviceBuffer"/> region with new data.
-        /// This function must be used with a blittable value type <typeparamref name="T"/>.
-        /// </summary>
-        /// <typeparam name="T">The type of data to upload.</typeparam>
-        /// <param name="buffer">The resource to update.</param>
-        /// <param name="bufferOffsetInBytes">An offset, in bytes, from the beginning of the <see cref="DeviceBuffer"/>'s storage, at
-        /// which new data will be uploaded.</param>
-        /// <param name="source">An array containing the data to upload.</param>
-        public void UpdateBuffer<T>(
-            DeviceBuffer buffer,
-            uint bufferOffsetInBytes,
-            T[] source) where T : unmanaged
-        {
-            UpdateBuffer(buffer, bufferOffsetInBytes, (ReadOnlySpan<T>)source);
-        }
-
-        /// <summary>
-        /// Updates a <see cref="DeviceBuffer"/> region with new data.
-        /// This function must be used with a blittable value type <typeparamref name="T"/>.
-        /// </summary>
-        /// <typeparam name="T">The type of data to upload.</typeparam>
-        /// <param name="buffer">The resource to update.</param>
-        /// <param name="bufferOffsetInBytes">An offset, in bytes, from the beginning of the <see cref="DeviceBuffer"/>'s storage, at
-        /// which new data will be uploaded.</param>
-        /// <param name="source">A readonly span containing the data to upload.</param>
-        public unsafe void UpdateBuffer<T>(
-            DeviceBuffer buffer,
-            uint bufferOffsetInBytes,
-            ReadOnlySpan<T> source) where T : unmanaged
-        {
-            fixed (void* pin = &MemoryMarshal.GetReference(source))
-            {
-                UpdateBuffer(buffer, bufferOffsetInBytes, (IntPtr)pin, (uint)(sizeof(T) * source.Length));
-            }
-        }
-
-        /// <summary>
-        /// Updates a <see cref="DeviceBuffer"/> region with new data.
-        /// This function must be used with a blittable value type <typeparamref name="T"/>.
-        /// </summary>
-        /// <typeparam name="T">The type of data to upload.</typeparam>
-        /// <param name="buffer">The resource to update.</param>
-        /// <param name="bufferOffsetInBytes">An offset, in bytes, from the beginning of the <see cref="DeviceBuffer"/>'s storage, at
-        /// which new data will be uploaded.</param>
-        /// <param name="source">A span containing the data to upload.</param>
-        public void UpdateBuffer<T>(
-            DeviceBuffer buffer,
-            uint bufferOffsetInBytes,
-            Span<T> source) where T : unmanaged
-        {
-            UpdateBuffer(buffer, bufferOffsetInBytes, (ReadOnlySpan<T>)source);
-        }
-
-        /// <summary>
-        /// Updates a <see cref="DeviceBuffer"/> region with new data.
-        /// </summary>
-        /// <param name="buffer">The resource to update.</param>
-        /// <param name="bufferOffsetInBytes">An offset, in bytes, from the beginning of the <see cref="DeviceBuffer"/>'s storage, at
-        /// which new data will be uploaded.</param>
-        /// <param name="source">A pointer to the start of the data to upload.</param>
-        /// <param name="sizeInBytes">The total size of the uploaded data, in bytes.</param>
-        public void UpdateBuffer(
-            DeviceBuffer buffer,
-            uint bufferOffsetInBytes,
-            IntPtr source,
-            uint sizeInBytes)
-        {
-            if (bufferOffsetInBytes + sizeInBytes > buffer.SizeInBytes)
-            {
-                throw new GraphicsException(
-                    $"The data size given to UpdateBuffer is too large. The given buffer can only hold {buffer.SizeInBytes} total bytes. The requested update would require {bufferOffsetInBytes + sizeInBytes} bytes.");
-            }
-            if (sizeInBytes == 0)
-            {
-                return;
-            }
-            UpdateBufferCore(buffer, bufferOffsetInBytes, source, sizeInBytes);
-        }
-
-        private protected abstract void UpdateBufferCore(DeviceBuffer buffer, uint bufferOffsetInBytes, IntPtr source, uint sizeInBytes);
-
-        /// <summary>
-        /// Gets whether or not the given <see cref="PixelFormat"/>, <see cref="TextureKind"/>, and <see cref="TextureUsage"/>
-        /// combination is supported by this instance.
-        /// </summary>
-        /// <param name="format">The PixelFormat to query.</param>
-        /// <param name="kind">The TextureType to query.</param>
-        /// <param name="usage">The TextureUsage to query.</param>
-        /// <returns>True if the given combination is supported; false otherwise.</returns>
-        public bool GetPixelFormatSupport(
-            PixelFormat format,
-            TextureKind kind,
-            TextureUsage usage)
-        {
-            return GetPixelFormatSupportCore(format, kind, usage, out _);
-        }
-
-        /// <summary>
-        /// Gets whether or not the given <see cref="PixelFormat"/>, <see cref="TextureKind"/>, and <see cref="TextureUsage"/>
-        /// combination is supported by this instance, and also gets the device-specific properties supported by this instance.
-        /// </summary>
-        /// <param name="format">The PixelFormat to query.</param>
-        /// <param name="kind">The TextureType to query.</param>
-        /// <param name="usage">The TextureUsage to query.</param>
-        /// <param name="properties">If the combination is supported, then this parameter describes the limits of a Texture
-        /// created using the given combination of attributes.</param>
-        /// <returns>True if the given combination is supported; false otherwise. If the combination is supported,
-        /// then <paramref name="properties"/> contains the limits supported by this instance.</returns>
-        public bool GetPixelFormatSupport(
-            PixelFormat format,
-            TextureKind kind,
-            TextureUsage usage,
-            out PixelFormatProperties properties)
-        {
-            return GetPixelFormatSupportCore(format, kind, usage, out properties);
-        }
-
-        private protected abstract bool GetPixelFormatSupportCore(
-            PixelFormat format,
-            TextureKind kind,
-            TextureUsage usage,
-            out PixelFormatProperties properties);
-
-        /// <summary>
-        /// Gets the device memory used by the resources of this device.
-        /// </summary>
-        public abstract GraphicsMemoryStatistics GetMemoryStatistics();
-
-        /// <summary>
-        /// Adds the given object to a deferred disposal list, which will be processed when this GraphicsDevice becomes idle.
-        /// This method can be used to safely dispose a device resource which may be in use at the time this method is called,
-        /// but which will no longer be in use when the device is idle.
-        /// </summary>
-        /// <param name="disposable">An object to dispose when this instance becomes idle.</param>
-        public void DisposeWhenIdle(IDisposable disposable)
-        {
-            lock (_deferredDisposalLock)
-            {
-                _disposables.Add(disposable);
-            }
-        }
-
-        private void FlushDeferredDisposals()
-        {
-            lock (_deferredDisposalLock)
-            {
-                foreach (IDisposable disposable in _disposables)
-                {
-                    disposable.Dispose();
-                }
-                _disposables.Clear();
-            }
-        }
-
-        /// <summary>
-        /// Gets a simple point-filtered <see cref="Sampler"/> object owned by this instance.
-        /// This object is created with <see cref="SamplerDescription.Point"/>.
-        /// </summary>
-        public abstract Sampler PointSampler { get; }
-
-        /// <summary>
-        /// Gets a simple linear-filtered <see cref="Sampler"/> object owned by this instance.
-        /// This object is created with <see cref="SamplerDescription.Linear"/>.
-        /// </summary>
-        public abstract Sampler LinearSampler { get; }
-
-        /// <summary>
-        /// Gets a simple 4x anisotropic-filtered <see cref="Sampler"/> object owned by this instance.
-        /// This object is created with <see cref="SamplerDescription.Aniso4x"/>.
-        /// This property can only be used when <see cref="GraphicsFeatures.SamplerAnisotropy"/> is supported.
-        /// </summary>
-        public abstract Sampler? AnisotropicSampler4x { get; }
-
-        internal abstract void SetResourceName(GraphicsDeviceObject graphicsDeviceObject, string? value);
+        vkCreateDevice(adapter.VkPhysicalDevice, createInfo, null, out var device)
+            .VkCheck("Unable to create device.");
+        return device;
     }
 }

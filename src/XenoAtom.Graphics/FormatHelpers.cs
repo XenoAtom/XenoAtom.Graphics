@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 
 namespace XenoAtom.Graphics
@@ -174,10 +174,17 @@ namespace XenoAtom.Graphics
             }
         }
 
-        private static bool IsSrgbCounterpart(PixelFormat viewFormat, PixelFormat realFormat)
+        private static bool IsSrgbCounterpart(PixelFormat viewFormat, PixelFormat realFormat) => GetLinearFormat(viewFormat) == GetLinearFormat(realFormat);
+
+        private static PixelFormat GetLinearFormat(PixelFormat format) => format switch
         {
-            throw new NotImplementedException();
-        }
+            PixelFormat.BC1_Rgb_UNorm_SRgb => PixelFormat.BC1_Rgb_UNorm,
+            PixelFormat.BC1_Rgba_UNorm_SRgb => PixelFormat.BC1_Rgba_UNorm,
+            PixelFormat.BC2_UNorm_SRgb => PixelFormat.BC2_UNorm,
+            PixelFormat.BC3_UNorm_SRgb => PixelFormat.BC3_UNorm,
+            PixelFormat.BC7_UNorm_SRgb => PixelFormat.BC7_UNorm,
+            _ => format
+        };
 
         internal static uint GetNumRows(uint height, PixelFormat format)
         {
@@ -213,22 +220,17 @@ namespace XenoAtom.Graphics
         }
 
         internal static uint GetRegionSize(uint width, uint height, uint depth, PixelFormat format)
-        {
-            uint blockSizeInBytes;
-            if (IsCompressedFormat(format))
-            {
-                Debug.Assert((width % 4 == 0 || width < 4) && (height % 4 == 0 || height < 4));
-                blockSizeInBytes = GetBlockSizeInBytes(format);
-                width /= 4;
-                height /= 4;
-            }
-            else
-            {
-                blockSizeInBytes = FormatSizeHelpers.GetSizeInBytes(format);
-            }
+            => GetDepthPitch(GetRowPitch(width, format), height, format) * depth;
 
-            return width * height * depth * blockSizeInBytes;
-        }
+        /// <summary>
+        /// Gets the width and the height of a block of texels: 1 when the format is not compressed.
+        /// </summary>
+        internal static uint GetBlockSize(PixelFormat format) => IsCompressedFormat(format) ? 4u : 1u;
+
+        /// <summary>
+        /// Gets the size of a texel, or of a block of texels when the format is compressed.
+        /// </summary>
+        internal static uint GetTexelBlockSizeInBytes(PixelFormat format) => IsCompressedFormat(format) ? GetBlockSizeInBytes(format) : FormatSizeHelpers.GetSizeInBytes(format);
 
         internal static TextureSampleCount GetSampleCount(uint samples)
         {

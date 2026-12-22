@@ -40,12 +40,13 @@ namespace XenoAtom.Graphics
         /// </summary>
         public BlendFunction AlphaFunction;
 
-
+        /// <summary>
+        /// Constructs a new <see cref="BlendAttachmentDescription"/> without blending, that writes all the color components.
+        /// </summary>
         public BlendAttachmentDescription()
         {
             ColorWriteMask = ColorWriteMask.All;
         }
-
 
         /// <summary>
         /// Constructs a new <see cref="BlendAttachmentDescription"/>.

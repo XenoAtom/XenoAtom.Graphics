@@ -1,124 +1,95 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
 using System;
 using XenoAtom.Graphics.Vk;
 using XenoAtom.Interop;
 using static XenoAtom.Interop.vulkan;
 
-namespace XenoAtom.Graphics
+namespace XenoAtom.Graphics;
+
+/// <summary>
+/// The native Vulkan handles of a <see cref="GraphicsDevice"/>, for other Vulkan code. The device owns them.
+/// </summary>
+public sealed unsafe class VulkanDeviceInfo
 {
-    /// <summary>
-    /// Exposes the native Vulkan handles and information of a <see cref="GraphicsDevice"/>, for interoperation with other Vulkan code.
-    /// The handles are owned by the device.
-    /// </summary>
-    public sealed class VulkanDeviceInfo
+    private readonly GraphicsDevice _device;
+
+    internal VulkanDeviceInfo(GraphicsDevice device)
     {
-        private readonly VkGraphicsDevice _gd;
+        _device = device;
+        GetInstanceProcAddr = (nint)vkGetInstanceProcAddr<PFN_vkGetInstanceProcAddr>(device.Adapter.Manager.VkInstance).Pointer;
+        GetDeviceProcAddr = (nint)vkGetDeviceProcAddr<PFN_vkGetDeviceProcAddr>(device.VkDevice).Pointer;
+    }
 
-        internal VulkanDeviceInfo(VkGraphicsDevice gd)
-        {
-            _gd = gd;
-            GetInstanceProcAddr = (nint)gd._vkGetInstanceProcAddr.Pointer;
-            GetDeviceProcAddr = (nint)gd._vkGetDeviceProcAddr.Pointer;
-            ApiVersion = GraphicsManager.VkApiVersion;
-        }
+    /// <summary>
+    /// Gets the <c>VkInstance</c>.
+    /// </summary>
+    public nint Instance => _device.Adapter.Manager.VkInstance.Value.Handle;
 
-        /// <summary>
-        /// Gets the underlying VkInstance used by the GraphicsDevice.
-        /// </summary>
-        public IntPtr Instance => _gd.VkInstance.Value.Handle;
+    /// <summary>
+    /// Gets the <c>VkPhysicalDevice</c>.
+    /// </summary>
+    public nint PhysicalDevice => _device.Adapter.VkPhysicalDevice.Value.Handle;
 
-        /// <summary>
-        /// Gets the underlying VkDevice used by the GraphicsDevice.
-        /// </summary>
-        public IntPtr Device => _gd.VkDevice.Value.Handle;
+    /// <summary>
+    /// Gets the <c>VkDevice</c>.
+    /// </summary>
+    public nint Device => _device.VkDevice.Value.Handle;
 
-        /// <summary>
-        /// Gets the underlying VkPhysicalDevice used by the GraphicsDevice.
-        /// </summary>
-        public IntPtr PhysicalDevice => _gd.VkPhysicalDevice.Value.Handle;
+    /// <summary>
+    /// Gets the <c>VkQueue</c> to which the device submits all its commands, for graphics, compute and transfers. Vulkan does not allow two threads to use it at the same time.
+    /// </summary>
+    public nint GraphicsQueue => _device.VkQueue.Value.Handle;
 
-        /// <summary>
-        /// Gets the VkQueue which is used by the GraphicsDevice to submit graphics work.
-        /// </summary>
-        public IntPtr GraphicsQueue => _gd.VkGraphicsQueue.Value.Handle;
+    /// <summary>
+    /// Gets the index of the family of the <see cref="GraphicsQueue"/>.
+    /// </summary>
+    public uint MainQueueFamilyIndex => _device.QueueFamilyIndex;
 
-        /// <summary>
-        /// Gets the queue family index of the graphics VkQueue.
-        /// </summary>
-        public uint MainQueueFamilyIndex => _gd.MainQueueFamilyIndex;
+    /// <summary>
+    /// Gets the address of <c>vkGetInstanceProcAddr</c>.
+    /// </summary>
+    public nint GetInstanceProcAddr { get; }
 
-        /// <summary>
-        /// Gets the VkInstanceProcAddr function pointer.
-        /// </summary>
-        public nint GetInstanceProcAddr { get; }
+    /// <summary>
+    /// Gets the address of <c>vkGetDeviceProcAddr</c>.
+    /// </summary>
+    public nint GetDeviceProcAddr { get; }
 
-        /// <summary>
-        /// Gets the VkDeviceProcAddr function pointer.
-        /// </summary>
-        public nint GetDeviceProcAddr { get; }
-        
-        /// <summary>
-        /// Gets the Vulkan API version used by the device.
-        /// </summary>
-        public uint ApiVersion { get; }
+    /// <summary>
+    /// Gets the version of Vulkan used by the library, as encoded by Vulkan. The device can support a newer one: see <see cref="GraphicsAdapter.ApiVersion"/>.
+    /// </summary>
+    public uint ApiVersion => GraphicsManager.VkApiVersion;
 
-        /// <summary>
-        /// Overrides the current VkImageLayout tracked by the given Texture. This should be used when a VkImage is created by
-        /// an external library to inform XenoAtom.Graphics about its initial layout.
-        /// </summary>
-        /// <param name="texture">The Texture whose currently-tracked VkImageLayout will be overridden.</param>
-        /// <param name="layout">The new VkImageLayout value.</param>
-        public void OverrideImageLayout(Texture texture, uint layout)
-        {
-            VkTexture vkTex = Util.AssertSubtype<Texture, VkTexture>(texture);
-            for (uint layer = 0; layer < vkTex.ArrayLayers; layer++)
-            {
-                for (uint level = 0; level < vkTex.MipLevels; level++)
-                {
-                    vkTex.SetImageLayout(level, layer, (VkImageLayout)layout);
-                }
-            }
-        }
+    /// <summary>
+    /// Gets the layout, a <c>VkImageLayout</c>, that an image has between the command buffers. Other Vulkan code finds the image in this layout, and must give it back in the same one.
+    /// </summary>
+    /// <param name="texture">The texture.</param>
+    /// <returns>The layout.</returns>
+    /// <exception cref="ArgumentException">The texture is a staging one, which has no image.</exception>
+    public uint GetVkImageLayout(Texture texture) => (uint)GetTracking(texture).RestingLayout;
 
-        /// <summary>
-        /// Gets the underlying VkImageLayout by the given XenoAtom.Graphics Texture.
-        /// </summary>
-        /// <param name="texture">The Texture whose underlying VkImageLayout will be returned.</param>
-        /// <param name="mipLevel">The miplevel to query.</param>
-        /// <param name="arrayLayer">The array layer to query.</param>
-        /// <returns>The underlying VkImage for the given Texture.</returns>
-        /// <exception cref="ArgumentException">If the texture is staging.</exception>
-        public uint GetVkImageLayout(Texture texture, uint mipLevel = 0U, uint arrayLayer = 0U)
-        {
-            VkTexture vkTexture = Util.AssertSubtype<Texture, VkTexture>(texture);
-            if ((vkTexture.Usage & TextureUsage.Staging) != 0) throw new ArgumentException("Invalid staging texture. The texture cannot be a staging texture", nameof(texture));
-            return (uint)vkTexture.GetImageLayout(mipLevel, arrayLayer);
-        }
+    /// <summary>
+    /// Gets how an image was created.
+    /// </summary>
+    /// <param name="texture">The texture.</param>
+    /// <param name="vkFormat">The <c>VkFormat</c> of the image.</param>
+    /// <param name="vkImageUsageFlags">The <c>VkImageUsageFlags</c> of the image.</param>
+    /// <param name="vkImageTiling">The <c>VkImageTiling</c> of the image.</param>
+    /// <exception cref="ArgumentException">The texture is a staging one, which has no image.</exception>
+    public void GetVkImageCharacteristics(Texture texture, out uint vkFormat, out uint vkImageUsageFlags, out uint vkImageTiling)
+    {
+        GetTracking(texture);
+        vkFormat = (uint)texture.VkFormat;
+        vkImageUsageFlags = (uint)VkFormats.VdToVkTextureUsage(texture.Usage);
+        vkImageTiling = (uint)VK_IMAGE_TILING_OPTIMAL;
+    }
 
-        /// <summary>
-        /// Gets the characteristics of the given Texture's underlying VkImage.
-        /// </summary>
-        /// <param name="texture">The texture to query.</param>
-        /// <param name="vkFormat">The VkFormat of the texture.</param>
-        /// <param name="vkImageUsageFlags">The VkImageUsageFlags of the texture.</param>
-        /// <param name="vkImageTiling">The VkImageTiling of the texture</param>
-        /// <exception cref="ArgumentException">If the texture is staging.</exception>
-        public void GetVkImageCharacteristics(Texture texture, out uint vkFormat, out uint vkImageUsageFlags, out uint vkImageTiling)
-        {
-            VkTexture vkTexture = Util.AssertSubtype<Texture, VkTexture>(texture);
-            if ((vkTexture.Usage & TextureUsage.Staging) != 0) throw new ArgumentException("Invalid staging texture. The texture cannot be a staging texture", nameof(texture));
-            vkFormat = (uint)vkTexture.VkFormat;
-            vkImageUsageFlags = (uint)vkTexture.VkImageUsageFlags;
-            vkImageTiling = (uint)vkTexture.VkImageTiling;
-        }
-
-        /// <summary>
-        /// Transitions the given Texture's underlying VkImage into a new layout.
-        /// </summary>
-        /// <param name="texture">The Texture whose underlying VkImage will be transitioned.</param>
-        /// <param name="layout">The new VkImageLayout value.</param>
-        public void TransitionImageLayout(Texture texture, uint layout)
-        {
-            _gd.TransitionImageLayout(Util.AssertSubtype<Texture, VkTexture>(texture), (VkImageLayout)layout);
-        }
+    private static TrackedImage GetTracking(Texture texture)
+    {
+        ArgumentNullException.ThrowIfNull(texture);
+        return texture.Tracking ?? throw new ArgumentException("A staging texture has no image.", nameof(texture));
     }
 }

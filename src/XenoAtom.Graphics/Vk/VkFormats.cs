@@ -427,6 +427,24 @@ namespace XenoAtom.Graphics.Vk
             return ret;
         }
 
+        /// <summary>
+        /// Gets the stages that run some shaders. A stage whose feature is not enabled must not be named in a barrier.
+        /// </summary>
+        internal static VkPipelineStageFlags2 VdToVkPipelineStages(ShaderStages stages, GraphicsFeatures features)
+        {
+            VkPipelineStageFlags2 result = 0;
+            if ((stages & ShaderStages.Vertex) != 0) result |= VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
+            if ((stages & ShaderStages.Fragment) != 0) result |= VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            if ((stages & ShaderStages.Compute) != 0) result |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            if ((features & GraphicsFeatures.GeometryShader) != 0 && (stages & ShaderStages.Geometry) != 0) result |= VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT;
+            if ((features & GraphicsFeatures.TessellationShader) != 0)
+            {
+                if ((stages & ShaderStages.TessellationControl) != 0) result |= VK_PIPELINE_STAGE_2_TESSELLATION_CONTROL_SHADER_BIT;
+                if ((stages & ShaderStages.TessellationEvaluation) != 0) result |= VK_PIPELINE_STAGE_2_TESSELLATION_EVALUATION_SHADER_BIT;
+            }
+            return result;
+        }
+
         internal static VkBorderColor VdToVkSamplerBorderColor(SamplerBorderColor borderColor)
         {
             switch (borderColor)

@@ -39,6 +39,9 @@ namespace XenoAtom.Graphics
         Error = 1 << 3,
     }
 
+    /// <summary>
+    /// The kinds of messages of the Vulkan validation layers.
+    /// </summary>
     [Flags]
     public enum DebugLogKind
     {
@@ -127,7 +130,8 @@ namespace XenoAtom.Graphics
     /// <summary>
     /// A delegate used to log messages from the library and the Vulkan validation layers.
     /// </summary>
-    /// <param name="debugLogLevel">The kind of debug.</param>
+    /// <param name="debugLogLevel">The severity of the message.</param>
+    /// <param name="debugLogKind">The kind of the message.</param>
     /// <param name="message">The message.</param>
     public delegate void DebugLogDelegate(DebugLogLevel debugLogLevel, DebugLogKind debugLogKind, string message);
 }

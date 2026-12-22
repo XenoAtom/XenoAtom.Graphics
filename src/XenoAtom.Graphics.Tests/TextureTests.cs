@@ -115,13 +115,12 @@ namespace XenoAtom.Graphics.Tests
                 GD.UpdateTexture(src, (IntPtr)dataPtr, 256 * 256 * sizeof(ushort), 0, 0, 0, 256, 256, 1, 2, 0);
             }
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.CopyTexture(src, dst, 2, 0);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -252,13 +251,12 @@ namespace XenoAtom.Graphics.Tests
                 GD.UpdateTexture(src, data, 0, 0, 0, TexSize, TexSize, 1, 0, face);
             }
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.CopyTexture(src, dst);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -303,14 +301,13 @@ namespace XenoAtom.Graphics.Tests
                 GD.UpdateTexture(src, data, 0, 0, 0, TexSize, TexSize, 1, 0, face);
             }
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 for (uint face = 0; face < 6; face++)
                     cb.CopyTexture(src, dst, 0, face);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -362,15 +359,14 @@ namespace XenoAtom.Graphics.Tests
                 }
             }
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.ClearTexture(dst); // Clear the dest texture otherwise we will get garbage in the assert below
                 for (uint face = 0; face < 6; face++)
                     cb.CopyTexture(src, dst, CopiedMip, face);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -415,13 +411,12 @@ namespace XenoAtom.Graphics.Tests
                 }
             }
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.CopyTexture(src, dst);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -471,15 +466,14 @@ namespace XenoAtom.Graphics.Tests
                 }
             }
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.ClearTexture(dst); // need to clear otherwise we get garbage as we copy only a specific layer
                 for (uint mip = 0; mip < MipLevels; mip++)
                     cb.CopyTexture(src, dst, mip, CopiedArrayLayer);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -542,13 +536,12 @@ namespace XenoAtom.Graphics.Tests
                 GD.Unmap(readback, subresource);
             }
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.GenerateMipmaps(tex);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -665,13 +658,12 @@ namespace XenoAtom.Graphics.Tests
                 }
             }
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.CopyTexture(tex, readback);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -749,8 +741,7 @@ namespace XenoAtom.Graphics.Tests
                 GD.UpdateTexture(copySrc, (IntPtr)dataPtr, totalDataSize, srcX, srcY, 0, copyWidth, copyHeight, 1, 0, 0);
             }
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.CopyTexture(
@@ -758,7 +749,7 @@ namespace XenoAtom.Graphics.Tests
                     copyDst, 0, 0, 0, 0, 0,
                     copyWidth, copyHeight, 1, 1);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -806,8 +797,7 @@ namespace XenoAtom.Graphics.Tests
                     0, layer);
             }
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var copyCL = cbp.CreateCommandBuffer())
+            using (var copyCL = GD.CreateCommandBuffer())
             {
                 copyCL.Begin();
                 if (separateLayerCopies)
@@ -823,9 +813,7 @@ namespace XenoAtom.Graphics.Tests
                 }
 
                 copyCL.End();
-                Fence fence = GD.CreateFence(false);
-                GD.SubmitCommands(copyCL, fence);
-                GD.WaitForFence(fence);
+                GD.Submit(copyCL).Wait();
             }
 
             for (uint layer = 0; layer < copyDst.ArrayLayers; layer++)
@@ -961,23 +949,22 @@ namespace XenoAtom.Graphics.Tests
                 TextureDescription.Texture2D(64, 64, 1, 1, PixelFormat.D32_Float_S8_UInt, TextureUsage.DepthStencil));
 
             Framebuffer fb = GD.CreateFramebuffer(new FramebufferDescription(depthTarget));
-            using var cbp = GD.CreateCommandBufferPool();
-            using var cb1 = cbp.CreateCommandBuffer();
+            using var cb1 = GD.CreateCommandBuffer();
             cb1.Begin();
             cb1.SetFramebuffer(fb);
             cb1.ClearDepthStencil(0.5f, 12);
             cb1.End();
-            GD.SubmitCommands(cb1);
+            GD.Submit(cb1);
 
             Texture copySrcFromDepth = GD.CreateTexture(TextureDescription.Texture2D(
                 64, 64, 1, 1, PixelFormat.R32_Float, TextureUsage.Staging));
 
-            using var cb2 = cbp.CreateCommandBuffer();
+            using var cb2 = GD.CreateCommandBuffer();
             cb2.Begin();
             cb2.CopyTexture(depthTarget, 0, 0, 0, 0, 0, depthTarget1, 0, 0, 0, 0, 0, 64, 64, 1, 1);
             cb2.CopyTexture(depthTarget1, 0, 0, 0, 0, 0, copySrcFromDepth, 0, 0, 0, 0, 0, 64, 64, 1, 1);
             cb2.End();
-            GD.SubmitCommands(cb2);
+            GD.Submit(cb2);
             GD.WaitForIdle();
 
             {
@@ -1007,8 +994,7 @@ namespace XenoAtom.Graphics.Tests
             }
             GD.Unmap(tex1D);
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.CopyTexture(
@@ -1016,7 +1002,7 @@ namespace XenoAtom.Graphics.Tests
                     tex2D, 0, 5, 0, 0, 0,
                     tex1D.Width, 1, 1, 1);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -1072,8 +1058,7 @@ namespace XenoAtom.Graphics.Tests
             }
             GD.Unmap(tex1D, 1);
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.CopyTexture(
@@ -1081,7 +1066,7 @@ namespace XenoAtom.Graphics.Tests
                     tex2D, 0, 5, 0, 0, 0,
                     tex2D.Width, 1, 1, 1);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -1115,8 +1100,7 @@ namespace XenoAtom.Graphics.Tests
 
             GD.UpdateTexture(src, srcData, 0, 0, 0, src.Width, src.Height, 1, 0, 0);
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.CopyTexture(
@@ -1126,7 +1110,7 @@ namespace XenoAtom.Graphics.Tests
                     10, 10, 0, 0, 0,
                     50, 50, 1, 1);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -1156,8 +1140,7 @@ namespace XenoAtom.Graphics.Tests
                 }
             GD.Unmap(src, 5);
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.CopyTexture(
@@ -1165,7 +1148,7 @@ namespace XenoAtom.Graphics.Tests
                     dst, 0, 0, 0, 0, 0,
                     10, 10, 1, 1);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -1305,13 +1288,12 @@ namespace XenoAtom.Graphics.Tests
             Texture staging = GD.CreateTexture(TextureDescription.Texture3D(
                 16, 16, 16, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Staging));
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.CopyTexture(tex3D, staging);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -1350,13 +1332,12 @@ namespace XenoAtom.Graphics.Tests
                     0, 0);
             }
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.CopyTexture(src, dst);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -1421,8 +1402,7 @@ namespace XenoAtom.Graphics.Tests
                 dstWidth, dstHeight, dstDepth, dstMipLevels, dstArrayLayers,
                 format, TextureUsage.Staging, dstKind));
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
 
@@ -1432,7 +1412,7 @@ namespace XenoAtom.Graphics.Tests
                     copyWidth, copyHeight, copyDepth, 1);
 
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -1498,14 +1478,13 @@ namespace XenoAtom.Graphics.Tests
                 GD.UpdateTexture(tex, (IntPtr)pixelDataPtr, 1024 * 1024 * 16, 0, 0, 0, 1024, 1024, 1, 0, 0);
             }
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.GenerateMipmaps(tex);
                 cb.CopyTexture(tex, readback);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -1525,8 +1504,7 @@ namespace XenoAtom.Graphics.Tests
             Texture src = GD.CreateTexture(TextureDescription.Texture2D(16, 16, 4, 1, PixelFormat.BC3_UNorm, TextureUsage.Staging));
             Texture dst = GD.CreateTexture(TextureDescription.Texture2D(16, 16, 4, 1, PixelFormat.BC3_UNorm, TextureUsage.Sampled));
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.CopyTexture(
@@ -1534,7 +1512,7 @@ namespace XenoAtom.Graphics.Tests
                     dst, 0, 0, 0, 3, 0,
                     4, 4, 1, 1);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
         }

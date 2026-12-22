@@ -6,8 +6,8 @@ namespace XenoAtom.Graphics
     {
         internal static void ValidateResourceSet(GraphicsDevice gd, in ResourceSetDescription description)
         {
-            ResourceLayoutElementDescription[] elements = description.Layout.Description.Elements;
-            IBindableResource[] resources = description.BoundResources;
+            ResourceLayoutElementDescription[] elements = description.Layout.Elements;
+            BindableResource[] resources = description.BoundResources;
 
             if (elements.Length != resources.Length)
             {
@@ -20,14 +20,14 @@ namespace XenoAtom.Graphics
                 ValidateResourceKind(elements[i].Kind, resources[i], i);
             }
 
-            for (int i = 0; i < description.Layout.Description.Elements.Length; i++)
+            for (int i = 0; i < description.Layout.Elements.Length; i++)
             {
-                ResourceLayoutElementDescription element = description.Layout.Description.Elements[i];
+                ResourceLayoutElementDescription element = description.Layout.Elements[i];
                 if (element.Kind == ResourceKind.UniformBuffer
                     || element.Kind == ResourceKind.StructuredBufferReadOnly
                     || element.Kind == ResourceKind.StructuredBufferReadWrite)
                 {
-                    DeviceBufferRange range = Util.GetBufferRange(description.BoundResources[i], 0);
+                    BindableResource range = description.BoundResources[i];
 
                     uint alignment = element.Kind == ResourceKind.UniformBuffer
                        ? gd.UniformBufferMinOffsetAlignment
@@ -42,13 +42,13 @@ namespace XenoAtom.Graphics
             }
         }
 
-        private static void ValidateResourceKind(ResourceKind kind, IBindableResource resource, uint slot)
+        private static void ValidateResourceKind(ResourceKind kind, in BindableResource resource, uint slot)
         {
             switch (kind)
             {
                 case ResourceKind.UniformBuffer:
                 {
-                    if (!Util.TryGetDeviceBuffer(resource, out var b)
+                    if (resource.Resource is not DeviceBuffer b
                         || (b.Usage & BufferUsage.UniformBuffer) == 0)
                     {
                         throw new GraphicsException(
@@ -59,7 +59,7 @@ namespace XenoAtom.Graphics
                 }
                 case ResourceKind.StructuredBufferReadOnly:
                 {
-                    if (!Util.TryGetDeviceBuffer(resource, out var b)
+                    if (resource.Resource is not DeviceBuffer b
                         || (b.Usage & (BufferUsage.StructuredBufferReadOnly | BufferUsage.StructuredBufferReadWrite)) == 0)
                     {
                         throw new GraphicsException(
@@ -69,7 +69,7 @@ namespace XenoAtom.Graphics
                 }
                 case ResourceKind.StructuredBufferReadWrite:
                 {
-                    if (!Util.TryGetDeviceBuffer(resource, out var b)
+                    if (resource.Resource is not DeviceBuffer b
                         || (b.Usage & BufferUsage.StructuredBufferReadWrite) == 0)
                     {
                         throw new GraphicsException(
@@ -79,8 +79,7 @@ namespace XenoAtom.Graphics
                 }
                 case ResourceKind.TextureReadOnly:
                 {
-                    if (!(resource is TextureView tv && (tv.Target.Usage & TextureUsage.Sampled) != 0)
-                        && !(resource is Texture t && (t.Usage & TextureUsage.Sampled) != 0))
+                    if (resource.Texture is not { } texture || (texture.Usage & TextureUsage.Sampled) == 0)
                     {
                         throw new GraphicsException(
                             $"Resource in slot {slot} does not match {nameof(ResourceKind)}.{kind} specified in the " +
@@ -91,8 +90,7 @@ namespace XenoAtom.Graphics
                 }
                 case ResourceKind.TextureReadWrite:
                 {
-                    if (!(resource is TextureView tv && (tv.Target.Usage & TextureUsage.Storage) != 0)
-                        && !(resource is Texture t && (t.Usage & TextureUsage.Storage) != 0))
+                    if (resource.Texture is not { } texture || (texture.Usage & TextureUsage.Storage) == 0)
                     {
                         throw new GraphicsException(
                             $"Resource in slot {slot} does not match {nameof(ResourceKind)}.{kind} specified in the " +
@@ -103,7 +101,7 @@ namespace XenoAtom.Graphics
                 }
                 case ResourceKind.Sampler:
                 {
-                    if (!(resource is Sampler s))
+                    if (resource.Resource is not Sampler)
                     {
                         throw new GraphicsException(
                             $"Resource in slot {slot} does not match {nameof(ResourceKind)}.{kind} specified in the {nameof(ResourceLayout)}. It must be a {nameof(Sampler)}.");

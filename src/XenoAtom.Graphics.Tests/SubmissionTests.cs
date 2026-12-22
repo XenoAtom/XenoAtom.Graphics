@@ -1,0 +1,455 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+namespace XenoAtom.Graphics.Tests;
+
+/// <summary>
+/// Tests the life of the recordings, their submission and what they see of each other.
+/// </summary>
+[TestClass]
+public class SubmissionTests : GraphicsDeviceTestBase
+{
+    private const int ValueCount = 64;
+
+    private DeviceBuffer CreateStorage(uint value = 0)
+    {
+        var buffer = GD.CreateBuffer(new BufferDescription(ValueCount * sizeof(uint), BufferUsage.StructuredBufferReadWrite, sizeof(uint)));
+        GD.UpdateBuffer(buffer, 0, Enumerable.Repeat(value, ValueCount).ToArray());
+        return buffer;
+    }
+
+    // Each dispatch does: value = value * 2 + 1
+    private (Pipeline Pipeline, ResourceSet Set) CreateIncrement(DeviceBuffer buffer)
+    {
+        var layout = GD.CreateResourceLayout(new ResourceLayoutDescription(
+            new ResourceLayoutElementDescription("Data", ResourceKind.StructuredBufferReadWrite, ShaderStages.Compute)));
+        var pipeline = GD.CreateComputePipeline(new ComputePipelineDescription(TestShaders.LoadCompute(GD, "Increment"), layout));
+        return (pipeline, GD.CreateResourceSet(new ResourceSetDescription(layout, buffer)));
+    }
+
+    private uint[] Read(DeviceBuffer buffer)
+    {
+        var readback = GetReadback(buffer);
+        var view = GD.Map<uint>(readback, MapMode.Read);
+        var values = new uint[view.Count];
+        for (var i = 0; i < values.Length; i++) values[i] = view[i];
+        GD.Unmap(readback);
+        return values;
+    }
+
+    private void AssertAll(uint expected, DeviceBuffer buffer) => CollectionAssert.AreEqual(Enumerable.Repeat(expected, ValueCount).ToArray(), Read(buffer));
+
+    private void RecordIncrements(CommandBuffer cb, (Pipeline Pipeline, ResourceSet Set) increment, int count, CommandBufferBeginFlags flags = CommandBufferBeginFlags.None)
+    {
+        cb.Begin(flags);
+        cb.SetPipeline(increment.Pipeline);
+        cb.SetComputeResourceSet(0, increment.Set);
+        for (var i = 0; i < count; i++) cb.Dispatch(ValueCount, 1, 1);
+        cb.End();
+    }
+
+    [TestMethod]
+    public void State_FollowsTheRecording()
+    {
+        using var cb = GD.CreateCommandBuffer();
+        Assert.AreEqual(CommandBufferState.Ready, cb.State);
+        Assert.Throws<GraphicsException>(() => cb.End());
+        Assert.Throws<GraphicsException>(() => GD.Submit(cb));
+
+        cb.Begin();
+        Assert.AreEqual(CommandBufferState.Recording, cb.State);
+        Assert.AreNotEqual(0, cb.Handle);
+        Assert.Throws<GraphicsException>(() => cb.Begin());
+        Assert.Throws<GraphicsException>(() => GD.Submit(cb));
+
+        cb.End();
+        Assert.AreEqual(CommandBufferState.Recorded, cb.State);
+        GD.Submit(cb);
+        Assert.AreEqual(CommandBufferState.Recorded, cb.State);
+
+        cb.Reset();
+        Assert.AreEqual(CommandBufferState.Ready, cb.State);
+        Assert.AreEqual(0, cb.Handle);
+    }
+
+    [TestMethod]
+    public void Dispose_CommandBuffer_WhileRecordingOrPending()
+    {
+        var cb = GD.CreateCommandBuffer();
+        cb.Begin();
+        cb.Dispose();
+        Assert.IsTrue(cb.IsDisposed);
+        cb.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => cb.Begin());
+        Assert.Throws<ObjectDisposedException>(() => GD.Submit(cb));
+
+        var pending = GD.CreateCommandBuffer();
+        var buffer = CreateStorage();
+        RecordIncrements(pending, CreateIncrement(buffer), 1);
+        GD.Submit(pending);
+        pending.Dispose();
+        AssertAll(1, buffer);
+    }
+
+    [TestMethod]
+    public void Recordings_AreReused()
+    {
+        using var cb = GD.CreateCommandBuffer();
+        cb.Begin();
+        var first = cb.Handle;
+        cb.End();
+        GD.Submit(cb).Wait();
+        cb.Begin();
+        Assert.AreEqual(first, cb.Handle);
+        cb.End();
+
+        // The recording is still pending or recorded: another one is needed
+        using var other = GD.CreateCommandBuffer();
+        other.Begin();
+        Assert.AreNotEqual(first, other.Handle);
+        other.End();
+    }
+
+    [TestMethod]
+    public void Resources_DisposedAfterRecording_LiveUntilCompletion()
+    {
+        var buffer = CreateStorage(3);
+        var destination = GD.CreateBuffer(new BufferDescription(buffer.SizeInBytes, BufferUsage.Staging));
+        var increment = CreateIncrement(buffer);
+        using var cb = GD.CreateCommandBuffer();
+        cb.Begin();
+        cb.SetPipeline(increment.Pipeline);
+        cb.SetComputeResourceSet(0, increment.Set);
+        cb.Dispatch(ValueCount, 1, 1);
+        cb.CopyBuffer(buffer, 0, destination, 0, buffer.SizeInBytes);
+        cb.End();
+
+        increment.Set.Dispose();
+        increment.Pipeline.Dispose();
+        buffer.Dispose();
+        Assert.IsTrue(buffer.IsDisposed);
+        Assert.Throws<ObjectDisposedException>(() => GD.UpdateBuffer(buffer, 0, 1u));
+
+        GD.Submit(cb).Wait();
+        AssertAll(7, destination);
+    }
+
+    [TestMethod]
+    public void Dispatches_SeeTheWritesOfThePreviousOnes()
+    {
+        var buffer = CreateStorage();
+        using var cb = GD.CreateCommandBuffer();
+        RecordIncrements(cb, CreateIncrement(buffer), 20);
+        GD.Submit(cb);
+        AssertAll((1u << 20) - 1, buffer);
+    }
+
+    [TestMethod]
+    public void Submit_AgainAfterCompletion()
+    {
+        var buffer = CreateStorage();
+        using var cb = GD.CreateCommandBuffer();
+        RecordIncrements(cb, CreateIncrement(buffer), 1);
+        for (var i = 0; i < 5; i++) GD.Submit(cb).Wait();
+        AssertAll(31, buffer);
+    }
+
+    [TestMethod]
+    public void Submit_SimultaneousRecording_SeveralTimes()
+    {
+        var buffer = CreateStorage();
+        using var cb = GD.CreateCommandBuffer();
+        RecordIncrements(cb, CreateIncrement(buffer), 1, CommandBufferBeginFlags.Simultaneous);
+        for (var i = 0; i < 8; i++) GD.Submit(cb);
+        GD.Submit(cb, cb);
+        AssertAll(1023, buffer);
+    }
+
+    [TestMethod]
+    public void Submit_TwiceInTheSameCall_NeedsSimultaneous()
+    {
+        var buffer = CreateStorage();
+        using var cb = GD.CreateCommandBuffer();
+        RecordIncrements(cb, CreateIncrement(buffer), 1);
+        Assert.Throws<GraphicsException>(() => GD.Submit(cb, cb));
+
+        // The refused submission did nothing, and the recording is still usable
+        GD.Submit(cb);
+        AssertAll(1, buffer);
+    }
+
+    [TestMethod]
+    public void Submit_OneTimeRecording_Once()
+    {
+        using var cb = GD.CreateCommandBuffer();
+        cb.Begin(CommandBufferBeginFlags.OneTime);
+        cb.End();
+        GD.Submit(cb).Wait();
+        Assert.Throws<GraphicsException>(() => GD.Submit(cb));
+        cb.Begin(CommandBufferBeginFlags.OneTime);
+        cb.End();
+        GD.Submit(cb);
+    }
+
+    [TestMethod]
+    public void Submit_InAnotherOrderThanTheRecordings()
+    {
+        // The recordings know nothing of the order: each one leaves the resources as the others expect them
+        var source = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget | TextureUsage.Sampled));
+        var framebuffer = GD.CreateFramebuffer(new FramebufferDescription(null, source));
+        var destination = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Staging));
+
+        using var copy = GD.CreateCommandBuffer();
+        copy.Begin();
+        copy.CopyTexture(source, destination);
+        copy.End();
+
+        using var clear = GD.CreateCommandBuffer();
+        clear.Begin();
+        clear.SetFramebuffer(framebuffer);
+        clear.ClearColorTarget(0, RgbaFloat.Red);
+        clear.End();
+
+        GD.Submit(clear, copy).Wait();
+        var view = GD.Map<RgbaByte>(destination, MapMode.Read);
+        for (var y = 0; y < 4; y++)
+        {
+            for (var x = 0; x < 4; x++) Assert.AreEqual(RgbaByte.Red, view[x, y]);
+        }
+        GD.Unmap(destination);
+    }
+
+    [TestMethod]
+    public void Updates_AreOrderedWithTheSubmissions()
+    {
+        var buffer = CreateStorage(1);
+        var increment = CreateIncrement(buffer);
+        using var cb = GD.CreateCommandBuffer();
+        RecordIncrements(cb, increment, 1);
+        GD.Submit(cb);
+        GD.UpdateBuffer(buffer, 0, new uint[] { 10 });
+        GD.UpdateBuffer(buffer, 4, new uint[] { 20 });
+        cb.Reset();
+        RecordIncrements(cb, increment, 1);
+        GD.Submit(cb);
+        var values = Read(buffer);
+        Assert.AreEqual(21u, values[0]);
+        Assert.AreEqual(41u, values[1]);
+        Assert.AreEqual(7u, values[2]);
+    }
+
+    [TestMethod]
+    public void Token_SaysWhenTheWorkIsCompleted()
+    {
+        Assert.IsTrue(default(SubmissionToken).IsCompleted);
+        default(SubmissionToken).Wait();
+
+        using var cb = GD.CreateCommandBuffer();
+        cb.Begin();
+        cb.End();
+        var first = GD.Submit(cb);
+        cb.Begin();
+        cb.End();
+        var second = GD.Submit(cb);
+        Assert.IsTrue(second.Value > first.Value);
+        Assert.IsTrue(second.Wait(TimeSpan.FromSeconds(10)));
+        Assert.IsTrue(first.IsCompleted);
+        Assert.IsTrue(second.IsCompleted);
+        Assert.AreEqual(second, GD.Flush(), "There is nothing more to submit");
+    }
+
+    [TestMethod]
+    public void RecordAndSubmit_FromSeveralThreads()
+    {
+        var buffers = Enumerable.Range(0, 8).Select(_ => CreateStorage()).ToArray();
+        var increments = buffers.Select(CreateIncrement).ToArray();
+        Parallel.For(0, buffers.Length, i =>
+        {
+            using var cb = GD.CreateCommandBuffer();
+            for (var frame = 0; frame < 10; frame++)
+            {
+                RecordIncrements(cb, increments[i], 1);
+                var token = GD.Submit(cb);
+                if (frame % 3 == 0) token.Wait();
+            }
+        });
+        foreach (var buffer in buffers) AssertAll(1023, buffer);
+    }
+
+    [TestMethod]
+    public void RecordAndSubmit_DoNotAllocate()
+    {
+        var buffer = CreateStorage();
+        var increment = CreateIncrement(buffer);
+        var target = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget));
+        var framebuffer = GD.CreateFramebuffer(new FramebufferDescription(null, target));
+        using var cb = GD.CreateCommandBuffer();
+
+        void Frame()
+        {
+            cb.Begin();
+            cb.UpdateBuffer(buffer, 0, 5u);
+            cb.SetPipeline(increment.Pipeline);
+            cb.SetComputeResourceSet(0, increment.Set);
+            cb.Dispatch(ValueCount, 1, 1);
+            cb.SetFramebuffer(framebuffer);
+            cb.ClearColorTarget(0, RgbaFloat.Black);
+            cb.End();
+            GD.UpdateBuffer(buffer, 4, 6u);
+            GD.Submit(cb).Wait();
+        }
+
+        for (var i = 0; i < 100; i++) Frame();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 100; i++) Frame();
+        Assert.AreEqual(0, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
+    [TestMethod]
+    public void ManyDynamicOffsets_AreAllUsed()
+    {
+        const int SourceCount = 6;
+        var alignment = Math.Max(GD.StructuredBufferMinOffsetAlignment, sizeof(uint));
+        var source = GD.CreateBuffer(new BufferDescription(alignment * (SourceCount + 1), BufferUsage.StructuredBufferReadOnly, sizeof(uint)));
+        for (var i = 0u; i <= SourceCount; i++) GD.UpdateBuffer(source, i * alignment, 100 + i);
+        var destination = CreateStorage();
+
+        var elements = Enumerable.Range(0, SourceCount)
+            .Select(i => new ResourceLayoutElementDescription($"Source{i}", ResourceKind.StructuredBufferReadOnly, ShaderStages.Compute, ResourceLayoutElementOptions.DynamicBinding))
+            .Append(new ResourceLayoutElementDescription("Destination", ResourceKind.StructuredBufferReadWrite, ShaderStages.Compute))
+            .ToArray();
+        var layout = GD.CreateResourceLayout(new ResourceLayoutDescription(elements));
+        var resources = Enumerable.Range(0, SourceCount).Select(_ => (BindableResource)new DeviceBufferRange(source, 0, sizeof(uint))).Append(destination).ToArray();
+        var set = GD.CreateResourceSet(new ResourceSetDescription(layout, resources));
+        var pipeline = GD.CreateComputePipeline(new ComputePipelineDescription(TestShaders.LoadCompute(GD, "ManyDynamicOffsets"), layout));
+
+        using var cb = GD.CreateCommandBuffer();
+        cb.Begin();
+        cb.SetPipeline(pipeline);
+        cb.SetComputeResourceSet(0, set, Enumerable.Range(0, SourceCount).Select(i => (uint)(SourceCount - i) * alignment).ToArray());
+        cb.Dispatch(1, 1, 1);
+        cb.End();
+        GD.Submit(cb);
+
+        CollectionAssert.AreEqual(new uint[] { 106, 105, 104, 103, 102, 101 }, Read(destination)[..SourceCount]);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void ScissorRectangle_IsUsedOnlyWhenThePipelineEnablesIt(bool isEnabled)
+    {
+        var image = GD.CreateTexture(TextureDescription.Texture2D(1, 1, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Sampled));
+        GD.UpdateTexture(image, new[] { RgbaByte.White }, 0, 0, 0, 1, 1, 1, 0, 0);
+        var target = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget));
+        var framebuffer = GD.CreateFramebuffer(new FramebufferDescription(null, target));
+        var layout = GD.CreateResourceLayout(new ResourceLayoutDescription(
+            new ResourceLayoutElementDescription("Tex", ResourceKind.TextureReadOnly, ShaderStages.Fragment),
+            new ResourceLayoutElementDescription("Smp", ResourceKind.Sampler, ShaderStages.Fragment)));
+        var rasterizer = RasterizerStateDescription.CullNone;
+        rasterizer.ScissorTestEnabled = isEnabled;
+        var pipeline = GD.CreateGraphicsPipeline(new GraphicsPipelineDescription(
+            BlendStateDescription.SingleOverrideBlend, DepthStencilStateDescription.Disabled, rasterizer, PrimitiveTopology.TriangleList,
+            new ShaderSetDescription([], TestShaders.LoadVertexFragment(GD, "FullScreenTriSampleTexture2D")), layout, framebuffer.OutputDescription));
+
+        using var cb = GD.CreateCommandBuffer();
+        cb.Begin();
+        cb.SetFramebuffer(framebuffer);
+        cb.ClearColorTarget(0, RgbaFloat.Black);
+        cb.SetScissorRect(0, 0, 0, 2, 2);
+        cb.SetPipeline(pipeline);
+        cb.SetGraphicsResourceSet(0, GD.CreateResourceSet(new ResourceSetDescription(layout, image, GD.PointSampler)));
+        cb.Draw(3);
+        cb.End();
+        GD.Submit(cb);
+
+        var readback = GetReadback(target);
+        var view = GD.Map<RgbaByte>(readback, MapMode.Read);
+        Assert.AreEqual(RgbaByte.White, view[1, 1]);
+        Assert.AreEqual(isEnabled ? RgbaByte.Black : RgbaByte.White, view[3, 3]);
+        GD.Unmap(readback);
+    }
+
+    [TestMethod]
+    public void Timestamps_AreInOrder()
+    {
+        using var pool = GD.CreateTimestampQueryPool(2);
+        Assert.IsFalse(pool.TryGetTimestamp(0, out _));
+
+        var buffer = CreateStorage();
+        var increment = CreateIncrement(buffer);
+        using var cb = GD.CreateCommandBuffer();
+        cb.Begin();
+        cb.WriteTimestamp(pool, 0, GraphicsPipelineStage.TopOfPipe);
+        cb.SetPipeline(increment.Pipeline);
+        cb.SetComputeResourceSet(0, increment.Set);
+        cb.Dispatch(ValueCount, 1, 1);
+        cb.WriteTimestamp(pool, 1, GraphicsPipelineStage.BottomOfPipe);
+        Assert.Throws<ArgumentOutOfRangeException>(() => cb.WriteTimestamp(pool, 2, GraphicsPipelineStage.BottomOfPipe));
+        cb.End();
+        GD.Submit(cb).Wait();
+
+        Assert.IsTrue(pool.TryGetTimestamp(0, out var start));
+        Assert.IsTrue(pool.TryGetTimestamp(1, out var end));
+        Assert.IsTrue(end >= start);
+    }
+
+    [TestMethod]
+    public void CopyBetweenStagingTextures_WithSeveralMipsAndLayers()
+    {
+        var description = TextureDescription.Texture2D(8, 8, 4, 3, PixelFormat.R32_UInt, TextureUsage.Staging);
+        var source = GD.CreateTexture(description);
+        var destination = GD.CreateTexture(description);
+        for (var layer = 0u; layer < 3; layer++)
+        {
+            for (var mip = 0u; mip < 4; mip++)
+            {
+                var size = 8u >> (int)mip;
+                GD.UpdateTexture(source, Enumerable.Repeat(100 * layer + mip, (int)(size * size)).ToArray(), 0, 0, 0, size, size, 1, mip, layer);
+            }
+        }
+
+        using var cb = GD.CreateCommandBuffer();
+        cb.Begin();
+        for (var mip = 0u; mip < 4; mip++)
+        {
+            var size = 8u >> (int)mip;
+            cb.CopyTexture(source, 0, 0, 0, mip, 0, destination, 0, 0, 0, mip, 0, size, size, 1, 3);
+        }
+        cb.End();
+        GD.Submit(cb).Wait();
+
+        for (var layer = 0u; layer < 3; layer++)
+        {
+            for (var mip = 0u; mip < 4; mip++)
+            {
+                var subresource = destination.CalculateSubresource(mip, layer);
+                var view = GD.Map<uint>(destination, MapMode.Read, subresource);
+                var size = 8 >> (int)mip;
+                for (var y = 0; y < size; y++)
+                {
+                    for (var x = 0; x < size; x++) Assert.AreEqual(100 * layer + mip, view[x, y], $"mip {mip}, layer {layer}");
+                }
+                GD.Unmap(destination, subresource);
+            }
+        }
+    }
+
+    [TestMethod]
+    public void TextureView_WithAnotherFormat_NeedsMutableFormat()
+    {
+        var description = TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Sampled);
+        var texture = GD.CreateTexture(description);
+        Assert.Throws<GraphicsException>(() => GD.CreateTextureView(new TextureViewDescription(texture, PixelFormat.R8_G8_B8_A8_UNorm_SRgb)));
+
+        description.Usage |= TextureUsage.MutableFormat;
+        using var view = GD.CreateTextureView(new TextureViewDescription(GD.CreateTexture(description), PixelFormat.R8_G8_B8_A8_UNorm_SRgb));
+        Assert.AreEqual(PixelFormat.R8_G8_B8_A8_UNorm_SRgb, view.Format);
+    }
+}

@@ -18,7 +18,7 @@ namespace XenoAtom.Graphics.Tests
         {
             Texture t = GD.CreateTexture(TextureDescription.Texture2D(1, 1, 1, 1, PixelFormat.R32_G32_B32_A32_Float, TextureUsage.Sampled));
             TextureView tv = GD.CreateTextureView(t);
-            GD.WaitForIdle(); // Required currently by Vulkan backend.
+            GD.WaitForIdle();
             tv.Dispose();
             Assert.IsTrue(tv.IsDisposed);
             Assert.IsFalse(t.IsDisposed);
@@ -31,61 +31,12 @@ namespace XenoAtom.Graphics.Tests
         {
             Texture t = GD.CreateTexture(TextureDescription.Texture2D(1, 1, 1, 1, PixelFormat.R32_G32_B32_A32_Float, TextureUsage.RenderTarget));
             Framebuffer fb = GD.CreateFramebuffer(new FramebufferDescription(null, t));
-            GD.WaitForIdle(); // Required currently by Vulkan backend.
+            GD.WaitForIdle();
             fb.Dispose();
             Assert.IsTrue(fb.IsDisposed);
             Assert.IsFalse(t.IsDisposed);
             t.Dispose();
             Assert.IsTrue(t.IsDisposed);
-        }
-
-        [TestMethod]
-        public void Dispose_CommandBuffer_And_Pool()
-        {
-            var cbp = GD.CreateCommandBufferPool();
-            var cb = cbp.CreateCommandBuffer();
-            cb.Dispose();
-            Assert.IsFalse(cb.IsDisposed);
-            cbp.Dispose();
-            Assert.IsTrue(cbp.IsDisposed);
-            Assert.IsTrue(cb.IsDisposed);
-        }
-
-        [TestMethod]
-        public void Dispose_CommandBufferPoolManager_Rent()
-        {
-            CommandBufferPool pool;
-            {
-                pool = GD.PoolManager.Rent();
-                Assert.AreEqual(CommandBufferPoolState.Ready, pool.State);
-                using var cb = pool.CreateCommandBuffer();
-                Assert.AreEqual(CommandBufferPoolState.Ready, pool.State);
-                Assert.AreEqual(CommandBufferState.Ready, cb.State);
-                cb.Begin();
-                Assert.AreEqual(CommandBufferState.Recording, cb.State);
-                Assert.AreEqual(CommandBufferPoolState.InUse, pool.State);
-                cb.End();
-                Assert.AreEqual(CommandBufferState.Recorded, cb.State);
-                Assert.AreEqual(CommandBufferPoolState.Ready, pool.State);
-                GD.SubmitCommands(cb);
-                Assert.AreEqual(CommandBufferState.Submitted, cb.State);
-                Assert.AreEqual(CommandBufferPoolState.InUse, pool.State);
-                GD.WaitForIdle();
-                GD.Refresh();
-                Assert.AreEqual(CommandBufferState.Unallocated, cb.State);
-                Assert.AreEqual(CommandBufferPoolState.InPool, pool.State);
-                pool.Dispose();
-            }
-            Assert.AreEqual(CommandBufferPoolState.InPool, pool.State);
-
-            CommandBufferPool newPool;
-            {
-                newPool = GD.PoolManager.Rent();
-                Assert.IsTrue(object.ReferenceEquals(pool, newPool), "Invalid state, we should have reused the previous pool");
-                Assert.AreEqual(CommandBufferPoolState.Ready, newPool.State);
-                GD.PoolManager.Return(newPool);
-                Assert.AreEqual(CommandBufferPoolState.InPool, newPool.State);
-            }
         }
 
         [TestMethod]

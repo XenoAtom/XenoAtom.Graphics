@@ -2,6 +2,9 @@
 
 namespace XenoAtom.Graphics
 {
+    /// <summary>
+    /// Gets the size of the elements of the formats.
+    /// </summary>
     public static class FormatSizeHelpers
     {
         /// <summary>

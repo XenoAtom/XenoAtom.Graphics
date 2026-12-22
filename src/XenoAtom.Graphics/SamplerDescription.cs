@@ -3,7 +3,7 @@
 namespace XenoAtom.Graphics
 {
     /// <summary>
-    /// Describes a <see cref="Sampler"/>, for creation using a <see cref="ResourceFactory"/>.
+    /// Describes a <see cref="Sampler"/>, for creation using a <see cref="GraphicsDevice"/>.
     /// </summary>
     public struct SamplerDescription : IEquatable<SamplerDescription>
     {

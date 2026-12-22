@@ -1,7 +1,7 @@
 namespace XenoAtom.Graphics
 {
     /// <summary>
-    /// The kind of a <see cref="IBindableResource"/> object.
+    /// The kind of a <see cref="BindableResource"/> object.
     /// </summary>
     public enum ResourceKind : byte
     {

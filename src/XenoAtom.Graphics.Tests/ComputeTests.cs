@@ -63,8 +63,7 @@ namespace XenoAtom.Graphics.Tests
                 computeTargetTextureView,
                 fillValueBuffer));
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
 
@@ -77,7 +76,7 @@ namespace XenoAtom.Graphics.Tests
                 cb.Dispatch(OutputTextureSize / GroupDivisorXY, OutputTextureSize / GroupDivisorXY, OutputTextureSize);
 
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -104,8 +103,7 @@ namespace XenoAtom.Graphics.Tests
                 texture.Format, TextureUsage.Staging,
                 texture.Kind, texture.SampleCount));
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
 
@@ -119,7 +117,7 @@ namespace XenoAtom.Graphics.Tests
                     depth: 1, layerCount: 1);
 
                 cb.End();
-                device.SubmitCommands(cb);
+                device.Submit(cb);
                 device.WaitForIdle();
             }
 
@@ -189,15 +187,14 @@ namespace XenoAtom.Graphics.Tests
                 TestShaders.LoadCompute(GD, "BasicComputeTest"),
                 layout));
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetPipeline(pipeline);
                 cb.SetComputeResourceSet(0, rs);
                 cb.Dispatch(width / 16, width / 16, 1);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -249,15 +246,14 @@ namespace XenoAtom.Graphics.Tests
                 TestShaders.LoadCompute(GD, "ComputeCubemapGenerator"),
                 computeLayout));
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetPipeline(computePipeline);
                 cb.SetComputeResourceSet(0, computeSet);
                 cb.Dispatch(TexSize / 32, TexSize / 32, 6);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -317,16 +313,11 @@ namespace XenoAtom.Graphics.Tests
                 TestShaders.LoadCompute(GD, "ComputeCubemapGenerator"),
                 computeLayout));
 
-            using var cbp = GD.CreateCommandBufferPool(new(CommandBufferPoolFlags.CanResetCommandBuffer));
-            using var cb = cbp.CreateCommandBuffer();
+            using var cb = GD.CreateCommandBuffer();
             cb.Begin();
             cb.ClearTexture(computeOutput);
             cb.End();
-            {
-                var fence = GD.CreateFence(false);
-                GD.SubmitCommands(cb, fence);
-                GD.WaitForFence(fence);
-            }
+            GD.Submit(cb).Wait();
 
             using (var readback = GetReadback(computeOutput))
             {
@@ -353,7 +344,7 @@ namespace XenoAtom.Graphics.Tests
             cb.SetComputeResourceSet(0, computeSet);
             cb.Dispatch((TexSize >> (int)BoundMipLevel) / 32, (TexSize >> (int)BoundMipLevel) / 32, 6);
             cb.End();
-            GD.SubmitCommands(cb);
+            GD.Submit(cb);
             GD.WaitForIdle();
 
             using (var readback = GetReadback(computeOutput))
@@ -451,8 +442,7 @@ namespace XenoAtom.Graphics.Tests
             uint[] srcData = Enumerable.Range(0, (int)copySrc.SizeInBytes / sizeof(uint)).Select(i => (uint)i).ToArray();
             GD.UpdateBuffer(copySrc, 0, srcData);
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetPipeline(pipeline);
@@ -468,14 +458,14 @@ namespace XenoAtom.Graphics.Tests
                 else
                 {
                     uint offset = srcBindingMultiple * GD.StructuredBufferMinOffsetAlignment;
-                    cb.SetComputeResourceSet(0, sets[0], 1, ref offset);
+                    cb.SetComputeResourceSet(0, sets[0], offset);
                     offset = dstBindingMultiple * GD.StructuredBufferMinOffsetAlignment;
-                    cb.SetComputeResourceSet(1, sets[1], 1, ref offset);
+                    cb.SetComputeResourceSet(1, sets[1], offset);
                 }
 
                 cb.Dispatch(512, 1, 1);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 

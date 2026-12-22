@@ -19,6 +19,7 @@ public class HelloCube
     private readonly GraphicsManager _graphicsManager;
     private readonly GraphicsDevice _graphicsDevice;
     private readonly Swapchain _swapChain;
+    private readonly CommandBuffer _commandBuffer;
     private readonly DeviceBuffer _vertexBuffer;
     private readonly XenoAtom.Graphics.Shader _vertexShader;
     private readonly XenoAtom.Graphics.Shader _fragmentShader;
@@ -41,6 +42,9 @@ public class HelloCube
         _windowClientSize = _window.Dpi.LogicalToPixel(_window.ClientSize);
         var swapchainDesc = new SwapchainDescription(SwapchainSource.CreateWin32(_window.Handle, 0), (uint)_windowClientSize.Width, (uint)_windowClientSize.Height, PixelFormat.D32_Float_S8_UInt, true);
         _swapChain = _graphicsDevice.CreateSwapchain(swapchainDesc);
+
+        // The same command buffer records each frame, also while the GPU executes the frames before
+        _commandBuffer = _graphicsDevice.CreateCommandBuffer();
 
         // Define vertex and index buffers
         _vertexBuffer = _graphicsDevice.CreateBuffer(new BufferDescription((uint)(Vertices.Length * Unsafe.SizeOf<VertexPositionColor>()), BufferUsage.VertexBuffer));
@@ -112,11 +116,7 @@ public class HelloCube
         Matrix4x4 mvp = model * _view * _projection;
 
         // Update command buffer
-        // We use the default pool manager to rent a command buffers
-        using var cbp = _graphicsDevice.PoolManager.Rent();
-        //Console.WriteLine($"PoolManager AvailableCommandBufferPools = {_graphicsDevice.PoolManager.AvailableCommandBufferPoolsCount}, InUseCommandBufferPools = {_graphicsDevice.PoolManager.InUseCommandBufferPoolsCount}");
-
-        using var cb = cbp.CreateCommandBuffer();
+        var cb = _commandBuffer;
         cb.Begin();
         cb.SetFramebuffer(_swapChain.Framebuffer);
         cb.SetFullViewports();
@@ -128,7 +128,7 @@ public class HelloCube
         cb.SetVertexBuffer(0, _vertexBuffer);
         cb.Draw((uint)Vertices.Length);
         cb.End();
-        _graphicsDevice.SubmitCommands(cb);
+        _graphicsDevice.Submit(cb);
 
         _swapChain.SwapBuffers();
     }
@@ -138,6 +138,7 @@ public class HelloCube
         System.Console.WriteLine(_graphicsDevice.GetMemoryStatistics());
 
         _graphicsDevice.WaitForIdle();
+        _commandBuffer.Dispose();
         _vertexBuffer.Dispose();
         _vertexShader.Dispose();
         _fragmentShader.Dispose();

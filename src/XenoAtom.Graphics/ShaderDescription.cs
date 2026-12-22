@@ -4,7 +4,7 @@ using XenoAtom.Interop;
 namespace XenoAtom.Graphics
 {
     /// <summary>
-    /// Describes a <see cref="Shader"/>, for creation using a <see cref="ResourceFactory"/>.
+    /// Describes a <see cref="Shader"/>, for creation using a <see cref="GraphicsDevice"/>.
     /// </summary>
     public ref struct ShaderDescription
     {

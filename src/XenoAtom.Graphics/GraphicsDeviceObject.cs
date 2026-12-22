@@ -3,46 +3,61 @@
 // See license.txt file in the project root for full license information.
 
 using System;
+using XenoAtom.Interop;
 
-namespace XenoAtom.Graphics
+namespace XenoAtom.Graphics;
+
+/// <summary>
+/// The base class of the objects created by a <see cref="GraphicsDevice"/>. They must be disposed before the device.
+/// </summary>
+public abstract class GraphicsDeviceObject : GraphicsObject
 {
+    private string? _name;
+
     /// <summary>
-    /// Base class for all graphics objects.
+    /// The device that created this object.
     /// </summary>
-    public abstract class GraphicsDeviceObject : GraphicsObject, IDeviceResource
+    public readonly GraphicsDevice Device;
+
+    // A small number, unique among the living objects of the device: see ResourceTracker
+    internal readonly int Id;
+
+    internal GraphicsDeviceObject(GraphicsDevice device)
     {
-        private string? _name;
+        ArgumentNullException.ThrowIfNull(device);
+        Device = device;
+        Id = device.ObjectIds.Allocate();
+    }
 
-        internal GraphicsDeviceObject(GraphicsDevice device)
+    /// <summary>
+    /// Gets or sets the name of this object, shown by the graphics debuggers and the validation layers.
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">This object is disposed.</exception>
+    public string? Name
+    {
+        get => _name;
+        set
         {
-            Device = device;
-        }
-
-        /// <summary>
-        /// Gets the <see cref="GraphicsDevice"/> associated with this instance.
-        /// </summary>
-        public readonly GraphicsDevice Device;
-
-        /// <summary>
-        /// A string identifying this instance. Can be used to differentiate between objects in graphics debuggers and other
-        /// tools.
-        /// </summary>
-        public string? Name
-        {
-            get => _name;
-            set
+            ThrowIfDisposed();
+            if (_name == value) return;
+            _name = value;
+            if (Device.Adapter.Manager.IsDebugEnabled)
             {
-                if (IsDisposed)
-                {
-                    throw new ObjectDisposedException(GetType().FullName);
-                }
-
-                if (!string.Equals(_name, value, StringComparison.Ordinal))
-                {
-                    _name = value;
-                    Device.SetResourceName(this, value);
-                }
+                SetNativeName(value ?? string.Empty);
             }
         }
     }
+
+    // Names the native objects. Called only when VK_EXT_debug_utils is enabled.
+    private protected virtual void SetNativeName(string name)
+    {
+    }
+
+    internal sealed override void Destroy()
+    {
+        DestroyNative();
+        Device.ObjectIds.Free(Id);
+    }
+
+    internal abstract void DestroyNative();
 }

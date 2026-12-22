@@ -18,6 +18,7 @@ public class CommandBenchmarks : GraphicsBenchmark
     private const int UpdateCount = 100;
     private const int DispatchCount = 100;
 
+    private CommandBuffer _commands = null!;
     private Texture _target = null!;
     private Framebuffer _framebuffer = null!;
     private Texture _image = null!;
@@ -37,6 +38,7 @@ public class CommandBenchmarks : GraphicsBenchmark
 
     protected override void Initialize()
     {
+        _commands = Device.CreateCommandBuffer();
         _target = Device.CreateTexture(TextureDescription.Texture2D(64, 64, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget | TextureUsage.Sampled));
         _framebuffer = Device.CreateFramebuffer(new FramebufferDescription(null, _target));
         _image = Device.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Sampled));
@@ -84,6 +86,7 @@ public class CommandBenchmarks : GraphicsBenchmark
 
     protected override void Uninitialize()
     {
+        _commands.Dispose();
         _computeSet.Dispose();
         foreach (var set in _drawSets) set.Dispose();
         foreach (var buffer in _uniformBuffers) buffer.Dispose();
@@ -108,13 +111,10 @@ public class CommandBenchmarks : GraphicsBenchmark
     [Benchmark]
     public void SubmitEmpty()
     {
-        using (var pool = Device.PoolManager.Rent())
-        using (var commands = pool.CreateCommandBuffer())
-        {
-            commands.Begin();
-            commands.End();
-            Device.SubmitCommands(commands);
-        }
+        var commands = _commands;
+        commands.Begin();
+        commands.End();
+        Device.Submit(commands);
 
         Device.WaitForIdle();
     }
@@ -125,20 +125,17 @@ public class CommandBenchmarks : GraphicsBenchmark
     [Benchmark]
     public void Draw1000()
     {
-        using (var pool = Device.PoolManager.Rent())
-        using (var commands = pool.CreateCommandBuffer())
+        var commands = _commands;
+        commands.Begin();
+        BeginDraws(commands);
+        for (var i = 0; i < DrawCount; i++)
         {
-            commands.Begin();
-            BeginDraws(commands);
-            for (var i = 0; i < DrawCount; i++)
-            {
-                commands.SetGraphicsResourceSet(0, _drawSets[i % _drawSets.Length]);
-                commands.Draw(3);
-            }
-
-            commands.End();
-            Device.SubmitCommands(commands);
+            commands.SetGraphicsResourceSet(0, _drawSets[i % _drawSets.Length]);
+            commands.Draw(3);
         }
+
+        commands.End();
+        Device.Submit(commands);
 
         Device.WaitForIdle();
     }
@@ -149,25 +146,22 @@ public class CommandBenchmarks : GraphicsBenchmark
     [Benchmark]
     public void UpdateAndDraw100()
     {
-        using (var pool = Device.PoolManager.Rent())
-        using (var commands = pool.CreateCommandBuffer())
+        var commands = _commands;
+        commands.Begin();
+        foreach (var buffer in _uniformBuffers)
         {
-            commands.Begin();
-            foreach (var buffer in _uniformBuffers)
-            {
-                commands.UpdateBuffer(buffer, 0, Matrix4x4.Identity);
-            }
-
-            BeginDraws(commands);
-            foreach (var set in _drawSets)
-            {
-                commands.SetGraphicsResourceSet(0, set);
-                commands.Draw(3);
-            }
-
-            commands.End();
-            Device.SubmitCommands(commands);
+            commands.UpdateBuffer(buffer, 0, Matrix4x4.Identity);
         }
+
+        BeginDraws(commands);
+        foreach (var set in _drawSets)
+        {
+            commands.SetGraphicsResourceSet(0, set);
+            commands.Draw(3);
+        }
+
+        commands.End();
+        Device.Submit(commands);
 
         Device.WaitForIdle();
     }
@@ -178,20 +172,17 @@ public class CommandBenchmarks : GraphicsBenchmark
     [Benchmark]
     public void Dispatch100()
     {
-        using (var pool = Device.PoolManager.Rent())
-        using (var commands = pool.CreateCommandBuffer())
+        var commands = _commands;
+        commands.Begin();
+        commands.SetPipeline(_computePipeline);
+        commands.SetComputeResourceSet(0, _computeSet);
+        for (var i = 0; i < DispatchCount; i++)
         {
-            commands.Begin();
-            commands.SetPipeline(_computePipeline);
-            commands.SetComputeResourceSet(0, _computeSet);
-            for (var i = 0; i < DispatchCount; i++)
-            {
-                commands.Dispatch(64, 1, 1);
-            }
-
-            commands.End();
-            Device.SubmitCommands(commands);
+            commands.Dispatch(64, 1, 1);
         }
+
+        commands.End();
+        Device.Submit(commands);
 
         Device.WaitForIdle();
     }

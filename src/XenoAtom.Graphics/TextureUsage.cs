@@ -6,7 +6,7 @@ namespace XenoAtom.Graphics
     /// A bitmask indicating how a <see cref="Texture"/> is permitted to be used.
     /// </summary>
     [Flags]
-    public enum TextureUsage : byte
+    public enum TextureUsage
     {
         /// <summary>
         /// The Texture can be used as the target of a read-only <see cref="TextureView"/>, and can be accessed from a shader.
@@ -38,5 +38,10 @@ namespace XenoAtom.Graphics
         /// The Texture supports automatic generation of mipmaps through <see cref="CommandBuffer.GenerateMipmaps(Texture)"/>.
         /// </summary>
         GenerateMipmaps = 1 << 6,
+
+        /// <summary>
+        /// Indicates that a <see cref="TextureView"/> can have another format than the texture. It can make the accesses of the GPU slower.
+        /// </summary>
+        MutableFormat = 1 << 7,
     }
 }

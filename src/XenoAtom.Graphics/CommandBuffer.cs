@@ -1,1264 +1,818 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
 using System;
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using XenoAtom.Graphics.Vk;
 using XenoAtom.Interop;
 
-namespace XenoAtom.Graphics
+namespace XenoAtom.Graphics;
+
+/// <summary>
+/// Records commands for the GPU, submitted with <see cref="GraphicsDevice.Submit(CommandBuffer)"/>.
+/// </summary>
+/// <remarks>
+/// <para>A recording is made of <see cref="Begin()"/>, the commands, then <see cref="End"/>. As soon as it is submitted, another recording can begin: there is no need to wait for the
+/// GPU. A recording can also be submitted several times: see <see cref="CommandBufferBeginFlags"/>.</para>
+/// <para>The commands see all that the previous ones wrote, in the same command buffer and in those submitted before: the library finds the barriers and the layouts. The only exception is
+/// what the shaders of the draws write in a <see cref="ResourceKind.StructuredBufferReadWrite"/> or a <see cref="ResourceKind.TextureReadWrite"/>, which is not ordered between the draws
+/// to the same framebuffer: see <see cref="InsertStorageBarrier"/>.</para>
+/// <para>The resources can be disposed as soon as they are recorded: the recording keeps them alive.</para>
+/// <para>One thread at a time can use a command buffer. Several threads can record with a command buffer each.</para>
+/// </remarks>
+public sealed partial class CommandBuffer : GraphicsDeviceObject
 {
-    /// <summary>
-    /// A device resource which allows the recording of graphics commands, which can later be executed by a
-    /// <see cref="GraphicsDevice"/>.
-    /// Before graphics commands can be issued, the <see cref="Begin"/> method must be invoked.
-    /// When the <see cref="CommandBuffer"/> is ready to be executed, <see cref="End"/> must be invoked, and then
-    /// <see cref="GraphicsDevice.SubmitCommands(CommandBuffer)"/> should be used.
-    /// NOTE: The use of <see cref="CommandBuffer"/> is not thread-safe. Access to the <see cref="CommandBuffer"/> must be
-    /// externally synchronized.
-    /// There are some limitations dictating proper usage and ordering of graphics commands. For example, a
-    /// <see cref="Framebuffer"/>, <see cref="Pipeline"/>, vertex buffer, and index buffer must all be
-    /// bound before a call to <see cref="DrawIndexed(uint, uint, uint, int, uint)"/> will succeed.
-    /// These limitations are described in each function, where applicable.
-    /// <see cref="CommandBuffer"/> instances cannot be executed multiple times per-recording. When executed by a
-    /// <see cref="GraphicsDevice"/>, they must be reset and commands must be issued again.
-    /// </summary>
-    public abstract class CommandBuffer : GraphicsDeviceObject
+    internal CommandBuffer(GraphicsDevice device) : base(device)
     {
-        private protected Framebuffer? _framebuffer;
-        private protected Pipeline? _graphicsPipeline;
-        private protected Pipeline? _computePipeline;
-        private CommandBufferState _previousState;
-        private CommandBufferState _state;
+    }
 
-        private DeviceBuffer? _indexBuffer;
-        private IndexFormat _indexFormat;
+    /// <summary>
+    /// Gets the state of this command buffer.
+    /// </summary>
+    public CommandBufferState State { get; private set; }
 
-        internal CommandBuffer(CommandBufferPool pool) : base(pool.Device)
+    /// <summary>
+    /// Gets the native <c>VkCommandBuffer</c> of the current recording, or 0. It is owned by the device, and is another one after the next <see cref="Begin()"/>.
+    /// </summary>
+    /// <remarks>
+    /// The commands recorded with it must end with the state that they found: the pipelines, the bindings and the layouts are not read again by this command buffer.
+    /// </remarks>
+    public nint Handle => _recording?.CommandBuffer.Value.Handle ?? 0;
+
+    /// <summary>
+    /// Begins a recording that can be submitted several times, once the previous submission is completed.
+    /// </summary>
+    /// <inheritdoc cref="Begin(CommandBufferBeginFlags)" path="/exception" />
+    public void Begin() => Begin(CommandBufferBeginFlags.None);
+
+    /// <summary>
+    /// Begins a recording. The previous one is released, once the GPU has completed it.
+    /// </summary>
+    /// <param name="flags">How the recording will be submitted.</param>
+    /// <exception cref="GraphicsException">A recording is not ended, or the driver failed.</exception>
+    /// <exception cref="ObjectDisposedException">This command buffer is disposed.</exception>
+    public void Begin(CommandBufferBeginFlags flags)
+    {
+        ThrowIfDisposed();
+        if (State == CommandBufferState.Recording) throw new GraphicsException($"{nameof(CommandBuffer)}.{nameof(End)} must be called before another {nameof(Begin)}.");
+        BeginCore(flags);
+    }
+
+    /// <summary>
+    /// Ends the recording: it can now be submitted.
+    /// </summary>
+    /// <exception cref="GraphicsException">No recording has begun, or the driver failed.</exception>
+    public void End()
+    {
+        EnsureRecording();
+        EndCore();
+    }
+
+    /// <summary>
+    /// Forgets the recording and lets go of its resources, without beginning another one.
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">This command buffer is disposed.</exception>
+    public void Reset()
+    {
+        ThrowIfDisposed();
+        ReleaseRecording();
+    }
+
+    /// <summary>
+    /// Sets the pipeline of the next draws, or of the next dispatches: they are independent. The resource sets stay bound where both pipelines have the same layout.
+    /// </summary>
+    /// <param name="pipeline">The pipeline.</param>
+    /// <exception cref="GraphicsException">No recording has begun.</exception>
+    /// <exception cref="ObjectDisposedException">The pipeline is disposed.</exception>
+    public void SetPipeline(Pipeline pipeline)
+    {
+        EnsureCanUse(pipeline);
+        SetPipelineCore(pipeline);
+    }
+
+    /// <summary>
+    /// Writes the time at which the GPU has completed a stage of all the previous commands. The draws after it are in another rendering pass.
+    /// </summary>
+    /// <param name="queryPool">The pool that stores the time.</param>
+    /// <param name="index">The index of the query in the pool.</param>
+    /// <param name="stage">The stage.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The index is not in the pool.</exception>
+    /// <exception cref="GraphicsException">No recording has begun.</exception>
+    /// <exception cref="ObjectDisposedException">The pool is disposed.</exception>
+    public void WriteTimestamp(TimestampQueryPool queryPool, uint index, GraphicsPipelineStage stage)
+    {
+        EnsureCanUse(queryPool);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, queryPool.QueryCount);
+        WriteTimestampCore(queryPool, index, stage);
+    }
+
+    /// <summary>
+    /// Updates the push constants of the current pipeline: the compute one for <see cref="ShaderStages.Compute"/>, the graphics one otherwise.
+    /// </summary>
+    /// <param name="shaderStages">The stages of the range that is updated.</param>
+    /// <param name="data">The data. Its size is a multiple of 4.</param>
+    /// <param name="offset">The offset of the first byte to update.</param>
+    /// <exception cref="GraphicsException">No recording has begun, or no pipeline is set.</exception>
+    public void PushConstant(ShaderStages shaderStages, ReadOnlySpan<byte> data, uint offset = 0)
+    {
+        EnsureRecording();
+        PushConstantCore(shaderStages, data, offset);
+    }
+
+    /// <summary>
+    /// Sets a vertex buffer.
+    /// </summary>
+    /// <param name="index">The index of the vertex layout that reads the buffer.</param>
+    /// <param name="buffer">The buffer.</param>
+    /// <inheritdoc cref="SetVertexBuffer(uint, DeviceBuffer, uint)" path="/exception" />
+    public void SetVertexBuffer(uint index, DeviceBuffer buffer) => SetVertexBuffer(index, buffer, 0);
+
+    /// <summary>
+    /// Sets a vertex buffer.
+    /// </summary>
+    /// <param name="index">The index of the vertex layout that reads the buffer.</param>
+    /// <param name="buffer">The buffer.</param>
+    /// <param name="offset">The offset of the first vertex, in bytes.</param>
+    /// <exception cref="GraphicsException">No recording has begun, or the buffer does not have <see cref="BufferUsage.VertexBuffer"/>.</exception>
+    /// <exception cref="ObjectDisposedException">The buffer is disposed.</exception>
+    public void SetVertexBuffer(uint index, DeviceBuffer buffer, uint offset)
+    {
+        EnsureCanUse(buffer);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, Device.Adapter.Limits.maxVertexInputBindings);
+        if ((buffer.Usage & BufferUsage.VertexBuffer) == 0)
         {
-            Pool = pool;
+            throw new GraphicsException("Buffer cannot be bound as a vertex buffer because it was not created with BufferUsage.VertexBuffer.");
+        }
+        SetVertexBufferCore(index, buffer, offset);
+    }
+
+    /// <summary>
+    /// Sets the index buffer.
+    /// </summary>
+    /// <param name="buffer">The buffer.</param>
+    /// <param name="format">The format of the indices.</param>
+    /// <inheritdoc cref="SetIndexBuffer(DeviceBuffer, IndexFormat, uint)" path="/exception" />
+    public void SetIndexBuffer(DeviceBuffer buffer, IndexFormat format) => SetIndexBuffer(buffer, format, 0);
+
+    /// <summary>
+    /// Sets the index buffer.
+    /// </summary>
+    /// <param name="buffer">The buffer.</param>
+    /// <param name="format">The format of the indices.</param>
+    /// <param name="offset">The offset of the first index, in bytes.</param>
+    /// <exception cref="GraphicsException">No recording has begun, or the buffer does not have <see cref="BufferUsage.IndexBuffer"/>.</exception>
+    /// <exception cref="ObjectDisposedException">The buffer is disposed.</exception>
+    public void SetIndexBuffer(DeviceBuffer buffer, IndexFormat format, uint offset)
+    {
+        EnsureCanUse(buffer);
+        if ((buffer.Usage & BufferUsage.IndexBuffer) == 0)
+        {
+            throw new GraphicsException("Buffer cannot be bound as an index buffer because it was not created with BufferUsage.IndexBuffer.");
+        }
+        SetIndexBufferCore(buffer, format, offset);
+    }
+
+    /// <summary>
+    /// Sets the resources of a slot of the graphics pipeline.
+    /// </summary>
+    /// <param name="slot">The index of the layout in the pipeline.</param>
+    /// <param name="set">The resources.</param>
+    /// <inheritdoc cref="SetGraphicsResourceSet(uint, ResourceSet, ReadOnlySpan{uint})" path="/exception" />
+    public void SetGraphicsResourceSet(uint slot, ResourceSet set) => SetGraphicsResourceSet(slot, set, []);
+
+    /// <summary>
+    /// Sets the resources of a slot of the graphics pipeline.
+    /// </summary>
+    /// <param name="slot">The index of the layout in the pipeline.</param>
+    /// <param name="set">The resources.</param>
+    /// <param name="dynamicOffsets">An offset, in bytes, for each element of the layout with <see cref="ResourceLayoutElementOptions.DynamicBinding"/>.</param>
+    /// <exception cref="GraphicsException">No recording has begun, no pipeline is set, the set does not match the layout of the slot, or an offset is missing or not aligned.</exception>
+    /// <exception cref="ObjectDisposedException">The set is disposed.</exception>
+    public void SetGraphicsResourceSet(uint slot, ResourceSet set, params ReadOnlySpan<uint> dynamicOffsets)
+    {
+        EnsureCanUse(set);
+        SetResourceSet(_graphics, slot, set, dynamicOffsets);
+    }
+
+    /// <summary>
+    /// Sets the resources of a slot of the compute pipeline.
+    /// </summary>
+    /// <param name="slot">The index of the layout in the pipeline.</param>
+    /// <param name="set">The resources.</param>
+    /// <inheritdoc cref="SetGraphicsResourceSet(uint, ResourceSet, ReadOnlySpan{uint})" path="/exception" />
+    public void SetComputeResourceSet(uint slot, ResourceSet set) => SetComputeResourceSet(slot, set, []);
+
+    /// <summary>
+    /// Sets the resources of a slot of the compute pipeline.
+    /// </summary>
+    /// <param name="slot">The index of the layout in the pipeline.</param>
+    /// <param name="set">The resources.</param>
+    /// <param name="dynamicOffsets">An offset, in bytes, for each element of the layout with <see cref="ResourceLayoutElementOptions.DynamicBinding"/>.</param>
+    /// <inheritdoc cref="SetGraphicsResourceSet(uint, ResourceSet, ReadOnlySpan{uint})" path="/exception" />
+    public void SetComputeResourceSet(uint slot, ResourceSet set, params ReadOnlySpan<uint> dynamicOffsets)
+    {
+        EnsureCanUse(set);
+        SetResourceSet(_compute, slot, set, dynamicOffsets);
+    }
+
+    /// <summary>
+    /// Sets the targets of the next draws and clears. The viewports and the scissor rectangles are set to cover all of them.
+    /// </summary>
+    /// <param name="framebuffer">The framebuffer.</param>
+    /// <exception cref="GraphicsException">No recording has begun.</exception>
+    /// <exception cref="ObjectDisposedException">The framebuffer is disposed.</exception>
+    public void SetFramebuffer(Framebuffer framebuffer)
+    {
+        EnsureCanUse(framebuffer);
+        SetFramebufferCore(framebuffer);
+    }
+
+    /// <summary>
+    /// Clears a color target of the framebuffer. It costs the least before the first draw.
+    /// </summary>
+    /// <param name="index">The index of the target.</param>
+    /// <param name="color">The color.</param>
+    /// <exception cref="GraphicsException">No recording has begun, no framebuffer is set, or it does not have this target.</exception>
+    public void ClearColorTarget(uint index, RgbaFloat color)
+    {
+        if (EnsureFramebuffer().ColorTargets.Length <= index)
+        {
+            throw new GraphicsException("ClearColorTarget index must be less than the current Framebuffer's color target count.");
+        }
+        ClearColorTargetCore(index, color);
+    }
+
+    /// <summary>
+    /// Clears the depth target of the framebuffer, and its stencil to 0.
+    /// </summary>
+    /// <param name="depth">The depth.</param>
+    /// <inheritdoc cref="ClearDepthStencil(float, byte)" path="/exception" />
+    public void ClearDepthStencil(float depth) => ClearDepthStencil(depth, 0);
+
+    /// <summary>
+    /// Clears the depth target of the framebuffer. It costs the least before the first draw.
+    /// </summary>
+    /// <param name="depth">The depth.</param>
+    /// <param name="stencil">The stencil.</param>
+    /// <exception cref="GraphicsException">No recording has begun, no framebuffer is set, or it does not have a depth target.</exception>
+    public void ClearDepthStencil(float depth, byte stencil)
+    {
+        if (EnsureFramebuffer().DepthTarget is null)
+        {
+            throw new GraphicsException("The current Framebuffer has no depth target, so ClearDepthStencil cannot be used.");
+        }
+        ClearDepthStencilCore(depth, stencil);
+    }
+
+    /// <summary>
+    /// Sets all the texels of a texture to zero.
+    /// </summary>
+    /// <param name="texture">The texture. It cannot have a compressed format.</param>
+    /// <exception cref="GraphicsException">No recording has begun, or the texture has a compressed format.</exception>
+    /// <exception cref="ObjectDisposedException">The texture is disposed.</exception>
+    public void ClearTexture(Texture texture)
+    {
+        EnsureCanUse(texture);
+        if (!texture.IsStaging && FormatHelpers.IsCompressedFormat(texture.Format)) throw new GraphicsException("A texture with a compressed format cannot be cleared.");
+        LeavePass(texture);
+        _recording!.ClearTexture(texture);
+    }
+
+    /// <summary>
+    /// Sets the viewports to cover the framebuffer: one per color target when <see cref="GraphicsFeatures.MultipleViewports"/> is enabled, one otherwise.
+    /// </summary>
+    /// <exception cref="GraphicsException">No recording has begun, or no framebuffer is set.</exception>
+    public void SetFullViewports() => SetFullViewportsCore(EnsureFramebuffer());
+
+    /// <summary>
+    /// Sets a viewport to cover the framebuffer.
+    /// </summary>
+    /// <param name="index">The index of the viewport.</param>
+    /// <inheritdoc cref="SetViewport(uint, in Viewport)" path="/exception" />
+    /// <inheritdoc cref="SetViewport(uint, in Viewport)" path="/remarks" />
+    public void SetFullViewport(uint index)
+    {
+        var framebuffer = EnsureFramebuffer();
+        SetViewport(index, new Viewport(0, 0, framebuffer.Width, framebuffer.Height, 0, 1));
+    }
+
+    /// <summary>
+    /// Sets a viewport.
+    /// </summary>
+    /// <param name="index">The index of the viewport.</param>
+    /// <param name="viewport">The viewport.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The index is not below 16.</exception>
+    /// <exception cref="GraphicsException">No recording has begun, or no framebuffer is set.</exception>
+    /// <remarks>Only the viewport 0 is used when <see cref="GraphicsFeatures.MultipleViewports"/> is not enabled.</remarks>
+    public void SetViewport(uint index, in Viewport viewport)
+    {
+        EnsureFramebuffer();
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, (uint)MaxViewports);
+        SetViewportCore(index, viewport);
+    }
+
+    /// <summary>
+    /// Sets the scissor rectangles to cover the framebuffer: one per color target when <see cref="GraphicsFeatures.MultipleViewports"/> is enabled, one otherwise.
+    /// </summary>
+    /// <exception cref="GraphicsException">No recording has begun, or no framebuffer is set.</exception>
+    public void SetFullScissorRects() => SetFullScissorRectsCore(EnsureFramebuffer());
+
+    /// <summary>
+    /// Sets a scissor rectangle to cover the framebuffer.
+    /// </summary>
+    /// <param name="index">The index of the rectangle.</param>
+    /// <inheritdoc cref="SetScissorRect(uint, uint, uint, uint, uint)" path="/exception" />
+    /// <inheritdoc cref="SetScissorRect(uint, uint, uint, uint, uint)" path="/remarks" />
+    public void SetFullScissorRect(uint index)
+    {
+        var framebuffer = EnsureFramebuffer();
+        SetScissorRect(index, 0, 0, framebuffer.Width, framebuffer.Height);
+    }
+
+    /// <summary>
+    /// Sets a scissor rectangle.
+    /// </summary>
+    /// <param name="index">The index of the rectangle: the one of its viewport.</param>
+    /// <param name="x">The left of the rectangle.</param>
+    /// <param name="y">The top of the rectangle.</param>
+    /// <param name="width">The width of the rectangle.</param>
+    /// <param name="height">The height of the rectangle.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The index is not below 16.</exception>
+    /// <exception cref="GraphicsException">No recording has begun, or no framebuffer is set.</exception>
+    /// <remarks>
+    /// The rectangles have no effect on a pipeline without <see cref="RasterizerStateDescription.ScissorTestEnabled"/>. Only the rectangle 0 is used when
+    /// <see cref="GraphicsFeatures.MultipleViewports"/> is not enabled.
+    /// </remarks>
+    public void SetScissorRect(uint index, uint x, uint y, uint width, uint height)
+    {
+        EnsureFramebuffer();
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, (uint)MaxViewports);
+        SetScissorRectCore(index, x, y, width, height);
+    }
+
+    /// <summary>
+    /// Draws one instance of vertices without indices.
+    /// </summary>
+    /// <param name="vertexCount">The count of vertices.</param>
+    /// <inheritdoc cref="Draw(uint, uint, uint, uint)" path="/exception" />
+    public void Draw(uint vertexCount) => Draw(vertexCount, 1, 0, 0);
+
+    /// <summary>
+    /// Draws vertices without indices.
+    /// </summary>
+    /// <param name="vertexCount">The count of vertices.</param>
+    /// <param name="instanceCount">The count of instances.</param>
+    /// <param name="vertexStart">The first vertex.</param>
+    /// <param name="instanceStart">The first instance.</param>
+    /// <exception cref="GraphicsException">No recording has begun, something that the pipeline needs is not set, or a texture is both a target and used by a shader.</exception>
+    public void Draw(uint vertexCount, uint instanceCount, uint vertexStart, uint instanceStart)
+    {
+        PrepareDraw(null);
+        DrawCore(vertexCount, instanceCount, vertexStart, instanceStart);
+    }
+
+    /// <summary>
+    /// Draws one instance of indexed vertices.
+    /// </summary>
+    /// <param name="indexCount">The count of indices.</param>
+    /// <inheritdoc cref="Draw(uint, uint, uint, uint)" path="/exception" />
+    public void DrawIndexed(uint indexCount) => DrawIndexed(indexCount, 1, 0, 0, 0);
+
+    /// <summary>
+    /// Draws indexed vertices.
+    /// </summary>
+    /// <param name="indexCount">The count of indices.</param>
+    /// <param name="instanceCount">The count of instances.</param>
+    /// <param name="indexStart">The first index.</param>
+    /// <param name="vertexOffset">The value added to each index.</param>
+    /// <param name="instanceStart">The first instance.</param>
+    /// <inheritdoc cref="Draw(uint, uint, uint, uint)" path="/exception" />
+    public void DrawIndexed(uint indexCount, uint instanceCount, uint indexStart, int vertexOffset, uint instanceStart)
+    {
+        EnsureRecording();
+        var indexBuffer = EnsureIndexBuffer();
+        var bytesNeeded = _indexBufferOffset + ((ulong)indexStart + indexCount) * (_indexFormat == IndexFormat.UInt16 ? 2u : 4u);
+        if (indexBuffer.SizeInBytes < bytesNeeded)
+        {
+            throw new GraphicsException(
+                $"The active index buffer does not contain enough data to satisfy the given draw command. {bytesNeeded} bytes are needed, but the buffer only contains {indexBuffer.SizeInBytes}.");
+        }
+        PrepareDraw(null);
+        DrawIndexedCore(indexCount, instanceCount, indexStart, vertexOffset, instanceStart);
+    }
+
+    /// <summary>
+    /// Draws with arguments read by the GPU.
+    /// </summary>
+    /// <param name="indirectBuffer">The buffer that contains the arguments: some <see cref="IndirectDrawArguments"/>.</param>
+    /// <param name="offset">The offset of the first arguments, in bytes. It is a multiple of 4.</param>
+    /// <param name="drawCount">The count of draws. More than one requires <see cref="GraphicsFeatures.MultiDrawIndirect"/>.</param>
+    /// <param name="stride">The distance between the arguments, in bytes. It is a multiple of 4.</param>
+    /// <exception cref="GraphicsException">An argument is not valid, no recording has begun, something that the pipeline needs is not set, or a texture is both a target and used by a shader.</exception>
+    /// <exception cref="ObjectDisposedException">The buffer is disposed.</exception>
+    public void DrawIndirect(DeviceBuffer indirectBuffer, uint offset, uint drawCount, uint stride)
+    {
+        EnsureCanUse(indirectBuffer);
+        ValidateIndirect(indirectBuffer, offset);
+        ValidateIndirectDraws(drawCount, stride, Unsafe.SizeOf<IndirectDrawArguments>());
+        PrepareDraw(indirectBuffer);
+        DrawIndirectCore(indirectBuffer, offset, drawCount, stride);
+    }
+
+    /// <summary>
+    /// Draws indexed vertices with arguments read by the GPU.
+    /// </summary>
+    /// <param name="indirectBuffer">The buffer that contains the arguments: some <see cref="IndirectDrawIndexedArguments"/>.</param>
+    /// <param name="offset">The offset of the first arguments, in bytes. It is a multiple of 4.</param>
+    /// <param name="drawCount">The count of draws. More than one requires <see cref="GraphicsFeatures.MultiDrawIndirect"/>.</param>
+    /// <param name="stride">The distance between the arguments, in bytes. It is a multiple of 4.</param>
+    /// <inheritdoc cref="DrawIndirect(DeviceBuffer, uint, uint, uint)" />
+    public void DrawIndexedIndirect(DeviceBuffer indirectBuffer, uint offset, uint drawCount, uint stride)
+    {
+        EnsureCanUse(indirectBuffer);
+        ValidateIndirect(indirectBuffer, offset);
+        ValidateIndirectDraws(drawCount, stride, Unsafe.SizeOf<IndirectDrawIndexedArguments>());
+        EnsureIndexBuffer();
+        PrepareDraw(indirectBuffer);
+        DrawIndexedIndirectCore(indirectBuffer, offset, drawCount, stride);
+    }
+
+    /// <summary>
+    /// Orders what the shaders of the draws write in the storage buffers and textures: the next draws see what the previous ones wrote, and write after them.
+    /// </summary>
+    /// <remarks>
+    /// It is needed only between the draws to the same framebuffer, when both write the same resource. The library orders all the rest. It begins another rendering pass.
+    /// </remarks>
+    /// <exception cref="GraphicsException">No recording has begun.</exception>
+    public void InsertStorageBarrier()
+    {
+        EnsureRecording();
+        LeavePass(null);
+    }
+
+    /// <summary>
+    /// Runs the compute pipeline.
+    /// </summary>
+    /// <param name="groupCountX">The count of groups along X.</param>
+    /// <param name="groupCountY">The count of groups along Y.</param>
+    /// <param name="groupCountZ">The count of groups along Z.</param>
+    /// <exception cref="GraphicsException">No recording has begun, or something that the pipeline needs is not set.</exception>
+    public void Dispatch(uint groupCountX, uint groupCountY, uint groupCountZ)
+    {
+        EnsureRecording();
+        PrepareDispatch(null);
+        DispatchCore(groupCountX, groupCountY, groupCountZ);
+    }
+
+    /// <summary>
+    /// Runs the compute pipeline with arguments read by the GPU.
+    /// </summary>
+    /// <param name="indirectBuffer">The buffer that contains the arguments: an <see cref="IndirectDispatchArguments"/>.</param>
+    /// <param name="offset">The offset of the arguments, in bytes. It is a multiple of 4.</param>
+    /// <exception cref="GraphicsException">An argument is not valid, no recording has begun, or something that the pipeline needs is not set.</exception>
+    /// <exception cref="ObjectDisposedException">The buffer is disposed.</exception>
+    public void DispatchIndirect(DeviceBuffer indirectBuffer, uint offset)
+    {
+        EnsureCanUse(indirectBuffer);
+        ValidateIndirect(indirectBuffer, offset);
+        PrepareDispatch(indirectBuffer);
+        DispatchIndirectCore(indirectBuffer, offset);
+    }
+
+    /// <summary>
+    /// Resolves the samples of a color texture into another one.
+    /// </summary>
+    /// <param name="source">The multisample texture.</param>
+    /// <param name="destination">The texture with one sample per texel.</param>
+    /// <exception cref="GraphicsException">A texture has the wrong count of samples or is a depth texture, or no recording has begun.</exception>
+    /// <exception cref="ObjectDisposedException">A texture is disposed.</exception>
+    public void ResolveTexture(Texture source, Texture destination)
+    {
+        EnsureCanUse(source);
+        EnsureCanUse(destination);
+        if (source.SampleCount == TextureSampleCount.Count1)
+        {
+            throw new GraphicsException($"The {nameof(source)} parameter of {nameof(ResolveTexture)} must be a multisample texture.");
+        }
+        if (destination.SampleCount != TextureSampleCount.Count1)
+        {
+            throw new GraphicsException(
+                $"The {nameof(destination)} parameter of {nameof(ResolveTexture)} must be a non-multisample texture. Instead, it is a texture with {FormatHelpers.GetSampleCountUInt32(destination.SampleCount)} samples.");
+        }
+        if ((source.Usage & TextureUsage.DepthStencil) != 0)
+        {
+            throw new GraphicsException($"A depth texture cannot be resolved with {nameof(ResolveTexture)}.");
+        }
+        LeavePass(source, destination);
+        _recording!.ResolveTexture(source, destination);
+    }
+
+    /// <summary>
+    /// Updates a buffer with one value.
+    /// </summary>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="buffer">The buffer.</param>
+    /// <param name="bufferOffsetInBytes">The offset of the first byte to write.</param>
+    /// <param name="source">The value.</param>
+    /// <inheritdoc cref="UpdateBuffer(DeviceBuffer, uint, nint, uint)" path="/exception" />
+    /// <inheritdoc cref="UpdateBuffer(DeviceBuffer, uint, nint, uint)" path="/remarks" />
+    public unsafe void UpdateBuffer<T>(DeviceBuffer buffer, uint bufferOffsetInBytes, in T source) where T : unmanaged
+    {
+        fixed (T* pSource = &source) UpdateBuffer(buffer, bufferOffsetInBytes, (nint)pSource, (uint)sizeof(T));
+    }
+
+    /// <summary>
+    /// Updates a buffer with several values.
+    /// </summary>
+    /// <typeparam name="T">The type of the values.</typeparam>
+    /// <param name="buffer">The buffer.</param>
+    /// <param name="bufferOffsetInBytes">The offset of the first byte to write.</param>
+    /// <param name="source">The values.</param>
+    /// <inheritdoc cref="UpdateBuffer(DeviceBuffer, uint, nint, uint)" path="/exception" />
+    /// <inheritdoc cref="UpdateBuffer(DeviceBuffer, uint, nint, uint)" path="/remarks" />
+    public unsafe void UpdateBuffer<T>(DeviceBuffer buffer, uint bufferOffsetInBytes, ReadOnlySpan<T> source) where T : unmanaged
+    {
+        fixed (T* pSource = source) UpdateBuffer(buffer, bufferOffsetInBytes, (nint)pSource, checked((uint)source.Length * (uint)sizeof(T)));
+    }
+
+    /// <inheritdoc cref="UpdateBuffer{T}(DeviceBuffer, uint, ReadOnlySpan{T})" />
+    public void UpdateBuffer<T>(DeviceBuffer buffer, uint bufferOffsetInBytes, T[] source) where T : unmanaged
+        => UpdateBuffer(buffer, bufferOffsetInBytes, (ReadOnlySpan<T>)source);
+
+    /// <summary>
+    /// Updates a buffer.
+    /// </summary>
+    /// <param name="buffer">The buffer.</param>
+    /// <param name="bufferOffsetInBytes">The offset of the first byte to write.</param>
+    /// <param name="source">The data.</param>
+    /// <param name="sizeInBytes">The size of the data.</param>
+    /// <exception cref="GraphicsException">The data does not fit in the buffer, or no recording has begun.</exception>
+    /// <exception cref="ObjectDisposedException">The buffer is disposed.</exception>
+    /// <remarks>
+    /// The data is copied before this method returns, and the buffer is updated at this place among the commands. The draws after it are in another rendering pass: update the buffers
+    /// before the first draw when it is possible.
+    /// </remarks>
+    public unsafe void UpdateBuffer(DeviceBuffer buffer, uint bufferOffsetInBytes, nint source, uint sizeInBytes)
+    {
+        EnsureCanUse(buffer);
+        if ((ulong)bufferOffsetInBytes + sizeInBytes > buffer.SizeInBytes)
+        {
+            throw new GraphicsException(
+                $"The DeviceBuffer's capacity ({buffer.SizeInBytes}) is not large enough to store the amount of data specified ({sizeInBytes}) at the given offset ({bufferOffsetInBytes}).");
+        }
+        if (sizeInBytes == 0) return;
+
+        LeavePass(null);
+        _recording!.UpdateBuffer(buffer, bufferOffsetInBytes, (void*)source, sizeInBytes);
+    }
+
+    /// <summary>
+    /// Copies a part of a buffer.
+    /// </summary>
+    /// <param name="source">The source.</param>
+    /// <param name="sourceOffset">The offset of the first byte to read.</param>
+    /// <param name="destination">The destination.</param>
+    /// <param name="destinationOffset">The offset of the first byte to write.</param>
+    /// <param name="sizeInBytes">The count of bytes.</param>
+    /// <exception cref="GraphicsException">A part is not in its buffer, or no recording has begun.</exception>
+    /// <exception cref="ObjectDisposedException">A buffer is disposed.</exception>
+    public void CopyBuffer(DeviceBuffer source, uint sourceOffset, DeviceBuffer destination, uint destinationOffset, uint sizeInBytes)
+    {
+        EnsureCanUse(source);
+        EnsureCanUse(destination);
+        if ((ulong)sourceOffset + sizeInBytes > source.SizeInBytes || (ulong)destinationOffset + sizeInBytes > destination.SizeInBytes)
+        {
+            throw new GraphicsException($"The copy of {sizeInBytes} bytes, from the offset {sourceOffset} of a buffer of {source.SizeInBytes} bytes to the offset {destinationOffset} of a buffer of {destination.SizeInBytes} bytes, is out of bounds.");
+        }
+        if (sizeInBytes == 0) return;
+
+        LeavePass(null);
+        _recording!.CopyBuffer(source, sourceOffset, destination, destinationOffset, sizeInBytes);
+    }
+
+    /// <summary>
+    /// Copies a whole texture to another one with the same description, usages excepted.
+    /// </summary>
+    /// <param name="source">The source.</param>
+    /// <param name="destination">The destination.</param>
+    /// <exception cref="GraphicsException">The textures are different, or no recording has begun.</exception>
+    /// <exception cref="ObjectDisposedException">A texture is disposed.</exception>
+    public void CopyTexture(Texture source, Texture destination)
+    {
+        if (!HaveSameShape(source, destination) || source.ActualArrayLayers != destination.ActualArrayLayers || source.MipLevels != destination.MipLevels)
+        {
+            throw new GraphicsException("Source and destination Textures are not compatible to be copied.");
         }
 
-        internal void ClearCachedState()
+        for (var level = 0u; level < source.MipLevels; level++)
         {
-            _framebuffer = null;
-            _graphicsPipeline = null;
-            _computePipeline = null;
-            _indexBuffer = null;
+            Util.GetMipDimensions(source, level, out var width, out var height, out var depth);
+            CopyTexture(source, 0, 0, 0, level, 0, destination, 0, 0, 0, level, 0, width, height, depth, source.ActualArrayLayers);
+        }
+    }
+
+    /// <summary>
+    /// Copies a subresource of a texture to the same one of another texture.
+    /// </summary>
+    /// <param name="source">The source.</param>
+    /// <param name="destination">The destination.</param>
+    /// <param name="mipLevel">The mip level.</param>
+    /// <param name="arrayLayer">The array layer. An element of a cube map has 6 of them.</param>
+    /// <exception cref="GraphicsException">The textures have not the same size, format or count of samples, one of them does not have the subresource, or no recording has begun.</exception>
+    /// <exception cref="ObjectDisposedException">A texture is disposed.</exception>
+    public void CopyTexture(Texture source, Texture destination, uint mipLevel, uint arrayLayer)
+    {
+        if (!HaveSameShape(source, destination))
+        {
+            throw new GraphicsException("Source and destination Textures are not compatible to be copied.");
+        }
+        if (mipLevel >= source.MipLevels || mipLevel >= destination.MipLevels || arrayLayer >= source.ActualArrayLayers || arrayLayer >= destination.ActualArrayLayers)
+        {
+            throw new GraphicsException($"{nameof(mipLevel)} and {nameof(arrayLayer)} must be less than the given Textures' mip level count and array layer count.");
         }
 
+        Util.GetMipDimensions(source, mipLevel, out var width, out var height, out var depth);
+        CopyTexture(source, 0, 0, 0, mipLevel, arrayLayer, destination, 0, 0, 0, mipLevel, arrayLayer, width, height, depth, 1);
+    }
 
-        /// <summary>
-        /// Gets the current state of this <see cref="CommandBuffer"/>.
-        /// </summary>
-        public CommandBufferState State
+    /// <summary>
+    /// Copies a region of a texture to another one.
+    /// </summary>
+    /// <param name="source">The source.</param>
+    /// <param name="srcX">The first column to read.</param>
+    /// <param name="srcY">The first row to read.</param>
+    /// <param name="srcZ">The first slice to read.</param>
+    /// <param name="srcMipLevel">The mip level to read.</param>
+    /// <param name="srcBaseArrayLayer">The first array layer to read. An element of a cube map has 6 of them.</param>
+    /// <param name="destination">The destination.</param>
+    /// <param name="dstX">The first column to write.</param>
+    /// <param name="dstY">The first row to write.</param>
+    /// <param name="dstZ">The first slice to write.</param>
+    /// <param name="dstMipLevel">The mip level to write.</param>
+    /// <param name="dstBaseArrayLayer">The first array layer to write. An element of a cube map has 6 of them.</param>
+    /// <param name="width">The width of the region, in texels.</param>
+    /// <param name="height">The height of the region, in texels.</param>
+    /// <param name="depth">The depth of the region, in texels.</param>
+    /// <param name="layerCount">The count of array layers.</param>
+    /// <exception cref="GraphicsException">The region is empty or not in both textures, the kinds of the formats are different, or no recording has begun.</exception>
+    /// <exception cref="ObjectDisposedException">A texture is disposed.</exception>
+    public void CopyTexture(
+        Texture source, uint srcX, uint srcY, uint srcZ, uint srcMipLevel, uint srcBaseArrayLayer,
+        Texture destination, uint dstX, uint dstY, uint dstZ, uint dstMipLevel, uint dstBaseArrayLayer,
+        uint width, uint height, uint depth, uint layerCount)
+    {
+        EnsureCanUse(source);
+        EnsureCanUse(destination);
+        if (width == 0 || height == 0 || depth == 0) throw new GraphicsException("The given copy region is empty.");
+        if (layerCount == 0) throw new GraphicsException($"{nameof(layerCount)} must be greater than 0.");
+        ValidateCopyRegion(source, "source", srcX, srcY, srcZ, srcMipLevel, srcBaseArrayLayer, width, height, depth, layerCount);
+        ValidateCopyRegion(destination, "destination", dstX, dstY, dstZ, dstMipLevel, dstBaseArrayLayer, width, height, depth, layerCount);
+
+        LeavePass(source, destination);
+        _recording!.CopyTexture(
+            source, srcX, srcY, srcZ, srcMipLevel, srcBaseArrayLayer,
+            destination, dstX, dstY, dstZ, dstMipLevel, dstBaseArrayLayer,
+            width, height, depth, layerCount);
+    }
+
+    private static bool HaveSameShape(Texture source, Texture destination)
+        => source.SampleCount == destination.SampleCount && source.Width == destination.Width && source.Height == destination.Height && source.Depth == destination.Depth
+           && source.Format == destination.Format;
+
+    private static void ValidateCopyRegion(Texture texture, string name, uint x, uint y, uint z, uint mipLevel, uint baseArrayLayer, uint width, uint height, uint depth, uint layerCount)
+    {
+        if (mipLevel >= texture.MipLevels) throw new GraphicsException($"The mip level must be less than the number of mip levels in the {name} Texture.");
+        if ((ulong)baseArrayLayer + layerCount > texture.ActualArrayLayers) throw new GraphicsException($"An invalid range of array layers was given for the {name} Texture.");
+
+        Util.GetMipDimensions(texture, mipLevel, out var mipWidth, out var mipHeight, out var mipDepth);
+        var blockSize = FormatHelpers.GetBlockSize(texture.Format);
+        if ((ulong)x + width > Util.AlignUp(mipWidth, blockSize) || (ulong)y + height > Util.AlignUp(mipHeight, blockSize) || (ulong)z + depth > mipDepth)
         {
-            get => _state;
-            private protected set
-            {
-                if (_state == value) return;
-                _previousState = _state;
-                _state = value;
-                Pool.NotifyBufferStateChanged(this);
-            }
+            throw new GraphicsException($"The given copy region is not valid for the {name} Texture.");
         }
+    }
 
-        /// <summary>
-        /// Gets the previous state of this <see cref="CommandBuffer"/>.
-        /// </summary>
-        internal CommandBufferState PreviousState => _previousState;
-
-        /// <summary>
-        /// Gets the <see cref="CommandBufferPool"/> that owns this <see cref="CommandBuffer"/>.
-        /// </summary>
-        public CommandBufferPool Pool { get; }
-
-        /// <summary>
-        /// Gets the underlying native handle for this <see cref="CommandBuffer"/>.
-        /// </summary>
-        /// <remarks>
-        /// For Vulkan, this is a <code>VkCommandBuffer</code>.
-        /// </remarks>
-        public abstract nint Handle { get; }
-
-        /// <summary>
-        /// Resets this <see cref="CommandBuffer"/> to its initial state.
-        /// </summary>
-        /// <remarks>
-        /// This can be called only if the <see cref="CommandBufferPool"/> was created with <see cref="CommandBufferPoolFlags.CanResetCommandBuffer"/> bit set.
-        /// </remarks>
-        public void Reset() => Reset(false);
-
-        /// <summary>
-        /// Reset this <see cref="CommandBuffer"/> to its initial state.
-        /// </summary>
-        /// <remarks>
-        /// This can be called only if the <see cref="CommandBufferPool"/> was created with <see cref="CommandBufferPoolFlags.CanResetCommandBuffer"/> bit set.
-        /// </remarks>
-        public abstract void Reset(bool allowReleasingSystemResources);
-
-        /// <summary>
-        /// Puts this <see cref="CommandBuffer"/> into the initial state.
-        /// This function must be called before other graphics commands can be issued.
-        /// Begin must only be called if it has not been previously called, if <see cref="End"/> has been called,
-        /// or if <see cref="GraphicsDevice.SubmitCommands(CommandBuffer)"/> has been called on this instance.
-        /// </summary>
-        public void Begin() => Begin(CommandBufferBeginFlags.None);
-
-        /// <summary>
-        /// Puts this <see cref="CommandBuffer"/> into the initial state.
-        /// This function must be called before other graphics commands can be issued.
-        /// Begin must only be called if it has not been previously called, if <see cref="End"/> has been called,
-        /// or if <see cref="GraphicsDevice.SubmitCommands(CommandBuffer)"/> has been called on this instance.
-        /// </summary>
-        public abstract void Begin(CommandBufferBeginFlags flags);
-
-        /// <summary>
-        /// Completes this list of graphics commands, putting it into an executable state for a <see cref="GraphicsDevice"/>.
-        /// This function must only be called after <see cref="Begin"/> has been called.
-        /// It is an error to call this function in succession, unless <see cref="Begin"/> has been called in between invocations.
-        /// </summary>
-        public abstract void End();
-
-        /// <summary>
-        /// Sets the active <see cref="Pipeline"/> used for rendering.
-        /// When drawing, the active <see cref="Pipeline"/> must be compatible with the bound <see cref="Framebuffer"/>,
-        /// <see cref="ResourceSet"/>, and <see cref="DeviceBuffer"/> objects.
-        /// When a new Pipeline is set, the previously-bound ResourceSets on this CommandList become invalidated and must be
-        /// re-bound.
-        /// </summary>
-        /// <param name="pipeline">The new <see cref="Pipeline"/> object.</param>
-        public void SetPipeline(Pipeline pipeline)
+    /// <summary>
+    /// Generates all the mip levels of a texture from the first one.
+    /// </summary>
+    /// <param name="texture">The texture.</param>
+    /// <exception cref="GraphicsException">The texture does not have <see cref="TextureUsage.GenerateMipmaps"/>, the adapter cannot filter its format, or no recording has begun.</exception>
+    /// <exception cref="ObjectDisposedException">The texture is disposed.</exception>
+    public void GenerateMipmaps(Texture texture)
+    {
+        EnsureCanUse(texture);
+        if ((texture.Usage & TextureUsage.GenerateMipmaps) == 0)
         {
-            if (pipeline.IsComputePipeline)
-            {
-                _computePipeline = pipeline;
-            }
-            else
-            {
-                _graphicsPipeline = pipeline;
-            }
-
-            SetPipelineCore(pipeline);
+            throw new GraphicsException($"{nameof(GenerateMipmaps)} requires a target Texture with {nameof(TextureUsage)}.{nameof(TextureUsage.GenerateMipmaps)}");
         }
+        if (texture.MipLevels <= 1) return;
 
-        /// <summary>
-        /// Write a timestamp query.
-        /// </summary>
-        /// <param name="queryPool">The timestamp query</param>
-        /// <param name="queryIndex"></param>
-        /// <param name="stage">The stage to insert the query.</param>
-        /// <returns>The query index.</returns>
-        public abstract void WriteTimestampQuery(GraphicsQueryPool<TimeSpan> queryPool, GraphicsQueryIndex queryIndex, GraphicsPipelineStage stage);
-        
-        /// <summary>
-        /// Pushes a constant value to the active <see cref="Pipeline"/> for the given shader stage.
-        /// </summary>
-        public abstract void PushConstant(ShaderStages shaderStage, ReadOnlySpan<byte> buffer, uint offset = 0);
+        LeavePass(texture);
+        _recording!.GenerateMipmaps(texture);
+    }
 
-        private protected abstract void SetPipelineCore(Pipeline pipeline);
+    /// <summary>
+    /// Begins a group of commands, shown by the graphics debuggers. It does nothing when <see cref="GraphicsManager.IsDebugEnabled"/> is false.
+    /// </summary>
+    /// <param name="name">The name of the group.</param>
+    /// <param name="color">The color of the group.</param>
+    /// <exception cref="GraphicsException">No recording has begun.</exception>
+    public void PushDebugGroup(string name, in RgbaFloat color = default)
+    {
+        EnsureRecording();
+        if (Device.Adapter.Manager.IsDebugEnabled) PushDebugGroup((ReadOnlySpan<byte>)GetUtf8(name), color);
+    }
 
-        /// <summary>
-        /// Sets the active <see cref="DeviceBuffer"/> for the given index.
-        /// When drawing, the bound <see cref="DeviceBuffer"/> objects must be compatible with the bound <see cref="Pipeline"/>.
-        /// The given buffer must be non-null. It is not necessary to un-bind vertex buffers for Pipelines which will not
-        /// use them. All extra vertex buffers are simply ignored.
-        /// </summary>
-        /// <param name="index">The buffer slot.</param>
-        /// <param name="buffer">The new <see cref="DeviceBuffer"/>.</param>
-        public void SetVertexBuffer(uint index, DeviceBuffer buffer)
+    /// <inheritdoc cref="PushDebugGroup(string, in RgbaFloat)" />
+    public void PushDebugGroup(ReadOnlySpanUtf8 name, in RgbaFloat color = default)
+    {
+        EnsureRecording();
+        PushDebugGroupCore(name, color);
+    }
+
+    /// <summary>
+    /// Ends the group begun by the last <see cref="PushDebugGroup(string, in RgbaFloat)"/>.
+    /// </summary>
+    /// <exception cref="GraphicsException">No recording has begun.</exception>
+    public void PopDebugGroup()
+    {
+        EnsureRecording();
+        PopDebugGroupCore();
+    }
+
+    /// <summary>
+    /// Inserts a marker, shown by the graphics debuggers. It does nothing when <see cref="GraphicsManager.IsDebugEnabled"/> is false.
+    /// </summary>
+    /// <param name="name">The name of the marker.</param>
+    /// <param name="color">The color of the marker.</param>
+    /// <exception cref="GraphicsException">No recording has begun.</exception>
+    public void InsertDebugMarker(string name, in RgbaFloat color = default)
+    {
+        EnsureRecording();
+        if (Device.Adapter.Manager.IsDebugEnabled) InsertDebugMarker((ReadOnlySpan<byte>)GetUtf8(name), color);
+    }
+
+    /// <inheritdoc cref="InsertDebugMarker(string, in RgbaFloat)" />
+    public void InsertDebugMarker(ReadOnlySpanUtf8 name, in RgbaFloat color = default)
+    {
+        EnsureRecording();
+        InsertDebugMarkerCore(name, color);
+    }
+
+    private static byte[] GetUtf8(string name)
+    {
+        var utf8Name = new byte[Encoding.UTF8.GetByteCount(name) + 1];
+        Encoding.UTF8.GetBytes(name, utf8Name);
+        return utf8Name;
+    }
+
+    private void EnsureRecording()
+    {
+        if (State != CommandBufferState.Recording) ThrowNotRecording();
+    }
+
+    private void EnsureCanUse(GraphicsDeviceObject resource)
+    {
+        EnsureRecording();
+        ArgumentNullException.ThrowIfNull(resource);
+        resource.ThrowIfDisposed();
+    }
+
+    private Framebuffer EnsureFramebuffer([CallerMemberName] string? caller = null)
+    {
+        EnsureRecording();
+        return _framebuffer ?? throw new GraphicsException($"Cannot use {caller}. There is no Framebuffer bound.");
+    }
+
+    private DeviceBuffer EnsureIndexBuffer() => _indexBuffer ?? throw new GraphicsException("An index buffer must be set before an indexed draw.");
+
+    private void ThrowNotRecording()
+    {
+        ThrowIfDisposed();
+        throw new GraphicsException($"{nameof(CommandBuffer)}.{nameof(Begin)} must be called before the commands.");
+    }
+
+    private static void ValidateIndirect(DeviceBuffer indirectBuffer, uint offset)
+    {
+        if ((indirectBuffer.Usage & BufferUsage.IndirectBuffer) == 0)
         {
-            SetVertexBuffer(index, buffer, 0);
+            throw new GraphicsException($"{nameof(indirectBuffer)} parameter must have been created with BufferUsage.IndirectBuffer. Instead, it was {indirectBuffer.Usage}.");
         }
+        if (offset % 4 != 0) throw new GraphicsException($"{nameof(offset)} must be a multiple of 4.");
+    }
 
-        /// <summary>
-        /// Sets the active <see cref="DeviceBuffer"/> for the given index.
-        /// When drawing, the bound <see cref="DeviceBuffer"/> objects must be compatible with the bound <see cref="Pipeline"/>.
-        /// The given buffer must be non-null. It is not necessary to un-bind vertex buffers for Pipelines which will not
-        /// use them. All extra vertex buffers are simply ignored.
-        /// </summary>
-        /// <param name="index">The buffer slot.</param>
-        /// <param name="buffer">The new <see cref="DeviceBuffer"/>.</param>
-        /// <param name="offset">The offset from the start of the buffer, in bytes, from which data will start to be read.
-        /// </param>
-        public void SetVertexBuffer(uint index, DeviceBuffer buffer, uint offset)
+    private void ValidateIndirectDraws(uint drawCount, uint stride, int argumentSize)
+    {
+        if (drawCount > 1 && (Device.Features & GraphicsFeatures.MultiDrawIndirect) == 0)
         {
-            if ((buffer.Usage & BufferUsage.VertexBuffer) == 0)
-            {
-                throw new GraphicsException(
-                    $"Buffer cannot be bound as a vertex buffer because it was not created with BufferUsage.VertexBuffer.");
-            }
-            SetVertexBufferCore(index, buffer, offset);
+            throw new GraphicsException("Indirect draws with a draw count above 1 require GraphicsFeatures.MultiDrawIndirect.");
         }
-
-        private protected abstract void SetVertexBufferCore(uint index, DeviceBuffer buffer, uint offset);
-
-        /// <summary>
-        /// Sets the active <see cref="DeviceBuffer"/>.
-        /// When drawing, an <see cref="DeviceBuffer"/> must be bound.
-        /// </summary>
-        /// <param name="buffer">The new <see cref="DeviceBuffer"/>.</param>
-        /// <param name="format">The format of data in the <see cref="DeviceBuffer"/>.</param>
-        public void SetIndexBuffer(DeviceBuffer buffer, IndexFormat format)
+        if (stride < argumentSize || stride % 4 != 0)
         {
-            SetIndexBuffer(buffer, format, 0);
-        }
-
-        /// <summary>
-        /// Sets the active <see cref="DeviceBuffer"/>.
-        /// When drawing, an <see cref="DeviceBuffer"/> must be bound.
-        /// </summary>
-        /// <param name="buffer">The new <see cref="DeviceBuffer"/>.</param>
-        /// <param name="format">The format of data in the <see cref="DeviceBuffer"/>.</param>
-        /// <param name="offset">The offset from the start of the buffer, in bytes, from which data will start to be read.
-        /// </param>
-        public void SetIndexBuffer(DeviceBuffer buffer, IndexFormat format, uint offset)
-        {
-            if ((buffer.Usage & BufferUsage.IndexBuffer) == 0)
-            {
-                throw new GraphicsException(
-                    $"Buffer cannot be bound as an index buffer because it was not created with BufferUsage.IndexBuffer.");
-            }
-            _indexBuffer = buffer;
-            _indexFormat = format;
-            SetIndexBufferCore(buffer, format, offset);
-        }
-
-        private protected abstract void SetIndexBufferCore(DeviceBuffer buffer, IndexFormat format, uint offset);
-
-        /// <summary>
-        /// Sets the active <see cref="ResourceSet"/> for the given index. This ResourceSet is only active for the graphics
-        /// Pipeline.
-        /// </summary>
-        /// <param name="slot">The resource slot.</param>
-        /// <param name="rs">The new <see cref="ResourceSet"/>.</param>
-        public unsafe void SetGraphicsResourceSet(uint slot, ResourceSet rs)
-            => SetGraphicsResourceSet(slot, rs, 0, ref Unsafe.AsRef<uint>(null));
-
-        /// <summary>
-        /// Sets the active <see cref="ResourceSet"/> for the given index. This ResourceSet is only active for the graphics
-        /// Pipeline.
-        /// </summary>
-        /// <param name="slot">The resource slot.</param>
-        /// <param name="rs">The new <see cref="ResourceSet"/>.</param>
-        /// <param name="dynamicOffsets">An array containing the offsets to apply to the dynamic
-        /// buffers contained in the <see cref="ResourceSet"/>. The number of elements in this array must be equal to the number
-        /// of dynamic buffers (<see cref="ResourceLayoutElementOptions.DynamicBinding"/>) contained in the
-        /// <see cref="ResourceSet"/>. These offsets are applied in the order that dynamic buffer
-        /// elements appear in the <see cref="ResourceSet"/>. Each of these offsets must be a multiple of either
-        /// <see cref="GraphicsDevice.UniformBufferMinOffsetAlignment"/> or
-        /// <see cref="GraphicsDevice.StructuredBufferMinOffsetAlignment"/>, depending on the kind of resource.</param>
-        public void SetGraphicsResourceSet(uint slot, ResourceSet rs, uint[] dynamicOffsets)
-            => SetGraphicsResourceSet(slot, rs, (uint)dynamicOffsets.Length, ref dynamicOffsets[0]);
-
-        /// <summary>
-        /// Sets the active <see cref="ResourceSet"/> for the given index. This ResourceSet is only active for the graphics
-        /// Pipeline.
-        /// </summary>
-        /// <param name="slot">The resource slot.</param>
-        /// <param name="rs">The new <see cref="ResourceSet"/>.</param>
-        /// <param name="dynamicOffsetsCount">The number of dynamic offsets being used. This must be equal to the number of
-        /// dynamic buffers (<see cref="ResourceLayoutElementOptions.DynamicBinding"/>) contained in the
-        /// <see cref="ResourceSet"/>.</param>
-        /// <param name="dynamicOffsets">A reference to the first of a series of offsets which will be applied to the dynamic
-        /// buffers contained in the <see cref="ResourceSet"/>. These offsets are applied in the order that dynamic buffer
-        /// elements appear in the <see cref="ResourceSet"/>. Each of these offsets must be a multiple of either
-        /// <see cref="GraphicsDevice.UniformBufferMinOffsetAlignment"/> or
-        /// <see cref="GraphicsDevice.StructuredBufferMinOffsetAlignment"/>, depending on the kind of resource.</param>
-        public void SetGraphicsResourceSet(uint slot, ResourceSet rs, uint dynamicOffsetsCount, ref uint dynamicOffsets)
-        {
-            if (_graphicsPipeline == null)
-            {
-                throw new GraphicsException($"A graphics Pipeline must be active before {nameof(SetGraphicsResourceSet)} can be called.");
-            }
-
-            int layoutsCount = _graphicsPipeline.ResourceLayouts.Length;
-            if (layoutsCount <= slot)
-            {
-                throw new GraphicsException(
-                    $"Failed to bind ResourceSet to slot {slot}. The active graphics Pipeline only contains {layoutsCount} ResourceLayouts.");
-            }
-
-            ResourceLayout layout = _graphicsPipeline.ResourceLayouts[slot];
-            int pipelineLength = layout.Description.Elements.Length;
-            ResourceLayoutDescription layoutDesc = rs.Layout.Description;
-            int setLength = layoutDesc.Elements.Length;
-            if (pipelineLength != setLength)
-            {
-                throw new GraphicsException($"Failed to bind ResourceSet to slot {slot}. The number of resources in the ResourceSet ({setLength}) does not match the number expected by the active Pipeline ({pipelineLength}).");
-            }
-
-            for (int i = 0; i < pipelineLength; i++)
-            {
-                ResourceKind pipelineKind = layout.Description.Elements[i].Kind;
-                ResourceKind setKind = layoutDesc.Elements[i].Kind;
-                if (pipelineKind != setKind)
-                {
-                    throw new GraphicsException(
-                        $"Failed to bind ResourceSet to slot {slot}. Resource element {i} was of the incorrect type. The bound Pipeline expects {pipelineKind}, but the ResourceSet contained {setKind}.");
-                }
-            }
-
-            if (rs.Layout.DynamicBufferCount != dynamicOffsetsCount)
-            {
-                throw new GraphicsException(
-                    $"A dynamic offset must be provided for each resource that specifies " +
-                    $"{nameof(ResourceLayoutElementOptions)}.{nameof(ResourceLayoutElementOptions.DynamicBinding)}. " +
-                    $"{rs.Layout.DynamicBufferCount} offsets were expected, but only {dynamicOffsetsCount} were provided.");
-            }
-
-            uint dynamicOffsetIndex = 0;
-            for (uint i = 0; i < layoutDesc.Elements.Length; i++)
-            {
-                if ((layoutDesc.Elements[i].Options & ResourceLayoutElementOptions.DynamicBinding) != 0)
-                {
-                    uint requiredAlignment = layoutDesc.Elements[i].Kind == ResourceKind.UniformBuffer
-                        ? Device.UniformBufferMinOffsetAlignment
-                        : Device.StructuredBufferMinOffsetAlignment;
-                    uint desiredOffset = Unsafe.Add(ref dynamicOffsets, (int)dynamicOffsetIndex);
-                    dynamicOffsetIndex += 1;
-                    DeviceBufferRange range = Util.GetBufferRange(rs.Resources[i], desiredOffset);
-
-                    if ((range.Offset % requiredAlignment) != 0)
-                    {
-                        throw new GraphicsException(
-                            $"The effective offset of the buffer in slot {i} does not meet the alignment " +
-                            $"requirements of this device. The offset must be a multiple of {requiredAlignment}, but it is " +
-                            $"{range.Offset}");
-                    }
-                }
-            }
-
-            SetGraphicsResourceSetCore(slot, rs, dynamicOffsetsCount, ref dynamicOffsets);
-        }
-
-        // TODO: private protected
-        /// <summary>
-        /// </summary>
-        /// <param name="slot"></param>
-        /// <param name="rs"></param>
-        /// <param name="dynamicOffsets"></param>
-        /// <param name="dynamicOffsetsCount"></param>
-        protected abstract void SetGraphicsResourceSetCore(uint slot, ResourceSet rs, uint dynamicOffsetsCount, ref uint dynamicOffsets);
-
-        /// <summary>
-        /// Sets the active <see cref="ResourceSet"/> for the given index. This ResourceSet is only active for the compute
-        /// <see cref="Pipeline"/>.
-        /// </summary>
-        /// <param name="slot">The resource slot.</param>
-        /// <param name="rs">The new <see cref="ResourceSet"/>.</param>
-        public unsafe void SetComputeResourceSet(uint slot, ResourceSet rs)
-            => SetComputeResourceSet(slot, rs, 0, ref Unsafe.AsRef<uint>(null));
-
-        /// <summary>
-        /// Sets the active <see cref="ResourceSet"/> for the given index. This ResourceSet is only active for the compute
-        /// <see cref="Pipeline"/>.
-        /// </summary>
-        /// <param name="slot">The resource slot.</param>
-        /// <param name="rs">The new <see cref="ResourceSet"/>.</param>
-        /// <param name="dynamicOffsets">An array containing the offsets to apply to the dynamic buffers contained in the
-        /// <see cref="ResourceSet"/>. The number of elements in this array must be equal to the number of dynamic buffers
-        /// (<see cref="ResourceLayoutElementOptions.DynamicBinding"/>) contained in the <see cref="ResourceSet"/>. These offsets
-        /// are applied in the order that dynamic buffer elements appear in the <see cref="ResourceSet"/>.</param>
-        public void SetComputeResourceSet(uint slot, ResourceSet rs, uint[] dynamicOffsets)
-            => SetComputeResourceSet(slot, rs, (uint)dynamicOffsets.Length, ref dynamicOffsets[0]);
-
-        /// <summary>
-        /// Sets the active <see cref="ResourceSet"/> for the given index. This ResourceSet is only active for the compute
-        /// <see cref="Pipeline"/>.
-        /// </summary>
-        /// <param name="slot">The resource slot.</param>
-        /// <param name="rs">The new <see cref="ResourceSet"/>.</param>
-        /// <param name="dynamicOffsetsCount">The number of dynamic offsets being used. This must be equal to the number of
-        /// dynamic buffers (<see cref="ResourceLayoutElementOptions.DynamicBinding"/>) contained in the
-        /// <see cref="ResourceSet"/>.</param>
-        /// <param name="dynamicOffsets">A reference to the first of a series of offsets which will be applied to the dynamic
-        /// buffers contained in the <see cref="ResourceSet"/>. These offsets are applied in the order that dynamic buffer
-        /// elements appear in the <see cref="ResourceSet"/>. Each of these offsets must be a multiple of either
-        /// <see cref="GraphicsDevice.UniformBufferMinOffsetAlignment"/> or
-        /// <see cref="GraphicsDevice.StructuredBufferMinOffsetAlignment"/>, depending on the kind of resource.</param>
-        public unsafe void SetComputeResourceSet(uint slot, ResourceSet rs, uint dynamicOffsetsCount, ref uint dynamicOffsets)
-        {
-            if (_computePipeline == null)
-            {
-                throw new GraphicsException($"A compute Pipeline must be active before {nameof(SetComputeResourceSet)} can be called.");
-            }
-
-            int layoutsCount = _computePipeline.ResourceLayouts.Length;
-            if (layoutsCount <= slot)
-            {
-                throw new GraphicsException(
-                    $"Failed to bind ResourceSet to slot {slot}. The active compute Pipeline only contains {layoutsCount} ResourceLayouts.");
-            }
-
-            ResourceLayout layout = _computePipeline.ResourceLayouts[slot];
-            int pipelineLength = layout.Description.Elements.Length;
-            int setLength = rs.Layout.Description.Elements.Length;
-            if (pipelineLength != setLength)
-            {
-                throw new GraphicsException($"Failed to bind ResourceSet to slot {slot}. The number of resources in the ResourceSet ({setLength}) does not match the number expected by the active Pipeline ({pipelineLength}).");
-            }
-
-            for (int i = 0; i < pipelineLength; i++)
-            {
-                ResourceKind pipelineKind = layout.Description.Elements[i].Kind;
-                ResourceKind setKind = rs.Layout.Description.Elements[i].Kind;
-                if (pipelineKind != setKind)
-                {
-                    throw new GraphicsException(
-                        $"Failed to bind ResourceSet to slot {slot}. Resource element {i} was of the incorrect type. The bound Pipeline expects {pipelineKind}, but the ResourceSet contained {setKind}.");
-                }
-            }
-            SetComputeResourceSetCore(slot, rs, dynamicOffsetsCount, ref dynamicOffsets);
-        }
-
-        // TODO: private protected
-        /// <summary>
-        /// </summary>
-        /// <param name="slot"></param>
-        /// <param name="set"></param>
-        /// <param name="dynamicOffsetsCount"></param>
-        /// <param name="dynamicOffsets"></param>
-        protected abstract void SetComputeResourceSetCore(uint slot, ResourceSet set, uint dynamicOffsetsCount, ref uint dynamicOffsets);
-
-        /// <summary>
-        /// Sets the active <see cref="Framebuffer"/> which will be rendered to.
-        /// When drawing, the active <see cref="Framebuffer"/> must be compatible with the active <see cref="Pipeline"/>.
-        /// A compatible <see cref="Pipeline"/> has the same number of output attachments with matching formats.
-        /// </summary>
-        /// <param name="fb">The new <see cref="Framebuffer"/>.</param>
-        public void SetFramebuffer(Framebuffer fb)
-        {
-            if (_framebuffer != fb)
-            {
-                _framebuffer = fb;
-                SetFramebufferCore(fb);
-                SetFullViewports();
-                SetFullScissorRects();
-            }
-        }
-
-        /// <summary>
-        /// Performs API-specific handling of the <see cref="Framebuffer"/> resource.
-        /// </summary>
-        /// <param name="fb"></param>
-        protected abstract void SetFramebufferCore(Framebuffer fb);
-
-        /// <summary>
-        /// Clears the color target at the given index of the active <see cref="Framebuffer"/>.
-        /// The index given must be less than the number of color attachments in the active <see cref="Framebuffer"/>.
-        /// </summary>
-        /// <param name="index">The color target index.</param>
-        /// <param name="clearColor">The value to clear the target to.</param>
-        public void ClearColorTarget(uint index, RgbaFloat clearColor)
-        {
-            if (_framebuffer == null)
-            {
-                throw new GraphicsException($"Cannot use {nameof(ClearColorTarget)}. There is no Framebuffer bound.");
-            }
-            if (_framebuffer.ColorTargets.Length <= index)
-            {
-                throw new GraphicsException(
-                    "ClearColorTarget index must be less than the current Framebuffer's color target count.");
-            }
-            ClearColorTargetCore(index, clearColor);
-        }
-
-        private protected abstract void ClearColorTargetCore(uint index, RgbaFloat clearColor);
-
-        public void ClearTexture(Texture texture)
-        {
-            ClearTextureCore(texture);
-        }
-
-        private protected abstract void ClearTextureCore(Texture texture);
-
-        /// <summary>
-        /// Clears the depth-stencil target of the active <see cref="Framebuffer"/>.
-        /// The active <see cref="Framebuffer"/> must have a depth attachment.
-        /// With this overload, the stencil buffer is cleared to 0.
-        /// </summary>
-        /// <param name="depth">The value to clear the depth buffer to.</param>
-        public void ClearDepthStencil(float depth)
-        {
-            ClearDepthStencil(depth, 0);
-        }
-
-        /// <summary>
-        /// Clears the depth-stencil target of the active <see cref="Framebuffer"/>.
-        /// The active <see cref="Framebuffer"/> must have a depth attachment.
-        /// </summary>
-        /// <param name="depth">The value to clear the depth buffer to.</param>
-        /// <param name="stencil">The value to clear the stencil buffer to.</param>
-        public void ClearDepthStencil(float depth, byte stencil)
-        {
-            if (_framebuffer == null)
-            {
-                throw new GraphicsException($"Cannot use {nameof(ClearDepthStencil)}. There is no Framebuffer bound.");
-            }
-            if (_framebuffer.DepthTarget == null)
-            {
-                throw new GraphicsException(
-                    "The current Framebuffer has no depth target, so ClearDepthStencil cannot be used.");
-            }
-
-            ClearDepthStencilCore(depth, stencil);
-        }
-
-        private protected abstract void ClearDepthStencilCore(float depth, byte stencil);
-
-        /// <summary>
-        /// Sets all active viewports to cover the entire active <see cref="Framebuffer"/>.
-        /// </summary>
-        public void SetFullViewports()
-        {
-            if (_framebuffer == null)
-            {
-                throw new GraphicsException($"Cannot use {nameof(SetFullViewports)}. There is no Framebuffer bound.");
-            }
-
-            SetViewport(0, new Viewport(0, 0, _framebuffer.Width, _framebuffer.Height, 0, 1));
-
-            for (uint index = 1; index < _framebuffer.ColorTargets.Length; index++)
-            {
-                SetViewport(index, new Viewport(0, 0, _framebuffer.Width, _framebuffer.Height, 0, 1));
-            }
-        }
-
-        /// <summary>
-        /// Sets the active viewport at the given index to cover the entire active <see cref="Framebuffer"/>.
-        /// </summary>
-        /// <param name="index">The color target index.</param>
-        public void SetFullViewport(uint index)
-        {
-            if (_framebuffer == null)
-            {
-                throw new GraphicsException($"Cannot use {nameof(SetFullViewport)}. There is no Framebuffer bound.");
-            }
-
-            SetViewport(index, new Viewport(0, 0, _framebuffer.Width, _framebuffer.Height, 0, 1));
-        }
-
-        /// <summary>
-        /// Sets the active <see cref="Viewport"/> at the given index.
-        /// The index given must be less than the number of color attachments in the active <see cref="Framebuffer"/>.
-        /// </summary>
-        /// <param name="index">The color target index.</param>
-        /// <param name="viewport">The new <see cref="Viewport"/>.</param>
-        public void SetViewport(uint index, Viewport viewport) => SetViewport(index, ref viewport);
-
-        /// <summary>
-        /// Sets the active <see cref="Viewport"/> at the given index.
-        /// The index given must be less than the number of color attachments in the active <see cref="Framebuffer"/>.
-        /// </summary>
-        /// <param name="index">The color target index.</param>
-        /// <param name="viewport">The new <see cref="Viewport"/>.</param>
-        public abstract void SetViewport(uint index, ref Viewport viewport);
-
-        /// <summary>
-        /// Sets all active scissor rectangles to cover the active <see cref="Framebuffer"/>.
-        /// </summary>
-        public void SetFullScissorRects()
-        {
-            if (_framebuffer == null)
-            {
-                throw new GraphicsException($"Cannot use {nameof(SetFullScissorRects)}. There is no Framebuffer bound.");
-            }
-
-            SetScissorRect(0, 0, 0, _framebuffer.Width, _framebuffer.Height);
-
-            for (uint index = 1; index < _framebuffer.ColorTargets.Length; index++)
-            {
-                SetScissorRect(index, 0, 0, _framebuffer.Width, _framebuffer.Height);
-            }
-        }
-
-        /// <summary>
-        /// Sets the active scissor rectangle at the given index to cover the active <see cref="Framebuffer"/>.
-        /// </summary>
-        /// <param name="index">The color target index.</param>
-        public void SetFullScissorRect(uint index)
-        {
-            if (_framebuffer == null)
-            {
-                throw new GraphicsException($"Cannot use {nameof(SetFullScissorRect)}. There is no Framebuffer bound.");
-            }
-
-            SetScissorRect(index, 0, 0, _framebuffer.Width, _framebuffer.Height);
-        }
-
-        /// <summary>
-        /// Sets the active scissor rectangle at the given index.
-        /// The index given must be less than the number of color attachments in the active <see cref="Framebuffer"/>.
-        /// </summary>
-        /// <param name="index">The color target index.</param>
-        /// <param name="x">The X value of the scissor rectangle.</param>
-        /// <param name="y">The Y value of the scissor rectangle.</param>
-        /// <param name="width">The width of the scissor rectangle.</param>
-        /// <param name="height">The height of the scissor rectangle.</param>
-        public abstract void SetScissorRect(uint index, uint x, uint y, uint width, uint height);
-
-        /// <summary>
-        /// Draws primitives from the currently-bound state in this CommandList. An index Buffer is not used.
-        /// </summary>
-        /// <param name="vertexCount">The number of vertices.</param>
-        public void Draw(uint vertexCount) => Draw(vertexCount, 1, 0, 0);
-
-        /// <summary>
-        /// Draws primitives from the currently-bound state in this CommandList. An index Buffer is not used.
-        /// </summary>
-        /// <param name="vertexCount">The number of vertices.</param>
-        /// <param name="instanceCount">The number of instances.</param>
-        /// <param name="vertexStart">The first vertex to use when drawing.</param>
-        /// <param name="instanceStart">The starting instance value.</param>
-        public void Draw(uint vertexCount, uint instanceCount, uint vertexStart, uint instanceStart)
-        {
-            PreDrawValidation();
-            DrawCore(vertexCount, instanceCount, vertexStart, instanceStart);
-        }
-
-        private protected abstract void DrawCore(uint vertexCount, uint instanceCount, uint vertexStart, uint instanceStart);
-
-        /// <summary>
-        /// Draws indexed primitives from the currently-bound state in this <see cref="CommandBuffer"/>.
-        /// </summary>
-        /// <param name="indexCount">The number of indices.</param>
-        public void DrawIndexed(uint indexCount) => DrawIndexed(indexCount, 1, 0, 0, 0);
-
-        /// <summary>
-        /// Draws indexed primitives from the currently-bound state in this <see cref="CommandBuffer"/>.
-        /// </summary>
-        /// <param name="indexCount">The number of indices.</param>
-        /// <param name="instanceCount">The number of instances.</param>
-        /// <param name="indexStart">The number of indices to skip in the active index buffer.</param>
-        /// <param name="vertexOffset">The base vertex value, which is added to each index value read from the index buffer.</param>
-        /// <param name="instanceStart">The starting instance value.</param>
-        public void DrawIndexed(uint indexCount, uint instanceCount, uint indexStart, int vertexOffset, uint instanceStart)
-        {
-            ValidateIndexBuffer(indexCount);
-            PreDrawValidation();
-
-            DrawIndexedCore(indexCount, instanceCount, indexStart, vertexOffset, instanceStart);
-        }
-
-        private protected abstract void DrawIndexedCore(uint indexCount, uint instanceCount, uint indexStart, int vertexOffset, uint instanceStart);
-
-        /// <summary>
-        /// Issues indirect draw commands based on the information contained in the given indirect <see cref="DeviceBuffer"/>.
-        /// The information stored in the indirect Buffer should conform to the structure of <see cref="IndirectDrawArguments"/>.
-        /// </summary>
-        /// <param name="indirectBuffer">The indirect Buffer to read from. Must have been created with the
-        /// <see cref="BufferUsage.IndirectBuffer"/> flag.</param>
-        /// <param name="offset">An offset, in bytes, from the start of the indirect buffer from which the draw commands will be
-        /// read. This value must be a multiple of 4.</param>
-        /// <param name="drawCount">The number of draw commands to read and issue from the indirect Buffer.</param>
-        /// <param name="stride">The stride, in bytes, between consecutive draw commands in the indirect Buffer. This value must
-        /// be a multiple of four, and must be larger than the size of <see cref="IndirectDrawArguments"/>.</param>
-        public unsafe void DrawIndirect(DeviceBuffer indirectBuffer, uint offset, uint drawCount, uint stride)
-        {
-            ValidateDrawCount(drawCount);
-            ValidateIndirectBuffer(indirectBuffer);
-            ValidateIndirectOffset(offset);
-            ValidateIndirectStride(stride, sizeof(IndirectDrawArguments));
-            PreDrawValidation();
-
-            DrawIndirectCore(indirectBuffer, offset, drawCount, stride);
-        }
-
-        // TODO: private protected
-        /// <summary>
-        /// </summary>
-        /// <param name="indirectBuffer"></param>
-        /// <param name="offset"></param>
-        /// <param name="drawCount"></param>
-        /// <param name="stride"></param>
-        protected abstract void DrawIndirectCore(DeviceBuffer indirectBuffer, uint offset, uint drawCount, uint stride);
-
-        /// <summary>
-        /// Issues indirect, indexed draw commands based on the information contained in the given indirect <see cref="DeviceBuffer"/>.
-        /// The information stored in the indirect Buffer should conform to the structure of
-        /// <see cref="IndirectDrawIndexedArguments"/>.
-        /// </summary>
-        /// <param name="indirectBuffer">The indirect Buffer to read from. Must have been created with the
-        /// <see cref="BufferUsage.IndirectBuffer"/> flag.</param>
-        /// <param name="offset">An offset, in bytes, from the start of the indirect buffer from which the draw commands will be
-        /// read. This value must be a multiple of 4.</param>
-        /// <param name="drawCount">The number of draw commands to read and issue from the indirect Buffer.</param>
-        /// <param name="stride">The stride, in bytes, between consecutive draw commands in the indirect Buffer. This value must
-        /// be a multiple of four, and must be larger than the size of <see cref="IndirectDrawIndexedArguments"/>.</param>
-        public unsafe void DrawIndexedIndirect(DeviceBuffer indirectBuffer, uint offset, uint drawCount, uint stride)
-        {
-            ValidateDrawCount(drawCount);
-            ValidateIndirectBuffer(indirectBuffer);
-            ValidateIndirectOffset(offset);
-            ValidateIndirectStride(stride, sizeof(IndirectDrawIndexedArguments));
-            PreDrawValidation();
-
-            DrawIndexedIndirectCore(indirectBuffer, offset, drawCount, stride);
-        }
-
-        // TODO: private protected
-        /// <summary>
-        /// </summary>
-        /// <param name="indirectBuffer"></param>
-        /// <param name="offset"></param>
-        /// <param name="drawCount"></param>
-        /// <param name="stride"></param>
-        protected abstract void DrawIndexedIndirectCore(DeviceBuffer indirectBuffer, uint offset, uint drawCount, uint stride);
-
-        private static void ValidateIndirectOffset(uint offset)
-        {
-            if ((offset % 4) != 0)
-            {
-                throw new GraphicsException($"{nameof(offset)} must be a multiple of 4.");
-            }
-        }
-
-        private void ValidateDrawCount(uint drawCount)
-        {
-            if (drawCount > 1 && (Device.Features & GraphicsFeatures.MultiDrawIndirect) == 0)
-            {
-                throw new GraphicsException("Indirect draws with a draw count above 1 require GraphicsFeatures.MultiDrawIndirect.");
-            }
-        }
-
-        private static void ValidateIndirectBuffer(DeviceBuffer indirectBuffer)
-        {
-            if ((indirectBuffer.Usage & BufferUsage.IndirectBuffer) != BufferUsage.IndirectBuffer)
-            {
-                throw new GraphicsException(
-                    $"{nameof(indirectBuffer)} parameter must have been created with BufferUsage.IndirectBuffer. Instead, it was {indirectBuffer.Usage}.");
-            }
-        }
-
-        private static void ValidateIndirectStride(uint stride, int argumentSize)
-        {
-            if (stride < argumentSize || ((stride % 4) != 0))
-            {
-                throw new GraphicsException(
-                    $"{nameof(stride)} parameter must be a multiple of 4, and must be larger than the size of the corresponding argument structure.");
-            }
-        }
-
-        /// <summary>
-        /// Dispatches a compute operation from the currently-bound compute state of this Pipeline.
-        /// </summary>
-        /// <param name="groupCountX">The X dimension of the compute thread groups that are dispatched.</param>
-        /// <param name="groupCountY">The Y dimension of the compute thread groups that are dispatched.</param>
-        /// <param name="groupCountZ">The Z dimension of the compute thread groups that are dispatched.</param>
-        public abstract void Dispatch(uint groupCountX, uint groupCountY, uint groupCountZ);
-
-        /// <summary>
-        /// Issues an indirect compute dispatch command based on the information contained in the given indirect
-        /// <see cref="DeviceBuffer"/>. The information stored in the indirect Buffer should conform to the structure of
-        /// <see cref="IndirectDispatchArguments"/>.
-        /// </summary>
-        /// <param name="indirectBuffer">The indirect Buffer to read from. Must have been created with the
-        /// <see cref="BufferUsage.IndirectBuffer"/> flag.</param>
-        /// <param name="offset">An offset, in bytes, from the start of the indirect buffer from which the draw commands will be
-        /// read. This value must be a multiple of 4.</param>
-        public void DispatchIndirect(DeviceBuffer indirectBuffer, uint offset)
-        {
-            ValidateIndirectBuffer(indirectBuffer);
-            ValidateIndirectOffset(offset);
-            DispatchIndirectCore(indirectBuffer, offset);
-        }
-
-        // TODO: private protected
-        /// <summary>
-        /// </summary>
-        /// <param name="indirectBuffer"></param>
-        /// <param name="offset"></param>
-        protected abstract void DispatchIndirectCore(DeviceBuffer indirectBuffer, uint offset);
-
-        /// <summary>
-        /// Resolves a multisampled source <see cref="Texture"/> into a non-multisampled destination <see cref="Texture"/>.
-        /// </summary>
-        /// <param name="source">The source of the resolve operation. Must be a multisampled <see cref="Texture"/>
-        /// (<see cref="Texture.SampleCount"/> > 1).</param>
-        /// <param name="destination">The destination of the resolve operation. Must be a non-multisampled <see cref="Texture"/>
-        /// (<see cref="Texture.SampleCount"/> == 1).</param>
-        public void ResolveTexture(Texture source, Texture destination)
-        {
-            if (source.SampleCount == TextureSampleCount.Count1)
-            {
-                throw new GraphicsException(
-                    $"The {nameof(source)} parameter of {nameof(ResolveTexture)} must be a multisample texture.");
-            }
-            if (destination.SampleCount != TextureSampleCount.Count1)
-            {
-                throw new GraphicsException(
-                    $"The {nameof(destination)} parameter of {nameof(ResolveTexture)} must be a non-multisample texture. Instead, it is a texture with {FormatHelpers.GetSampleCountUInt32(source.SampleCount)} samples.");
-            }
-
-            ResolveTextureCore(source, destination);
-        }
-
-        /// <summary>
-        /// Resolves a multisampled source <see cref="Texture"/> into a non-multisampled destination <see cref="Texture"/>.
-        /// </summary>
-        /// <param name="source">The source of the resolve operation. Must be a multisampled <see cref="Texture"/>
-        /// (<see cref="Texture.SampleCount"/> > 1).</param>
-        /// <param name="destination">The destination of the resolve operation. Must be a non-multisampled <see cref="Texture"/>
-        /// (<see cref="Texture.SampleCount"/> == 1).</param>
-        protected abstract void ResolveTextureCore(Texture source, Texture destination);
-
-        /// <summary>
-        /// Updates a <see cref="DeviceBuffer"/> region with new data.
-        /// This function must be used with a blittable value type <typeparamref name="T"/>.
-        /// </summary>
-        /// <typeparam name="T">The type of data to upload.</typeparam>
-        /// <param name="buffer">The resource to update.</param>
-        /// <param name="bufferOffsetInBytes">An offset, in bytes, from the beginning of the <see cref="DeviceBuffer"/>'s storage, at
-        /// which new data will be uploaded.</param>
-        /// <param name="source">A reference to the single value to upload.</param>
-        public unsafe void UpdateBuffer<T>(
-            DeviceBuffer buffer,
-            uint bufferOffsetInBytes,
-            in T source) where T : unmanaged
-        {
-            ref byte sourceByteRef = ref Unsafe.AsRef<byte>(Unsafe.AsPointer(ref Unsafe.AsRef(in source)));
-            fixed (byte* ptr = &sourceByteRef)
-            {
-                UpdateBuffer(buffer, bufferOffsetInBytes, (IntPtr)ptr, Util.USizeOf<T>());
-            }
-        }
-
-        /// <summary>
-        /// Updates a <see cref="DeviceBuffer"/> region with new data.
-        /// This function must be used with a blittable value type <typeparamref name="T"/>.
-        /// </summary>
-        /// <typeparam name="T">The type of data to upload.</typeparam>
-        /// <param name="buffer">The resource to update.</param>
-        /// <param name="bufferOffsetInBytes">An offset, in bytes, from the beginning of the <see cref="DeviceBuffer"/>'s storage, at
-        /// which new data will be uploaded.</param>
-        /// <param name="source">A reference to the first of a series of values to upload.</param>
-        /// <param name="sizeInBytes">The total size of the uploaded data, in bytes.</param>
-        public unsafe void UpdateBuffer<T>(
-            DeviceBuffer buffer,
-            uint bufferOffsetInBytes,
-            in T source,
-            uint sizeInBytes) where T : unmanaged
-        {
-            ref byte sourceByteRef = ref Unsafe.AsRef<byte>(Unsafe.AsPointer(ref Unsafe.AsRef(in source)));
-            fixed (byte* ptr = &sourceByteRef)
-            {
-                UpdateBuffer(buffer, bufferOffsetInBytes, (IntPtr)ptr, sizeInBytes);
-            }
-        }
-
-        /// <summary>
-        /// Updates a <see cref="DeviceBuffer"/> region with new data.
-        /// This function must be used with a blittable value type <typeparamref name="T"/>.
-        /// </summary>
-        /// <typeparam name="T">The type of data to upload.</typeparam>
-        /// <param name="buffer">The resource to update.</param>
-        /// <param name="bufferOffsetInBytes">An offset, in bytes, from the beginning of the <see cref="DeviceBuffer"/>'s storage, at
-        /// which new data will be uploaded.</param>
-        /// <param name="source">An array containing the data to upload.</param>
-        public void UpdateBuffer<T>(
-            DeviceBuffer buffer,
-            uint bufferOffsetInBytes,
-            T[] source) where T : unmanaged
-        {
-            UpdateBuffer(buffer, bufferOffsetInBytes, (ReadOnlySpan<T>)source);
-        }
-
-        /// <summary>
-        /// Updates a <see cref="DeviceBuffer"/> region with new data.
-        /// This function must be used with a blittable value type <typeparamref name="T"/>.
-        /// </summary>
-        /// <typeparam name="T">The type of data to upload.</typeparam>
-        /// <param name="buffer">The resource to update.</param>
-        /// <param name="bufferOffsetInBytes">An offset, in bytes, from the beginning of the <see cref="DeviceBuffer"/>'s storage, at
-        /// which new data will be uploaded.</param>
-        /// <param name="source">An readonly span containing the data to upload.</param>
-        public unsafe void UpdateBuffer<T>(
-            DeviceBuffer buffer,
-            uint bufferOffsetInBytes,
-            ReadOnlySpan<T> source) where T : unmanaged
-        {
-            fixed (void* pin = &MemoryMarshal.GetReference(source))
-            {
-                UpdateBuffer(buffer, bufferOffsetInBytes, (IntPtr)pin, (uint)(sizeof(T) * source.Length));
-            }
-        }
-
-        /// <summary>
-        /// Updates a <see cref="DeviceBuffer"/> region with new data.
-        /// This function must be used with a blittable value type <typeparamref name="T"/>.
-        /// </summary>
-        /// <typeparam name="T">The type of data to upload.</typeparam>
-        /// <param name="buffer">The resource to update.</param>
-        /// <param name="bufferOffsetInBytes">An offset, in bytes, from the beginning of the <see cref="DeviceBuffer"/>'s storage, at
-        /// which new data will be uploaded.</param>
-        /// <param name="source">An span containing the data to upload.</param>
-        public void UpdateBuffer<T>(
-            DeviceBuffer buffer,
-            uint bufferOffsetInBytes,
-            Span<T> source) where T : unmanaged
-        {
-            UpdateBuffer(buffer, bufferOffsetInBytes, (ReadOnlySpan<T>)source);
-        }
-
-        /// <summary>
-        /// Updates a <see cref="DeviceBuffer"/> region with new data.
-        /// </summary>
-        /// <param name="buffer">The resource to update.</param>
-        /// <param name="bufferOffsetInBytes">An offset, in bytes, from the beginning of the <see cref="DeviceBuffer"/>'s storage, at
-        /// which new data will be uploaded.</param>
-        /// <param name="source">A pointer to the start of the data to upload.</param>
-        /// <param name="sizeInBytes">The total size of the uploaded data, in bytes.</param>
-        public void UpdateBuffer(
-            DeviceBuffer buffer,
-            uint bufferOffsetInBytes,
-            IntPtr source,
-            uint sizeInBytes)
-        {
-            if (bufferOffsetInBytes + sizeInBytes > buffer.SizeInBytes)
-            {
-                throw new GraphicsException(
-                    $"The DeviceBuffer's capacity ({buffer.SizeInBytes}) is not large enough to store the amount of " +
-                    $"data specified ({sizeInBytes}) at the given offset ({bufferOffsetInBytes}).");
-            }
-            if (sizeInBytes == 0)
-            {
-                return;
-            }
-
-            UpdateBufferCore(buffer, bufferOffsetInBytes, source, sizeInBytes);
-        }
-
-        private protected abstract void UpdateBufferCore(
-            DeviceBuffer buffer,
-            uint bufferOffsetInBytes,
-            IntPtr source,
-            uint sizeInBytes);
-
-        /// <summary>
-        /// Copies a region from the source <see cref="DeviceBuffer"/> to another region in the destination <see cref="DeviceBuffer"/>.
-        /// </summary>
-        /// <param name="source">The source <see cref="DeviceBuffer"/> from which data will be copied.</param>
-        /// <param name="sourceOffset">An offset into <paramref name="source"/> at which the copy region begins.</param>
-        /// <param name="destination">The destination <see cref="DeviceBuffer"/> into which data will be copied.</param>
-        /// <param name="destinationOffset">An offset into <paramref name="destination"/> at which the data will be copied.
-        /// </param>
-        /// <param name="sizeInBytes">The number of bytes to copy.</param>
-        public void CopyBuffer(DeviceBuffer source, uint sourceOffset, DeviceBuffer destination, uint destinationOffset, uint sizeInBytes)
-        {
-            if (sizeInBytes == 0)
-            {
-                return;
-            }
-
-            CopyBufferCore(source, sourceOffset, destination, destinationOffset, sizeInBytes);
-        }
-
-        /// <summary>
-        /// </summary>
-        /// <param name="source"></param>
-        /// <param name="sourceOffset"></param>
-        /// <param name="destination"></param>
-        /// <param name="destinationOffset"></param>
-        /// <param name="sizeInBytes"></param>
-        protected abstract void CopyBufferCore(DeviceBuffer source, uint sourceOffset, DeviceBuffer destination, uint destinationOffset, uint sizeInBytes);
-
-        /// <summary>
-        /// Copies all subresources from one <see cref="Texture"/> to another.
-        /// </summary>
-        /// <param name="source">The source of Texture data.</param>
-        /// <param name="destination">The destination of Texture data.</param>
-        public void CopyTexture(Texture source, Texture destination)
-        {
-            uint effectiveSrcArrayLayers = (source.Usage & TextureUsage.Cubemap) != 0
-                ? source.ArrayLayers * 6
-                : source.ArrayLayers;
-            uint effectiveDstArrayLayers = (destination.Usage & TextureUsage.Cubemap) != 0
-                ? destination.ArrayLayers * 6
-                : destination.ArrayLayers;
-            if (effectiveSrcArrayLayers != effectiveDstArrayLayers || source.MipLevels != destination.MipLevels
-                || source.SampleCount != destination.SampleCount || source.Width != destination.Width
-                || source.Height != destination.Height || source.Depth != destination.Depth
-                || source.Format != destination.Format)
-            {
-                throw new GraphicsException("Source and destination Textures are not compatible to be copied.");
-            }
-
-            for (uint level = 0; level < source.MipLevels; level++)
-            {
-                Util.GetMipDimensions(source, level, out uint mipWidth, out uint mipHeight, out uint mipDepth);
-                CopyTexture(
-                    source, 0, 0, 0, level, 0,
-                    destination, 0, 0, 0, level, 0,
-                    mipWidth, mipHeight, mipDepth,
-                    effectiveSrcArrayLayers);
-            }
-        }
-
-        /// <summary>
-        /// Copies one subresource from one <see cref="Texture"/> to another.
-        /// </summary>
-        /// <param name="source">The source of Texture data.</param>
-        /// <param name="destination">The destination of Texture data.</param>
-        /// <param name="mipLevel">The mip level to copy.</param>
-        /// <param name="arrayLayer">The array layer to copy.</param>
-        public void CopyTexture(Texture source, Texture destination, uint mipLevel, uint arrayLayer)
-        {
-            uint effectiveSrcArrayLayers = (source.Usage & TextureUsage.Cubemap) != 0
-                ? source.ArrayLayers * 6
-                : source.ArrayLayers;
-            uint effectiveDstArrayLayers = (destination.Usage & TextureUsage.Cubemap) != 0
-                ? destination.ArrayLayers * 6
-                : destination.ArrayLayers;
-            if (source.SampleCount != destination.SampleCount || source.Width != destination.Width
-                || source.Height != destination.Height || source.Depth != destination.Depth
-                || source.Format != destination.Format)
-            {
-                throw new GraphicsException("Source and destination Textures are not compatible to be copied.");
-            }
-            if (mipLevel >= source.MipLevels || mipLevel >= destination.MipLevels || arrayLayer >= effectiveSrcArrayLayers || arrayLayer >= effectiveDstArrayLayers)
-            {
-                throw new GraphicsException(
-                    $"{nameof(mipLevel)} and {nameof(arrayLayer)} must be less than the given Textures' mip level count and array layer count.");
-            }
-
-            Util.GetMipDimensions(source, mipLevel, out uint width, out uint height, out uint depth);
-            CopyTexture(
-                source, 0, 0, 0, mipLevel, arrayLayer,
-                destination, 0, 0, 0, mipLevel, arrayLayer,
-                width, height, depth,
-                1);
-        }
-
-        /// <summary>
-        /// Copies a region from one <see cref="Texture"/> into another.
-        /// </summary>
-        /// <param name="source">The source <see cref="Texture"/> from which data is copied.</param>
-        /// <param name="srcX">The X coordinate of the source copy region.</param>
-        /// <param name="srcY">The Y coordinate of the source copy region.</param>
-        /// <param name="srcZ">The Z coordinate of the source copy region.</param>
-        /// <param name="srcMipLevel">The mip level to copy from the source Texture.</param>
-        /// <param name="srcBaseArrayLayer">The starting array layer to copy from the source Texture.</param>
-        /// <param name="destination">The destination <see cref="Texture"/> into which data is copied.</param>
-        /// <param name="dstX">The X coordinate of the destination copy region.</param>
-        /// <param name="dstY">The Y coordinate of the destination copy region.</param>
-        /// <param name="dstZ">The Z coordinate of the destination copy region.</param>
-        /// <param name="dstMipLevel">The mip level to copy the data into.</param>
-        /// <param name="dstBaseArrayLayer">The starting array layer to copy data into.</param>
-        /// <param name="width">The width in texels of the copy region.</param>
-        /// <param name="height">The height in texels of the copy region.</param>
-        /// <param name="depth">The depth in texels of the copy region.</param>
-        /// <param name="layerCount">The number of array layers to copy.</param>
-        public void CopyTexture(
-            Texture source,
-            uint srcX, uint srcY, uint srcZ,
-            uint srcMipLevel,
-            uint srcBaseArrayLayer,
-            Texture destination,
-            uint dstX, uint dstY, uint dstZ,
-            uint dstMipLevel,
-            uint dstBaseArrayLayer,
-            uint width, uint height, uint depth,
-            uint layerCount)
-        {
-            if (width == 0 || height == 0 || depth == 0)
-            {
-                throw new GraphicsException($"The given copy region is empty.");
-            }
-            if (layerCount == 0)
-            {
-                throw new GraphicsException($"{nameof(layerCount)} must be greater than 0.");
-            }
-            Util.GetMipDimensions(source, srcMipLevel, out uint srcWidth, out uint srcHeight, out uint srcDepth);
-            uint srcBlockSize = FormatHelpers.IsCompressedFormat(source.Format) ? 4u : 1u;
-            uint roundedSrcWidth = (srcWidth + srcBlockSize - 1) / srcBlockSize * srcBlockSize;
-            uint roundedSrcHeight = (srcHeight + srcBlockSize - 1) / srcBlockSize * srcBlockSize;
-            if (srcX + width > roundedSrcWidth || srcY + height > roundedSrcHeight || srcZ + depth > srcDepth)
-            {
-                throw new GraphicsException($"The given copy region is not valid for the source Texture.");
-            }
-            Util.GetMipDimensions(destination, dstMipLevel, out uint dstWidth, out uint dstHeight, out uint dstDepth);
-            uint dstBlockSize = FormatHelpers.IsCompressedFormat(destination.Format) ? 4u : 1u;
-            uint roundedDstWidth = (dstWidth + dstBlockSize - 1) / dstBlockSize * dstBlockSize;
-            uint roundedDstHeight = (dstHeight + dstBlockSize - 1) / dstBlockSize * dstBlockSize;
-            if (dstX + width > roundedDstWidth || dstY + height > roundedDstHeight || dstZ + depth > dstDepth)
-            {
-                throw new GraphicsException($"The given copy region is not valid for the destination Texture.");
-            }
-            if (srcMipLevel >= source.MipLevels)
-            {
-                throw new GraphicsException($"{nameof(srcMipLevel)} must be less than the number of mip levels in the source Texture.");
-            }
-            uint effectiveSrcArrayLayers = (source.Usage & TextureUsage.Cubemap) != 0
-                ? source.ArrayLayers * 6
-                : source.ArrayLayers;
-            if (srcBaseArrayLayer + layerCount > effectiveSrcArrayLayers)
-            {
-                throw new GraphicsException($"An invalid mip range was given for the source Texture.");
-            }
-            if (dstMipLevel >= destination.MipLevels)
-            {
-                throw new GraphicsException($"{nameof(dstMipLevel)} must be less than the number of mip levels in the destination Texture.");
-            }
-            uint effectiveDstArrayLayers = (destination.Usage & TextureUsage.Cubemap) != 0
-                ? destination.ArrayLayers * 6
-                : destination.ArrayLayers;
-            if (dstBaseArrayLayer + layerCount > effectiveDstArrayLayers)
-            {
-                throw new GraphicsException($"An invalid mip range was given for the destination Texture.");
-            }
-            CopyTextureCore(
-                source,
-                srcX, srcY, srcZ,
-                srcMipLevel,
-                srcBaseArrayLayer,
-                destination,
-                dstX, dstY, dstZ,
-                dstMipLevel,
-                dstBaseArrayLayer,
-                width, height, depth,
-                layerCount);
-        }
-
-        /// <summary>
-        /// </summary>
-        /// <param name="source"></param>
-        /// <param name="srcX"></param>
-        /// <param name="srcY"></param>
-        /// <param name="srcZ"></param>
-        /// <param name="srcMipLevel"></param>
-        /// <param name="srcBaseArrayLayer"></param>
-        /// <param name="destination"></param>
-        /// <param name="dstX"></param>
-        /// <param name="dstY"></param>
-        /// <param name="dstZ"></param>
-        /// <param name="dstMipLevel"></param>
-        /// <param name="dstBaseArrayLayer"></param>
-        /// <param name="width"></param>
-        /// <param name="height"></param>
-        /// <param name="depth"></param>
-        /// <param name="layerCount"></param>
-        protected abstract void CopyTextureCore(
-            Texture source,
-            uint srcX, uint srcY, uint srcZ,
-            uint srcMipLevel,
-            uint srcBaseArrayLayer,
-            Texture destination,
-            uint dstX, uint dstY, uint dstZ,
-            uint dstMipLevel,
-            uint dstBaseArrayLayer,
-            uint width, uint height, uint depth,
-            uint layerCount);
-
-        /// <summary>
-        /// Generates mipmaps for the given <see cref="Texture"/>. The largest mipmap is used to generate all of the lower mipmap
-        /// levels contained in the Texture. The previous contents of all lower mipmap levels are overwritten by this operation.
-        /// The target Texture must have been created with <see cref="TextureUsage"/>.<see cref="TextureUsage.GenerateMipmaps"/>.
-        /// </summary>
-        /// <param name="texture">The <see cref="Texture"/> to generate mipmaps for. This Texture must have been created with
-        /// <see cref="TextureUsage"/>.<see cref="TextureUsage.GenerateMipmaps"/>.</param>
-        public void GenerateMipmaps(Texture texture)
-        {
-            if ((texture.Usage & TextureUsage.GenerateMipmaps) == 0)
-            {
-                throw new GraphicsException(
-                    $"{nameof(GenerateMipmaps)} requires a target Texture with {nameof(TextureUsage)}.{nameof(TextureUsage.GenerateMipmaps)}");
-            }
-
-            if (texture.MipLevels > 1)
-            {
-                GenerateMipmapsCore(texture);
-            }
-        }
-
-        private protected abstract void GenerateMipmapsCore(Texture texture);
-
-        /// <summary>
-        /// Pushes a debug group at the current position in the <see cref="CommandBuffer"/>. This allows subsequent commands to be
-        /// categorized and filtered when viewed in external debugging tools. This method can be called multiple times in order
-        /// to create nested debug groupings. Each call to PushDebugGroup must be followed by a matching call to
-        /// <see cref="PopDebugGroup"/>.
-        /// </summary>
-        /// <param name="name">The name of the group. This is an opaque identifier used for display by graphics debuggers.</param>
-        /// <param name="color">An optional color used for the marker.</param>
-        public void PushDebugGroup(string name, in RgbaFloat color = default)
-        {
-            var utf8Count = Encoding.UTF8.GetByteCount(name);
-            Span<byte> utf8Buffer = stackalloc byte[utf8Count + 1];
-            Encoding.UTF8.GetBytes(name, utf8Buffer);
-            utf8Buffer[utf8Count] = 0;
-            PushDebugGroup((ReadOnlySpan<byte>)utf8Buffer, color);
-        }
-
-        /// <summary>
-        /// Pushes a debug group at the current position in the <see cref="CommandBuffer"/>. This allows subsequent commands to be
-        /// categorized and filtered when viewed in external debugging tools. This method can be called multiple times in order
-        /// to create nested debug groupings. Each call to PushDebugGroup must be followed by a matching call to
-        /// <see cref="PopDebugGroup"/>.
-        /// </summary>
-        /// <param name="name">The name of the group. This is an opaque identifier used for display by graphics debuggers.</param>
-        /// <param name="color">An optional color used for the marker.</param>
-        public abstract void PushDebugGroup(ReadOnlySpanUtf8 name, in RgbaFloat color = default);
-
-        /// <summary>
-        /// Pops the current debug group. This method must only be called after <see cref="PushDebugGroup(string,in XenoAtom.Graphics.RgbaFloat)"/> has been
-        /// called on this instance.
-        /// </summary>
-        public abstract void PopDebugGroup();
-
-        /// <summary>
-        /// Inserts a debug marker into the CommandList at the current position. This is used by graphics debuggers to identify
-        /// points of interest in a command stream.
-        /// </summary>
-        /// <param name="color">An optional color used for the marker.</param>
-        /// <param name="name">The name of the marker. This is an opaque identifier used for display by graphics debuggers.</param>
-        public void InsertDebugMarker(string name, in RgbaFloat color = default)
-        {
-            var utf8Count = Encoding.UTF8.GetByteCount(name);
-            Span<byte> utf8Buffer = stackalloc byte[utf8Count + 1];
-            Encoding.UTF8.GetBytes(name, utf8Buffer);
-            utf8Buffer[utf8Count] = 0;
-            InsertDebugMarker((ReadOnlySpan<byte>)utf8Buffer, color);
-        }
-
-        /// <summary>
-        /// Inserts a debug marker into the CommandList at the current position. This is used by graphics debuggers to identify
-        /// points of interest in a command stream.
-        /// </summary>
-        /// <param name="name">The name of the marker. This is an opaque identifier used for display by graphics debuggers.</param>
-        /// <param name="color">An optional color used for the marker.</param>
-        public abstract void InsertDebugMarker(ReadOnlySpanUtf8 name, in RgbaFloat color = default);
-
-        private void ValidateIndexBuffer(uint indexCount)
-        {
-            if (_indexBuffer == null)
-            {
-                throw new GraphicsException($"An index buffer must be bound before {nameof(CommandBuffer)}.{nameof(DrawIndexed)} can be called.");
-            }
-
-            uint indexFormatSize = _indexFormat == IndexFormat.UInt16 ? 2u : 4u;
-            uint bytesNeeded = indexCount * indexFormatSize;
-            if (_indexBuffer.SizeInBytes < bytesNeeded)
-            {
-                throw new GraphicsException(
-                    $"The active index buffer does not contain enough data to satisfy the given draw command. {bytesNeeded} bytes are needed, but the buffer only contains {_indexBuffer.SizeInBytes}.");
-            }
-        }
-
-        private void PreDrawValidation()
-        {
-
-            if (_graphicsPipeline == null)
-            {
-                throw new GraphicsException($"A graphics {nameof(Pipeline)} must be set in order to issue draw commands.");
-            }
-            if (_framebuffer == null)
-            {
-                throw new GraphicsException($"A {nameof(Framebuffer)} must be set in order to issue draw commands.");
-            }
-            if (!_graphicsPipeline.GraphicsOutputDescription.Equals(_framebuffer.OutputDescription))
-            {
-                throw new GraphicsException($"The {nameof(OutputDescription)} of the current graphics {nameof(Pipeline)} is not compatible with the current {nameof(Framebuffer)}.");
-            }
+            throw new GraphicsException($"{nameof(stride)} parameter must be a multiple of 4, and must be larger than the size of the corresponding argument structure.");
         }
     }
 }

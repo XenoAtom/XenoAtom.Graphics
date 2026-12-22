@@ -141,8 +141,7 @@ namespace XenoAtom.Graphics.Tests
             GD.UpdateBuffer(vb, 0, vertices);
             GD.UpdateBuffer(infoBuffer, 0, new UIntVertexAttribsInfo { ColorNormalizationFactor = colorNormalizationFactor });
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetFramebuffer(framebuffer);
@@ -155,7 +154,7 @@ namespace XenoAtom.Graphics.Tests
                 cb.Draw((uint)vertices.Length);
                 cb.CopyTexture(target, staging);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -261,8 +260,7 @@ namespace XenoAtom.Graphics.Tests
                 new BufferDescription((uint)(Unsafe.SizeOf<VertexCPU_UShortNorm>() * vertices.Length), BufferUsage.VertexBuffer));
             GD.UpdateBuffer(vb, 0, vertices);
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetFramebuffer(framebuffer);
@@ -275,7 +273,7 @@ namespace XenoAtom.Graphics.Tests
                 cb.Draw((uint)vertices.Length);
                 cb.CopyTexture(target, staging);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -410,8 +408,7 @@ namespace XenoAtom.Graphics.Tests
             GD.UpdateBuffer(vb, 0, vertices);
             GD.UpdateBuffer(infoBuffer, 0, new UIntVertexAttribsInfo { ColorNormalizationFactor = colorNormalizationFactor });
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetFramebuffer(framebuffer);
@@ -424,7 +421,7 @@ namespace XenoAtom.Graphics.Tests
                 cb.Draw((uint)vertices.Length);
                 cb.CopyTexture(target, staging);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -566,8 +563,7 @@ namespace XenoAtom.Graphics.Tests
             GD.UpdateBuffer(vb, 0, vertices);
             GD.UpdateBuffer(infoBuffer, 0, new UIntVertexAttribsInfo { ColorNormalizationFactor = colorNormalizationFactor });
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetFramebuffer(framebuffer);
@@ -580,7 +576,7 @@ namespace XenoAtom.Graphics.Tests
                 cb.Draw((uint)vertices.Length);
                 cb.CopyTexture(target, staging);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -684,8 +680,7 @@ namespace XenoAtom.Graphics.Tests
                 new BufferDescription((uint)(Unsafe.SizeOf<Vector2>() * vertices.Length), BufferUsage.VertexBuffer));
             GD.UpdateBuffer(vb, 0, vertices);
 
-            using (var cbp = GD.CreateCommandBufferPool(new(CommandBufferPoolFlags.CanResetCommandBuffer)))
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 for (int i = 0; i < 2; i++)
                 {
@@ -707,14 +702,14 @@ namespace XenoAtom.Graphics.Tests
 
                     cb.Draw((uint)vertices.Length);
                     cb.End();
-                    GD.SubmitCommands(cb);
+                    GD.Submit(cb);
                     GD.WaitForIdle();
                 }
 
                 cb.Begin();
                 cb.CopyTexture(target, staging);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -772,8 +767,7 @@ namespace XenoAtom.Graphics.Tests
                 graphicsLayout,
                 framebuffer.OutputDescription));
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetPipeline(computePipeline);
@@ -785,7 +779,7 @@ namespace XenoAtom.Graphics.Tests
                 cb.SetGraphicsResourceSet(0, graphicsSet);
                 cb.Draw(4);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -840,8 +834,7 @@ namespace XenoAtom.Graphics.Tests
                 graphicsLayout,
                 framebuffer.OutputDescription));
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetPipeline(computePipeline);
@@ -853,7 +846,7 @@ namespace XenoAtom.Graphics.Tests
                 cb.SetGraphicsResourceSet(0, graphicsSet);
                 cb.Draw(4);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -889,15 +882,14 @@ namespace XenoAtom.Graphics.Tests
                 TestShaders.LoadCompute(GD, "ComputeImage2DArrayGenerator"),
                 computeLayout));
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetPipeline(computePipeline);
                 cb.SetComputeResourceSet(0, computeSet);
                 cb.Dispatch(TexSize / 32, TexSize / 32, ArrayLayers);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -968,8 +960,7 @@ namespace XenoAtom.Graphics.Tests
 
             Pipeline pipeline = GD.CreateGraphicsPipeline(gpd);
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetFramebuffer(framebuffer);
@@ -981,7 +972,7 @@ namespace XenoAtom.Graphics.Tests
                 cb.Draw(3);
                 cb.CopyTexture(target, staging);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -1066,8 +1057,7 @@ namespace XenoAtom.Graphics.Tests
                 Array.Empty<ResourceLayout>(),
                 framebuffer2.OutputDescription));
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetFramebuffer(framebuffer1);
@@ -1098,7 +1088,7 @@ namespace XenoAtom.Graphics.Tests
                 cb.CopyTexture(target1, staging3);
 
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -1156,8 +1146,7 @@ namespace XenoAtom.Graphics.Tests
                 framebuffer.OutputDescription);
 
             Pipeline pipeline = GD.CreateGraphicsPipeline(gpd);
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetFramebuffer(framebuffer);
@@ -1168,7 +1157,7 @@ namespace XenoAtom.Graphics.Tests
                 cb.SetGraphicsResourceSet(0, set);
                 cb.Draw(3);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -1228,8 +1217,7 @@ namespace XenoAtom.Graphics.Tests
 
             Pipeline pipeline = GD.CreateGraphicsPipeline(gpd);
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetFramebuffer(framebuffer);
@@ -1240,7 +1228,7 @@ namespace XenoAtom.Graphics.Tests
                 cb.SetGraphicsResourceSet(0, set);
                 cb.Draw(3);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -1283,8 +1271,7 @@ namespace XenoAtom.Graphics.Tests
 
             Pipeline pipeline = GD.CreateGraphicsPipeline(gpd);
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetFramebuffer(framebuffer);
@@ -1295,7 +1282,7 @@ namespace XenoAtom.Graphics.Tests
                 cb.SetGraphicsResourceSet(0, rs);
                 cb.Draw(3);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -1373,8 +1360,7 @@ namespace XenoAtom.Graphics.Tests
                 framebuffer.OutputDescription);
 
             using (var pipeline1 = GD.CreateGraphicsPipeline(pipelineDesc))
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetFramebuffer(framebuffer);
@@ -1383,7 +1369,7 @@ namespace XenoAtom.Graphics.Tests
                 cb.SetGraphicsResourceSet(0, graphicsSet);
                 cb.Draw((uint)vertices.Length);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -1404,8 +1390,7 @@ namespace XenoAtom.Graphics.Tests
             pipelineDesc.BlendState = blendDesc;
 
             using (var pipeline2 = GD.CreateGraphicsPipeline(pipelineDesc))
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetFramebuffer(framebuffer);
@@ -1413,7 +1398,7 @@ namespace XenoAtom.Graphics.Tests
                 cb.SetGraphicsResourceSet(0, graphicsSet);
                 cb.Draw((uint)vertices.Length);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -1484,8 +1469,7 @@ namespace XenoAtom.Graphics.Tests
                 framebuffer.OutputDescription);
 
             using (var pipeline1 = GD.CreateGraphicsPipeline(pipelineDesc))
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.SetFramebuffer(framebuffer);
@@ -1494,7 +1478,7 @@ namespace XenoAtom.Graphics.Tests
                 cb.SetGraphicsResourceSet(0, graphicsSet);
                 cb.Draw((uint)vertices.Length);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -1516,8 +1500,7 @@ namespace XenoAtom.Graphics.Tests
                 pipelineDesc.BlendState = blendDesc;
 
                 using (var maskedPipeline = GD.CreateGraphicsPipeline(pipelineDesc))
-                using (var cbp = GD.CreateCommandBufferPool())
-                using (var cb = cbp.CreateCommandBuffer())
+                using (var cb = GD.CreateCommandBuffer())
                 {
                     cb.Begin();
                     cb.SetFramebuffer(framebuffer);
@@ -1526,7 +1509,7 @@ namespace XenoAtom.Graphics.Tests
                     cb.SetGraphicsResourceSet(0, graphicsSet);
                     cb.Draw((uint)vertices.Length);
                     cb.End();
-                    GD.SubmitCommands(cb);
+                    GD.Submit(cb);
                     GD.WaitForIdle();
                 }
 

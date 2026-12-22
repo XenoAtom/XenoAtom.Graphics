@@ -123,13 +123,12 @@ namespace XenoAtom.Graphics.Tests
 
             DeviceBuffer dst = CreateBuffer(1024, BufferUsage.Staging);
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var copyCL = cbp.CreateCommandBuffer())
+            using (var copyCL = GD.CreateCommandBuffer())
             {
                 copyCL.Begin();
                 copyCL.CopyBuffer(src, 0, dst, 0, src.SizeInBytes);
                 copyCL.End();
-                GD.SubmitCommands(copyCL);
+                GD.Submit(copyCL);
                 GD.WaitForIdle();
             }
 
@@ -157,8 +156,7 @@ namespace XenoAtom.Graphics.Tests
                     .Select(i => GD.CreateBuffer(new BufferDescription(1024, BufferUsage.UniformBuffer)))
                     .ToArray();
 
-                using (var cbp = GD.CreateCommandBufferPool())
-                using (var copyCL = cbp.CreateCommandBuffer())
+                using (var copyCL = GD.CreateCommandBuffer())
                 {
                     copyCL.Begin();
                     copyCL.CopyBuffer(src, 0, dsts[0], 0, src.SizeInBytes);
@@ -169,7 +167,7 @@ namespace XenoAtom.Graphics.Tests
 
                     copyCL.CopyBuffer(dsts[dsts.Length - 1], 0, finalDst, 0, src.SizeInBytes);
                     copyCL.End();
-                    GD.SubmitCommands(copyCL);
+                    GD.Submit(copyCL);
                     GD.WaitForIdle();
                 }
 
@@ -209,13 +207,12 @@ namespace XenoAtom.Graphics.Tests
             byte[] data = Enumerable.Range(0, 208).Select(i => (byte)(i * 150)).ToArray();
             GD.UpdateBuffer(src, 0, data);
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.CopyBuffer(src, 0, dst, 0, src.SizeInBytes);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -238,21 +235,20 @@ namespace XenoAtom.Graphics.Tests
             byte[] replacementData = Enumerable.Repeat((byte)255, 512).ToArray();
             DeviceBuffer dst = GD.CreateBuffer(new BufferDescription(1024, BufferUsage.Staging));
 
-            using (var cbp = GD.CreateCommandBufferPool(new(CommandBufferPoolFlags.CanResetCommandBuffer)))
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
 
                 cb.UpdateBuffer(dynamic, 512, replacementData);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
 
 
                 cb.Begin();
                 cb.CopyBuffer(dynamic, 0, dst, 0, dynamic.SizeInBytes);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -284,13 +280,12 @@ namespace XenoAtom.Graphics.Tests
                 new BufferDescription(1024, BufferUsage.Staging));
             byte[] data = Enumerable.Range(0, 1024).Select(i => (byte)i).ToArray();
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.UpdateBuffer(staging, 0, data);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -333,14 +328,13 @@ namespace XenoAtom.Graphics.Tests
             byte[] data = Enumerable.Range(0, (int)srcBufferSize).Select(i => (byte)i).ToArray();
             GD.UpdateBuffer(src, 0, data);
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.CopyBuffer(src, srcCopyOffset, dst, dstCopyOffset, copySize);
                 cb.End();
 
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -364,13 +358,12 @@ namespace XenoAtom.Graphics.Tests
         {
             DeviceBuffer buffer = CreateBuffer(bufferSize, usage);
             byte[] data = Enumerable.Range(0, (int)dataSize).Select(i => (byte)i).ToArray();
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.UpdateBuffer(buffer, offset, data);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -415,14 +408,13 @@ namespace XenoAtom.Graphics.Tests
             Matrix4x4 mat1 = new Matrix4x4(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1);
             Matrix4x4 mat2 = new Matrix4x4(2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2);
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.UpdateBuffer(buffer, 0, mat1);
                 cb.UpdateBuffer(buffer, 64, mat2);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -491,13 +483,12 @@ namespace XenoAtom.Graphics.Tests
             GD.UpdateBuffer(src, 0, initialDataSrc);
             GD.UpdateBuffer(dst, 0, initialDataDst);
 
-            using (var cbp = GD.CreateCommandBufferPool())
-            using (var cb = cbp.CreateCommandBuffer())
+            using (var cb = GD.CreateCommandBuffer())
             {
                 cb.Begin();
                 cb.CopyBuffer(src, 0, dst, 0, 0);
                 cb.End();
-                GD.SubmitCommands(cb);
+                GD.Submit(cb);
                 GD.WaitForIdle();
             }
 
@@ -537,8 +528,7 @@ namespace XenoAtom.Graphics.Tests
 
             if (useCommandListUpdate)
             {
-                using var cbp = GD.CreateCommandBufferPool();
-                using var cl = cbp.CreateCommandBuffer();
+                using var cl = GD.CreateCommandBuffer();
                 cl.Begin();
                 fixed (byte* dataPtr = otherData)
                 {
@@ -546,7 +536,7 @@ namespace XenoAtom.Graphics.Tests
                 }
 
                 cl.End();
-                GD.SubmitCommands(cl);
+                GD.Submit(cl);
                 GD.WaitForIdle();
             }
             else

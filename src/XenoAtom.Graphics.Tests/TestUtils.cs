@@ -13,7 +13,8 @@ namespace XenoAtom.Graphics.Tests
         {
             var manager = GraphicsManager.Create(new GraphicsManagerOptions(true)
             {
-                DebugLog = log
+                DebugLog = log,
+                SynchronizationValidation = true
             });
 
             var adapter = manager.GetBestAdapter();
@@ -65,13 +66,12 @@ namespace XenoAtom.Graphics.Tests
             else
             {
                 readback = GD.CreateBuffer(new BufferDescription(buffer.SizeInBytes, BufferUsage.Staging));
-                using (var cbp = GD.CreateCommandBufferPool())
-                using (var cb = cbp.CreateCommandBuffer())
+                using (var cb = GD.CreateCommandBuffer())
                 {
                     cb.Begin();
                     cb.CopyBuffer(buffer, 0, readback, 0, buffer.SizeInBytes);
                     cb.End();
-                    GD.SubmitCommands(cb);
+                    GD.Submit(cb);
                     GD.WaitForIdle();
                 }
             }
@@ -98,13 +98,12 @@ namespace XenoAtom.Graphics.Tests
                     texture.Format,
                     TextureUsage.Staging, texture.Kind);
                 Texture readback = GD.CreateTexture(desc);
-                using (var cbp = GD.CreateCommandBufferPool())
-                using (var cb = cbp.CreateCommandBuffer())
+                using (var cb = GD.CreateCommandBuffer())
                 {
                     cb.Begin();
                     cb.CopyTexture(texture, readback);
                     cb.End();
-                    GD.SubmitCommands(cb);
+                    GD.Submit(cb);
                     GD.WaitForIdle();
                 }
 

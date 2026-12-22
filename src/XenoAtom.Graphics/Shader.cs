@@ -1,28 +1,42 @@
-using System;
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using XenoAtom.Graphics.Vk;
 using XenoAtom.Interop;
+using static XenoAtom.Interop.vulkan;
 
-namespace XenoAtom.Graphics
+namespace XenoAtom.Graphics;
+
+/// <summary>
+/// A shader module, for the creation of a <see cref="Pipeline"/>. It can be disposed once the pipelines are created. See <see cref="ShaderDescription"/>.
+/// </summary>
+public sealed unsafe class Shader : GraphicsDeviceObject
 {
-    /// <summary>
-    /// A device resource encapsulating a single shader module.
-    /// See <see cref="ShaderDescription"/>.
-    /// </summary>
-    public abstract class Shader : GraphicsDeviceObject
+    internal readonly VkShaderModule VkShaderModule;
+
+    internal Shader(GraphicsDevice device, in ShaderDescription description) : base(device)
     {
-        internal Shader(GraphicsDevice device, ShaderStages stage, ReadOnlyMemoryUtf8 entryPoint) : base(device)
+        Stage = description.Stage;
+        EntryPoint = description.EntryPoint;
+        fixed (byte* code = description.ShaderBytes)
         {
-            Stage = stage;
-            EntryPoint = entryPoint;
+            var info = new VkShaderModuleCreateInfo { codeSize = (nuint)description.ShaderBytes.Length, pCode = (uint*)code };
+            vkCreateShaderModule(device.VkDevice, info, null, out VkShaderModule).VkCheck("Unable to create a shader module.");
         }
-
-        /// <summary>
-        /// The shader stage this instance can be used in.
-        /// </summary>
-        public ShaderStages Stage { get; }
-
-        /// <summary>
-        /// The name of the entry point function.
-        /// </summary>
-        public ReadOnlyMemoryUtf8 EntryPoint { get; }
     }
+
+    /// <summary>
+    /// Gets the stage of the shader.
+    /// </summary>
+    public ShaderStages Stage { get; }
+
+    /// <summary>
+    /// Gets the name of the entry point of the shader.
+    /// </summary>
+    public ReadOnlyMemoryUtf8 EntryPoint { get; }
+
+    private protected override void SetNativeName(string name) => Device.SetNativeName(VK_OBJECT_TYPE_SHADER_MODULE, VkShaderModule.Value.Handle, name);
+
+    internal override void DestroyNative() => vkDestroyShaderModule(Device.VkDevice, VkShaderModule, null);
 }

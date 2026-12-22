@@ -7,21 +7,23 @@ using System;
 namespace XenoAtom.Graphics;
 
 /// <summary>
-/// Describes the flags used to begin a <see cref="CommandBuffer.Begin"/>.
+/// How a recording of a <see cref="CommandBuffer"/> will be submitted.
 /// </summary>
 [Flags]
 public enum CommandBufferBeginFlags
 {
     /// <summary>
-    /// No flags are set.
+    /// The recording can be submitted several times. The GPU must have completed a submission before the next one.
     /// </summary>
     None = 0,
+
     /// <summary>
-    /// Specifies that each recording of the command buffer will only be submitted once, and the command buffer will be reset and recorded again between each submission.
+    /// The recording is submitted once.
     /// </summary>
     OneTime = 1 << 0,
+
     /// <summary>
-    /// Indicates that a command buffer can be resubmitted to any queue of the same queue family while it is in the pending state, and recorded into multiple primary command buffers.
+    /// The recording can be submitted again while the GPU still executes it.
     /// </summary>
-    Simultaneous = 1 << 1,
+    Simultaneous = 1 << 1
 }

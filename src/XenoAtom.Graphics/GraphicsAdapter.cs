@@ -229,7 +229,7 @@ public sealed unsafe class GraphicsAdapter
             throw new GraphicsException($"The adapter `{DeviceName}` (Vulkan {ApiVersion}) cannot be used: Vulkan 1.3 and a queue for graphics and compute are required.");
         }
 
-        return new VkGraphicsDevice(this, options);
+        return new GraphicsDevice(this, options);
     }
 
     /// <inheritdoc />

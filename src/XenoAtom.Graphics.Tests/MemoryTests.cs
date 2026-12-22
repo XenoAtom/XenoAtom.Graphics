@@ -11,7 +11,7 @@ public class MemoryTests : GraphicsDeviceTestBase
 {
     private static readonly BufferDescription SmallBuffer = new(1000, BufferUsage.VertexBuffer);
 
-    private VkMemoryAllocator Allocator => ((VkGraphicsDevice)GD).MemoryAllocator;
+    private VkMemoryAllocator Allocator => GD.MemoryAllocator;
 
     [TestMethod]
     public void Dispose_ReturnsMemoryOfBuffersAndTextures()

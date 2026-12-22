@@ -3,7 +3,7 @@ using System;
 namespace XenoAtom.Graphics
 {
     /// <summary>
-    /// Describes a <see cref="Framebuffer"/>, for creation using a <see cref="ResourceFactory"/>.
+    /// Describes a <see cref="Framebuffer"/>, for creation using a <see cref="GraphicsDevice"/>.
     /// </summary>
     public struct FramebufferDescription : IEquatable<FramebufferDescription>
     {

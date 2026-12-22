@@ -114,12 +114,5 @@ namespace XenoAtom.Graphics
                 AlphaToCoverageEnabled.GetHashCode(),
                 HashHelper.Array(AttachmentStates));
         }
-
-        internal BlendStateDescription ShallowClone()
-        {
-            BlendStateDescription result = this;
-            result.AttachmentStates = Util.ShallowClone(result.AttachmentStates);
-            return result;
-        }
     }
 }
