@@ -12,6 +12,7 @@ XenoAtom.Graphics is a low-level graphics library for .NET powered by Vulkan 1.3
 - [Sharing textures and semaphores](#sharing-textures-and-semaphores)
 - [Debugging and measuring](#debugging-and-measuring)
 - [Limits](#limits)
+- [Migrating from the previous API](#migrating-from-the-previous-api)
 
 ## Getting started
 
@@ -91,9 +92,14 @@ A `GraphicsDevice` creates all the objects: buffers, textures, views, samplers, 
 
 For data that changes at each frame, prefer [transient data](#transient-data) to a dynamic buffer: there is nothing to size, to cycle or to wait for.
 
-**Updates.** `GraphicsDevice.UpdateBuffer` and `UpdateTexture` copy the data at once: the source can be reused after the call. The GPU makes the update before the next submission. The updates of a frame are sent together.
+**Updates.** `GraphicsDevice.UpdateBuffer` and `UpdateTexture` copy the data at once: the source can be reused after the call. The GPU makes the update before the next submission: the commands already submitted do not see it. The updates of a frame are sent together.
+
+> [!WARNING]
+> An update of a `Dynamic` or `Staging` resource writes its memory immediately, as `Map` does. The GPU may still be reading it for an earlier submission: wait for this submission before the update, or use another part of the buffer. `CommandBuffer.UpdateBuffer` and transient data do not have this problem.
 
 **Mapping.** `Map` gives the memory of a staging resource or of a dynamic buffer, and each `Map` needs its `Unmap`. It does not wait for the GPU: before a read, wait for the submission that writes the resource; before a write, wait for the ones that use it. The rows of a staging texture can have padding: read `MappedResource.RowPitch`.
+
+**Depth textures.** The copies and the updates of a format with a stencil transfer only its depth. A texel of `D24_UNorm_S8_UInt` is 4 bytes with the depth in the 24 low bits, and a texel of `D32_Float_S8_UInt` is one `float`.
 
 **Resource sets.** A `ResourceLayout` describes what a slot of a pipeline expects, and a `ResourceSet` holds the resources for it. A set does not change after its creation. Create the ones that you use again, and give the rest directly to `SetGraphicsResources` or `SetComputeResources`.
 
@@ -185,32 +191,59 @@ timeline.Wait(2, Timeout.InfiniteTimeSpan);
 A frame is an `Acquire`, one submission that renders to the framebuffer of the swapchain, and a `Present`:
 
 ```csharp
-using var swapchain = device.CreateSwapchain(new SwapchainDescription(SwapchainSource.CreateWin32(hwnd, NativeLibrary.GetMainProgramHandle()), width, height, PixelFormat.D32_Float_S8_UInt, true));
+var description = new SwapchainDescription(SwapchainSource.CreateWin32(hwnd, NativeLibrary.GetMainProgramHandle()), window.Width, window.Height, PixelFormat.D32_Float_S8_UInt, true);
+var swapchain = device.CreateSwapchain(description);
+var mustResize = false; // The window also sets it when its size changes
 
-while (isRunning)
+while (window.IsOpen)
 {
-    if (swapchain.Acquire() is not (SwapchainStatus.Success or SwapchainStatus.Suboptimal))
+    if (mustResize || swapchain.State == SwapchainState.NeedsResize)
     {
-        swapchain.Resize(width, height);
-        continue;
+        swapchain.Resize(window.Width, window.Height);
+        mustResize = false;
+        if (swapchain.State == SwapchainState.NeedsResize)
+        {
+            window.WaitForEvents(); // Minimized: there is nothing to draw
+            continue;
+        }
     }
 
-    commands.Begin();
-    commands.SetFramebuffer(swapchain.Framebuffer);
-    commands.ClearColorTarget(0, RgbaFloat.CornflowerBlue);
-    commands.End();
+    var status = swapchain.Acquire();
+    if (status is SwapchainStatus.Success or SwapchainStatus.Suboptimal)
+    {
+        commands.Begin();
+        commands.SetFramebuffer(swapchain.Framebuffer);
+        commands.ClearColorTarget(0, RgbaFloat.CornflowerBlue);
+        commands.End();
 
-    device.Submit(commands, swapchain);
-    swapchain.Present();
+        device.Submit(commands, swapchain);
+        status = swapchain.Present();
+    }
+
+    switch (status)
+    {
+        case SwapchainStatus.Suboptimal: // Shown, but not at the best size
+        case SwapchainStatus.OutOfDate: // Not shown
+            mustResize = true;
+            break;
+        case SwapchainStatus.SurfaceLost:
+            swapchain.Dispose();
+            swapchain = device.CreateSwapchain(description with { Width = window.Width, Height = window.Height });
+            break;
+    }
 }
+swapchain.Dispose();
 ```
 
+`Acquire` with a time limit can also return `Timeout`: try again later. `Resize` and `CreateSwapchain` throw a `GraphicsException` when the surface is lost during the call, or when the window does not exist any more.
+
 - `Framebuffer` is another one after each `Acquire`: read it for each frame. Pipelines are created with `OutputDescription`.
-- `State` says where the swapchain is. It is `NeedsResize` when it has no image, for example while the window is minimized (the size is 0).
+- `State` says where the swapchain is. It is `NeedsResize` when no image can be acquired, for example while the window is minimized (the size is 0). `Width`, `Height` and `ImageCount` are then still those of the last images.
 - Dispose the swapchain before the window. The disposal waits for the last frames and frees the window, even when command buffers have used the images. If `IsWindowInUse` is still true, after a failure or a lost device, dispose the device too before the window.
 - `Resize` to a size that is not empty, the first `Acquire` after a change of `SyncToVerticalBlank`, and the disposal end the use of the images: a recording that has used one is lost, and its next command throws. Begin a new one for each frame, and let no other thread record with these images during these calls.
 - On Windows, call the swapchain from the thread of the window. The driver can send messages to the window during these calls, which never end if this thread waits for the one that makes them.
-- `SwapchainSource` creates the surface of a Win32, Xlib or Wayland window. `CreateHeadless` gives a surface that nothing shows, for tests.
+- `SwapchainSource` creates the surface of a Win32, Xlib or Wayland window. `CreateHeadless` gives a surface that nothing shows, for tests. With Xlib, call `XInitThreads` before any other function of Xlib. The display and the window belong to you, and must live longer than the swapchain.
+- With `SyncToVerticalBlank`, each frame is shown and `Acquire` waits for the display. Without it, a new frame replaces the one that waits or is shown at once, with a possible tearing, when the system can.
 
 The device needs `GraphicsFeatures.Presentation` for these surfaces, which is enabled when the system has it. A swapchain written outside of the library does not need it.
 
@@ -480,8 +513,36 @@ using var manager = GraphicsManager.Create(options);
 - `GraphicsDevice.GetMemoryStatistics` gives the memory that the resources use, and the memory reserved from the driver.
 - The library throws a `GraphicsException` for a wrong use or a failure of the driver. A `GraphicsDeviceLostException` means that the GPU was reset or removed: dispose the device and all its objects, and create them again.
 
+**Other Vulkan code.** `GraphicsDevice.VulkanInfo` gives the native handles. Call the functions of the queue inside of `VulkanInfo.LockGraphicsQueue`, because Vulkan does not allow two threads to use it. `VulkanInfo.GetRestingImageLayout` is the layout of a texture between the submissions, in which native commands find it and must leave it. `CommandBuffer.Handle` lets them record in a command buffer of the library.
+
 ## Limits
 
 - There is one queue, which does the graphics, the compute, the copies and the presentation.
 - There is no conversion of YCbCr images: a format such as NV12 cannot be imported.
 - A dma-buf has one file descriptor for all its planes.
+- Vulkan says when a present is finished only with `VK_EXT_swapchain_maintenance1` or `VK_KHR_swapchain_maintenance1`. Without them, the library destroys the old images of a window when the queue has completed the work submitted until their replacement. This is the usual way, but Vulkan does not guarantee that it is enough.
+- There is no tessellation, no blending with two sources, and no ASTC compression.
+
+## Migrating from the previous API
+
+The versions up to 0.12 have the API of Veldrid. What changes without an error of the compiler:
+
+- **Features.** A device enables `GraphicsFeatures.Default`, and not all that the adapter has. Ask for the other ones.
+- **Views.** A `TextureView` with another format needs a texture created with `TextureUsage.MutableFormat`.
+- **Synchronization.** `Submit` returns a token instead of signaling a fence. There is no wait for any of several tokens: wait for each one, or signal a timeline semaphore.
+- **Lifetime.** There is no `DisposeWhenIdle`: `Dispose` never waits, and the resource lives as long as the GPU uses it.
+- **Layouts.** The library makes all the transitions. Native code finds a texture in the layout of `VulkanInfo.GetRestingImageLayout`.
+- **Windows.** The format of a surface is the one that the system prefers: create the pipelines with `Swapchain.OutputDescription`. With `SyncToVerticalBlank`, the presentation is strictly in order and never tears, even when a frame is late.
+- **Checks.** Many wrong uses that Vulkan left undefined now throw: textures of an invalid shape or usage, copies and draws out of a buffer, push constants out of the declared ranges, views and shaders that do not match.
+
+What is renamed or removed:
+
+| Before | Now |
+|---|---|
+| `Fence`, `ResetFence`, `WaitForFence` | `SubmissionToken`, or a timeline `GraphicsSemaphore` |
+| `SwapBuffers` | `Swapchain.Acquire`, `GraphicsDevice.Submit(commands, swapchain)` and `Swapchain.Present` |
+| `GetVkImageLayout` | `VulkanInfo.GetRestingImageLayout` |
+| `OutputDescription.ColorAttachments`, an array | a read-only span: the description never changes |
+| `BlendStateDescription.SingleOverrideBlend` and the others, fields | properties, which give a new value at each call |
+| `ShaderDescription.Debug` | removed: it had no effect |
+| the tessellation stages, `DualSourceBlend`, `TextureCompressionASTC` | removed: they were not complete |

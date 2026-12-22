@@ -27,14 +27,18 @@ using var device = manager.GetBestAdapter().CreateDevice();
 using var swapchain = device.CreateSwapchain(new SwapchainDescription(SwapchainSource.CreateWin32(hwnd, NativeLibrary.GetMainProgramHandle()), 1280, 720, null, true));
 using var commands = device.CreateCommandBuffer();
 
-swapchain.Acquire();
-commands.Begin();
-commands.SetFramebuffer(swapchain.Framebuffer);
-commands.ClearColorTarget(0, RgbaFloat.CornflowerBlue);
-commands.End();
-device.Submit(commands, swapchain);
-swapchain.Present();
+if (swapchain.Acquire() is SwapchainStatus.Success or SwapchainStatus.Suboptimal)
+{
+    commands.Begin();
+    commands.SetFramebuffer(swapchain.Framebuffer);
+    commands.ClearColorTarget(0, RgbaFloat.CornflowerBlue);
+    commands.End();
+    device.Submit(commands, swapchain);
+    swapchain.Present();
+}
 ```
+
+The [guide](https://github.com/XenoAtom/XenoAtom.Graphics/blob/main/doc/readme.md#swapchains) has the complete loop, for a window that is resized, minimized or lost.
 
 ## 📃 User Guide
 
