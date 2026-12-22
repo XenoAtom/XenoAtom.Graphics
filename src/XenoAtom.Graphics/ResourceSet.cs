@@ -23,9 +23,10 @@ public sealed unsafe class ResourceSet : GraphicsDeviceObject
     internal readonly ResourceLayout Layout;
     internal readonly VkDescriptorSet VkDescriptorSet;
 
-    // How the shaders use the resources. The writes are apart, because a command must declare its reads first.
-    internal readonly ResourceUse[] Reads;
-    internal readonly ResourceUse[] Writes;
+    // How the shaders use the resources: the reads, then the writes
+    private readonly ResourceUse[] _uses;
+    private readonly int _readCount;
+    private readonly int _useCount;
 
     internal ResourceSet(GraphicsDevice device, in ResourceSetDescription description) : base(device)
     {
@@ -33,8 +34,12 @@ public sealed unsafe class ResourceSet : GraphicsDeviceObject
         _resources = [.. description.BoundResources];
 
         var data = stackalloc DescriptorData[_resources.Length];
-        var uses = _resources.Length == 0 ? [] : new ResourceUse[_resources.Length];
-        var useCount = 0;
+        var maximumUseCount = 0;
+        foreach (var element in Layout.Elements)
+        {
+            if (element.Kind != ResourceKind.Sampler) maximumUseCount++;
+        }
+        _uses = maximumUseCount == 0 ? [] : new ResourceUse[maximumUseCount];
         for (var i = 0; i < _resources.Length; i++)
         {
             ref readonly var resource = ref _resources[i];
@@ -75,11 +80,15 @@ public sealed unsafe class ResourceSet : GraphicsDeviceObject
                 }
             }
 
-            AddUse(uses, ref useCount, use);
+            AddUse(_uses, ref _useCount, use);
         }
 
-        Reads = Array.FindAll(uses[..useCount], use => !use.Access.IsWrite);
-        Writes = Array.FindAll(uses[..useCount], use => use.Access.IsWrite);
+        for (var i = 0; i < _useCount; i++)
+        {
+            if (_uses[i].Access.IsWrite) continue;
+            (_uses[_readCount], _uses[i]) = (_uses[i], _uses[_readCount]);
+            _readCount++;
+        }
 
         // From here, only what destroys the set can fail
         Layout.AddReference();
@@ -97,6 +106,16 @@ public sealed unsafe class ResourceSet : GraphicsDeviceObject
         }
         Layout.UpdateSet(VkDescriptorSet, data);
     }
+
+    /// <summary>
+    /// Gets how the shaders use the resources that they only read. A command declares them before the <see cref="Writes"/>.
+    /// </summary>
+    internal ReadOnlySpan<ResourceUse> Reads => _uses.AsSpan(0, _readCount);
+
+    /// <summary>
+    /// Gets how the shaders use the resources that they write.
+    /// </summary>
+    internal ReadOnlySpan<ResourceUse> Writes => _uses.AsSpan(_readCount, _useCount - _readCount);
 
     internal uint GetOffset(int element) => _resources[element].Offset;
 

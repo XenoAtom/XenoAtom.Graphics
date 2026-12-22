@@ -378,10 +378,11 @@ public sealed unsafe partial class CommandBuffer
         UseSets(_graphics, isDraw: true, indirectBuffer);
         if (_isRendering && !_recording!.Resources.IsInPass)
         {
-            // Something needs a barrier: the targets are used by a new pass after it
+            // Something needs a barrier: the draw goes to a new pass after it, and what was declared before the break belongs to this pass too
             vkCmdEndRendering(_cb);
             _isRendering = false;
             UseAttachments();
+            UseSets(_graphics, isDraw: true, indirectBuffer);
         }
         if (!_isRendering) BeginPass();
 
@@ -466,9 +467,9 @@ public sealed unsafe partial class CommandBuffer
         }
     }
 
-    private static void Use(ResourceTracker resources, ResourceUse[] uses, bool isDraw)
+    private static void Use(ResourceTracker resources, ReadOnlySpan<ResourceUse> uses, bool isDraw)
     {
-        foreach (ref readonly var use in uses.AsSpan())
+        foreach (ref readonly var use in uses)
         {
             var access = isDraw ? use.Access : use.Access with { PassUse = PassUse.None };
             if (use.Image is null)
@@ -519,7 +520,8 @@ public sealed unsafe partial class CommandBuffer
 
     private void BeginPass()
     {
-        _recording!.FlushBarriers();
+        _recording!.Resources.PreparePass();
+        _recording.FlushBarriers();
 
         var framebuffer = _framebuffer!;
         var colorCount = framebuffer.ColorTargets.Length;

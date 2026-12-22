@@ -27,6 +27,11 @@ internal sealed class TrackedImage(int id, VkImage image, VkImageAspectFlags asp
     public readonly uint MipLevels = mipLevels;
     public readonly uint Layers = layers;
     public readonly VkImageLayout RestingLayout = restingLayout;
+
+    /// <summary>
+    /// True when the shaders can read the image in its resting layout.
+    /// </summary>
+    public bool IsRestingForShaders => RestingLayout is VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL or VK_IMAGE_LAYOUT_GENERAL;
 }
 
 internal readonly record struct SubresourceRange(uint BaseMipLevel, uint MipLevels, uint BaseLayer, uint Layers)
@@ -120,6 +125,25 @@ internal sealed unsafe class BarrierBatch
         _images[_imageCount++] = barrier;
     }
 
+    /// <summary>
+    /// Makes more commands wait for the transitions of an image that are not recorded yet.
+    /// </summary>
+    public void WidenImage(VkImage image, in SubresourceRange range, VkPipelineStageFlags2 destinationStages, VkAccessFlags2 destinationAccess)
+    {
+        foreach (ref var barrier in _images.AsSpan(0, _imageCount))
+        {
+            ref readonly var other = ref barrier.subresourceRange;
+            if (barrier.image != image
+                || other.baseMipLevel >= range.BaseMipLevel + range.MipLevels || range.BaseMipLevel >= other.baseMipLevel + other.levelCount
+                || other.baseArrayLayer >= range.BaseLayer + range.Layers || range.BaseLayer >= other.baseArrayLayer + other.layerCount)
+            {
+                continue;
+            }
+            barrier.dstStageMask |= destinationStages;
+            barrier.dstAccessMask |= destinationAccess;
+        }
+    }
+
     public void Clear()
     {
         _imageCount = 0;
@@ -164,6 +188,10 @@ internal sealed class ResourceTracker
     private const VkPipelineStageFlags2 AllCommands = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     private const VkAccessFlags2 AllAccess = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
 
+    // What can read a buffer in a pass. An image is nearly always read by the fragments only, and the vertices must not wait for the previous pass.
+    private const VkPipelineStageFlags2 DrawStages = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT
+                                                     | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+
     private struct Slot
     {
         public uint Generation;
@@ -183,6 +211,9 @@ internal sealed class ResourceTracker
         public VkImageLayout Layout;
         public bool IsModified;
 
+        // The batch of barriers with the last change of layout
+        public uint TransitionBatch;
+
         // The last pass whose draws used the resource, and how
         public PassUse PassUse;
         public uint Pass;
@@ -190,9 +221,11 @@ internal sealed class ResourceTracker
 
     private struct Entry
     {
+        public int Id;
         public GraphicsObject? Owner;
         public TrackedImage? Image;
         public bool IsReadByHost;
+        public bool IsInModified;
         public State State;
 
         // Rented, one state per subresource, once they are not all in the same state
@@ -203,6 +236,11 @@ internal sealed class ResourceTracker
     private Entry[] _entries = new Entry[32];
     private int _entryCount;
     private uint _generation = 1;
+
+    // The entries with something that the next pass may read
+    private int[] _modified = new int[32];
+    private int _modifiedCount;
+    private uint _batch = 1;
     private bool _isBoundaryRecorded;
     private bool _isBoundaryPending;
 
@@ -253,6 +291,7 @@ internal sealed class ResourceTracker
         {
             Barriers.AddMemory(sourceStages, sourceAccess, access.Stages, GetDestinationAccess(access));
         }
+        if (access.IsWrite) AddModified(ref entry);
     }
 
     /// <summary>
@@ -263,6 +302,7 @@ internal sealed class ResourceTracker
     public void UseImage(TrackedImage image, GraphicsObject? owner, in SubresourceRange range, in ResourceAccess access)
     {
         ref var entry = ref GetEntry(image.Id, owner, image);
+        if (image.IsRestingForShaders && (access.IsWrite || access.Layout != image.RestingLayout)) AddModified(ref entry);
         var isWhole = range.MipLevels == image.MipLevels && range.Layers == image.Layers;
         if (entry.Subresources is null)
         {
@@ -303,10 +343,55 @@ internal sealed class ResourceTracker
     }
 
     /// <summary>
+    /// Adds the barriers that make all the earlier writes visible to the draws of the next pass, once its targets and the resources of its first draw are declared. Without
+    /// it, the pass would have to end each time that a draw reads something else that was written before.
+    /// </summary>
+    public void PreparePass()
+    {
+        Debug.Assert(!IsInPass);
+        var remainingCount = 0;
+        for (var i = 0; i < _modifiedCount; i++)
+        {
+            var index = _modified[i];
+            ref var entry = ref _entries[index];
+            var isDone = true;
+            var image = entry.Image;
+            if (entry.IsReadByHost)
+            {
+                // A staging buffer
+            }
+            else if (entry.Subresources is not { } states)
+            {
+                isDone = PreparePass(ref entry.State, image, image is null ? default : new SubresourceRange(0, image.MipLevels, 0, image.Layers));
+            }
+            else
+            {
+                for (var mip = 0u; mip < image!.MipLevels; mip++)
+                {
+                    for (var layer = 0u; layer < image.Layers;)
+                    {
+                        var first = mip * image.Layers + layer;
+                        var layerCount = CountSameStates(states, first, image.Layers - layer);
+                        ref var state = ref states[first];
+                        isDone &= PreparePass(ref state, image, new SubresourceRange(mip, 1, layer, layerCount));
+                        states.AsSpan((int)first + 1, (int)layerCount - 1).Fill(state);
+                        layer += layerCount;
+                    }
+                }
+            }
+
+            entry.IsInModified = !isDone;
+            if (!isDone) _modified[remainingCount++] = index;
+        }
+        _modifiedCount = remainingCount;
+    }
+
+    /// <summary>
     /// Must be called when <see cref="Barriers"/> have been recorded.
     /// </summary>
     public void ClearBarriers()
     {
+        _batch++;
         Barriers.Clear();
         _isBoundaryRecorded |= _isBoundaryPending;
         _isBoundaryPending = false;
@@ -356,6 +441,8 @@ internal sealed class ResourceTracker
         }
 
         _entryCount = 0;
+        _modifiedCount = 0;
+        _batch++;
         if (++_generation == 0)
         {
             Array.Clear(_slots);
@@ -380,14 +467,78 @@ internal sealed class ResourceTracker
         if (_entryCount == _entries.Length) Array.Resize(ref _entries, _entryCount * 2);
         slot = new Slot { Generation = _generation, Index = _entryCount };
         ref var entry = ref _entries[_entryCount++];
-        entry = new Entry { Owner = owner, Image = image };
+        entry = new Entry { Id = id, Owner = owner, Image = image };
         if (image is not null) entry.State.Layout = image.RestingLayout;
         return ref entry;
+    }
+
+    private void AddModified(ref Entry entry)
+    {
+        if (entry.IsInModified) return;
+        entry.IsInModified = true;
+        if (_modifiedCount == _modified.Length) Array.Resize(ref _modified, _modifiedCount * 2);
+        _modified[_modifiedCount++] = _slots[entry.Id].Index;
+    }
+
+    // Returns false when the pass itself writes the resource: the next pass will have to see it
+    private bool PreparePass(ref State state, TrackedImage? image, in SubresourceRange range)
+    {
+        if (!state.IsModified) return true;
+        var isUsedByPass = state.Pass == Pass && state.PassUse != PassUse.None;
+        if (isUsedByPass && state.PassUse != PassUse.Read) return false;
+
+        var stages = image is null ? DrawStages : VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        if (image is not null && state.Layout != image.RestingLayout)
+        {
+            AddTransition(image, range, state.Layout, image.RestingLayout, state.WriteStages | state.ReadStages, state.WriteAccess, stages, VK_ACCESS_2_MEMORY_READ_BIT);
+            state.Layout = image.RestingLayout;
+            state.TransitionBatch = _batch;
+            state.WriteStages = stages;
+            state.WriteAccess = 0;
+            state.VisibleStages = stages;
+            state.ReadStages = stages;
+            Version++;
+            return true;
+        }
+
+        var newStages = stages & ~state.VisibleStages;
+        if (newStages == 0) return true;
+        state.VisibleStages |= newStages;
+        state.ReadStages |= newStages;
+        if (image is not null && state.TransitionBatch == _batch)
+        {
+            Barriers.WidenImage(image.Image, range, newStages, VK_ACCESS_2_MEMORY_READ_BIT);
+        }
+        else
+        {
+            Barriers.AddMemory(state.WriteStages, state.WriteAccess, newStages, VK_ACCESS_2_MEMORY_READ_BIT);
+        }
+        return true;
     }
 
     private void UseImage(ref State state, TrackedImage image, in SubresourceRange range, in ResourceAccess access)
     {
         var oldLayout = state.Layout;
+        if (state.TransitionBatch == _batch && oldLayout == access.Layout)
+        {
+            // The same command uses the image in another way: its transition is not recorded yet, and what is recorded with it cannot follow it
+            var isNewUse = access.IsWrite || (access.Stages & ~state.VisibleStages) != 0;
+            if (!isNewUse) return;
+
+            Barriers.WidenImage(image.Image, range, access.Stages, GetDestinationAccess(access));
+            state.WriteStages |= access.Stages;
+            state.WriteAccess |= access.Writes;
+            state.VisibleStages = state.WriteAccess != 0 ? 0 : state.VisibleStages | access.Stages;
+            state.ReadStages |= access.Stages;
+            if (access.PassUse != PassUse.None)
+            {
+                if (state.Pass != Pass || state.PassUse < access.PassUse) state.PassUse = access.PassUse;
+                state.Pass = Pass;
+            }
+            Version++;
+            return;
+        }
+
         if (!Update(ref state, access, out var sourceStages, out var sourceAccess)) return;
 
         if (oldLayout == access.Layout)
@@ -396,6 +547,7 @@ internal sealed class ResourceTracker
         }
         else
         {
+            state.TransitionBatch = _batch;
             AddTransition(image, range, oldLayout, access.Layout, sourceStages, sourceAccess, access.Stages, GetDestinationAccess(access));
         }
     }
@@ -531,5 +683,6 @@ internal sealed class ResourceTracker
 
     private static bool AreSame(in State left, in State right)
         => left.Layout == right.Layout && left.WriteStages == right.WriteStages && left.WriteAccess == right.WriteAccess && left.VisibleStages == right.VisibleStages
-           && left.ReadStages == right.ReadStages && left.IsModified == right.IsModified && left.PassUse == right.PassUse && left.Pass == right.Pass;
+           && left.ReadStages == right.ReadStages && left.IsModified == right.IsModified && left.PassUse == right.PassUse && left.Pass == right.Pass
+           && left.TransitionBatch == right.TransitionBatch;
 }

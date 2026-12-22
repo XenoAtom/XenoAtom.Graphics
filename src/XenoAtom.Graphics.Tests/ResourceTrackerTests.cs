@@ -197,6 +197,106 @@ public class ResourceTrackerTests
     }
 
     [TestMethod]
+    public void PreparePass_MakesAllTheEarlierWritesVisibleToTheDraws()
+    {
+        var rendered = CreateImage(10);
+        var image = CreateImage(11, mipLevels: 2);
+        for (var i = 0; i < 5; i++) _tracker.UseBuffer(i, null, ResourceAccess.CopyDestination);
+        _tracker.UseImage(rendered, null, OneSubresource, ResourceAccess.ColorAttachment);
+        _tracker.UseImage(image, null, OneSubresource, ResourceAccess.CopyDestination);
+        Record();
+        _tracker.BeginPass();
+        _tracker.EndPass();
+
+        _tracker.UseBuffer(0, null, DrawRead);
+        _tracker.PreparePass();
+        Assert.AreEqual(Transfer, _tracker.Barriers.SourceStages);
+        Assert.AreEqual(2, _tracker.Barriers.Images.Length);
+        Record();
+        _tracker.BeginPass();
+
+        for (var i = 0; i < 5; i++) _tracker.UseBuffer(i, null, DrawRead);
+        _tracker.UseBuffer(1, null, ResourceAccess.VertexInput);
+        _tracker.UseImage(rendered, null, OneSubresource, Sample);
+        _tracker.UseImage(image, null, new SubresourceRange(0, 2, 0, 1), Sample);
+        Assert.IsTrue(_tracker.IsInPass);
+        Assert.IsTrue(_tracker.Barriers.IsEmpty);
+        _tracker.EndPass();
+
+        // Nothing is left to do for the next pass, nor at the end
+        _tracker.PreparePass();
+        Assert.IsTrue(_tracker.Barriers.IsEmpty);
+        _tracker.Finish();
+        Assert.AreEqual(0, _tracker.Barriers.Images.Length);
+    }
+
+    [TestMethod]
+    public void PreparePass_LeavesWhatThePassItselfWrites()
+    {
+        var target = CreateImage();
+        _tracker.UseImage(target, null, OneSubresource, ResourceAccess.ColorAttachment);
+        _tracker.UseBuffer(0, null, DrawWrite);
+        _tracker.PreparePass();
+        Assert.AreEqual(1, _tracker.Barriers.Images.Length);
+        Assert.AreEqual(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, _tracker.Barriers.Images[0].newLayout);
+        Record();
+        _tracker.BeginPass();
+        _tracker.UseBuffer(0, null, DrawWrite);
+        Assert.IsTrue(_tracker.IsInPass);
+        _tracker.EndPass();
+
+        // The next pass can read it
+        _tracker.UseBuffer(2, null, DrawRead);
+        _tracker.PreparePass();
+        Assert.AreEqual(Fragment, _tracker.Barriers.SourceStages);
+        Assert.AreEqual(ShaderWrite, _tracker.Barriers.SourceAccess);
+    }
+
+    [TestMethod]
+    public void PreparePass_IgnoresTargetsThatNoShaderReads()
+    {
+        var target = new TrackedImage(1, default, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        _tracker.UseImage(target, null, OneSubresource, ResourceAccess.ColorAttachment);
+        Record();
+        _tracker.BeginPass();
+        _tracker.EndPass();
+        _tracker.PreparePass();
+        Assert.IsTrue(_tracker.Barriers.IsEmpty);
+    }
+
+    [TestMethod]
+    public void TwoUsesOfAnImageByOneCommand_ShareItsTransition()
+    {
+        // The barriers recorded together are not ordered between them: the second use cannot follow the first one
+        var image = CreateImage();
+        _tracker.UseImage(image, null, OneSubresource, ResourceAccess.CopyDestination);
+        Record();
+        _tracker.UseImage(image, null, OneSubresource, Sample);
+        _tracker.UseImage(image, null, OneSubresource, Sample with { Stages = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT });
+        Assert.IsFalse(_tracker.Barriers.HasMemoryBarrier);
+        Assert.AreEqual(1, _tracker.Barriers.Images.Length);
+        Assert.AreEqual(Transfer, _tracker.Barriers.Images[0].srcStageMask);
+        Assert.AreEqual(Fragment | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, _tracker.Barriers.Images[0].dstStageMask);
+        Record();
+
+        // A read and a write of a storage image
+        var storage = new TrackedImage(2, default, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, VK_IMAGE_LAYOUT_GENERAL);
+        _tracker.UseImage(storage, null, OneSubresource, ResourceAccess.CopyDestination);
+        Record();
+        _tracker.UseImage(storage, null, OneSubresource, ComputeRead with { Layout = VK_IMAGE_LAYOUT_GENERAL });
+        _tracker.UseImage(storage, null, OneSubresource, ComputeWrite with { Layout = VK_IMAGE_LAYOUT_GENERAL });
+        Assert.IsFalse(_tracker.Barriers.HasMemoryBarrier);
+        Assert.AreEqual(1, _tracker.Barriers.Images.Length);
+        Assert.AreEqual(ShaderWrite, _tracker.Barriers.Images[0].dstAccessMask & ShaderWrite);
+        Record();
+
+        // The write is not forgotten
+        _tracker.UseImage(storage, null, OneSubresource, ComputeRead with { Layout = VK_IMAGE_LAYOUT_GENERAL });
+        Assert.AreEqual(Compute, _tracker.Barriers.SourceStages);
+        Assert.AreEqual(ShaderWrite, _tracker.Barriers.SourceAccess);
+    }
+
+    [TestMethod]
     public void WrittenBuffer_IsVisibleToTheNextRecordings_AndToTheHostWhenItReadsIt()
     {
         _tracker.UseBuffer(0, null, ResourceAccess.CopyDestination);
