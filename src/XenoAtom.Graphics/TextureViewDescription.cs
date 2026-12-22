@@ -119,7 +119,7 @@ namespace XenoAtom.Graphics
         /// <returns>True if all elements are equal; false otherswise.</returns>
         public bool Equals(TextureViewDescription other)
         {
-            return Target.Equals(other.Target)
+            return ReferenceEquals(Target, other.Target)
                 && BaseMipLevel.Equals(other.BaseMipLevel)
                 && MipLevels.Equals(other.MipLevels)
                 && BaseArrayLayer.Equals(other.BaseArrayLayer)
@@ -134,7 +134,7 @@ namespace XenoAtom.Graphics
         public override int GetHashCode()
         {
             return HashHelper.Combine(
-                Target.GetHashCode(),
+                Target?.GetHashCode() ?? 0,
                 BaseMipLevel.GetHashCode(),
                 MipLevels.GetHashCode(),
                 BaseArrayLayer.GetHashCode(),

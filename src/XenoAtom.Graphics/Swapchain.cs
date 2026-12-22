@@ -69,18 +69,21 @@ public abstract class Swapchain : GraphicsDeviceObject
     public OutputDescription OutputDescription => _images?.Framebuffers[0].OutputDescription ?? throw new InvalidOperationException("The swapchain has no image.");
 
     /// <summary>
-    /// Gets the width of the images in texels, or 0 when there is none. It can be different from the one that was asked for.
+    /// Gets the width of the images in texels, or 0 before the first ones. It can be different from the one that was asked for.
     /// </summary>
+    /// <remarks>It does not change with a <see cref="Resize"/> to an empty size: see <see cref="State"/>.</remarks>
     public uint Width => _images?.Framebuffers[0].Width ?? 0;
 
     /// <summary>
-    /// Gets the height of the images in texels, or 0 when there is none. It can be different from the one that was asked for.
+    /// Gets the height of the images in texels, or 0 before the first ones. It can be different from the one that was asked for.
     /// </summary>
+    /// <remarks>It does not change with a <see cref="Resize"/> to an empty size: see <see cref="State"/>.</remarks>
     public uint Height => _images?.Framebuffers[0].Height ?? 0;
 
     /// <summary>
-    /// Gets the count of images.
+    /// Gets the count of images, or 0 before the first ones.
     /// </summary>
+    /// <remarks>It does not change with a <see cref="Resize"/> to an empty size: see <see cref="State"/>.</remarks>
     public int ImageCount => _images?.Images.Length ?? 0;
 
     /// <summary>
@@ -174,7 +177,7 @@ public abstract class Swapchain : GraphicsDeviceObject
     /// Replaces the images by new ones with another size. If an image is acquired, it is abandoned.
     /// </summary>
     /// <param name="width">The width that is asked for.</param>
-    /// <param name="height">The height that is asked for. When the size is empty, there is nothing to acquire until the next call.</param>
+    /// <param name="height">The height that is asked for. When the size is empty, the images stay but none can be acquired until the next call.</param>
     /// <remarks>
     /// <para>The command buffers that were recorded with the old images cannot be submitted any more.</para>
     /// <para>When it throws, there is no image to acquire until another call succeeds. If the acquired image could not be abandoned, it is still acquired.</para>

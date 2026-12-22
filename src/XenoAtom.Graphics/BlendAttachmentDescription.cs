@@ -112,7 +112,7 @@ namespace XenoAtom.Graphics
         /// Describes a blend attachment state in which the source completely overrides the destination.
         /// Settings:
         ///     BlendEnabled = true
-        ///     ColorWriteMask = null
+        ///     ColorWriteMask = ColorWriteMask.All
         ///     SourceColorFactor = BlendFactor.One
         ///     DestinationColorFactor = BlendFactor.Zero
         ///     ColorFunction = BlendFunction.Add
@@ -135,7 +135,7 @@ namespace XenoAtom.Graphics
         /// Describes a blend attachment state in which the source and destination are blended in an inverse relationship.
         /// Settings:
         ///     BlendEnabled = true
-        ///     ColorWriteMask = null
+        ///     ColorWriteMask = ColorWriteMask.All
         ///     SourceColorFactor = BlendFactor.SourceAlpha
         ///     DestinationColorFactor = BlendFactor.InverseSourceAlpha
         ///     ColorFunction = BlendFunction.Add
@@ -158,7 +158,7 @@ namespace XenoAtom.Graphics
         /// Describes a blend attachment state in which the source is added to the destination based on its alpha channel.
         /// Settings:
         ///     BlendEnabled = true
-        ///     ColorWriteMask = null
+        ///     ColorWriteMask = ColorWriteMask.All
         ///     SourceColorFactor = BlendFactor.SourceAlpha
         ///     DestinationColorFactor = BlendFactor.One
         ///     ColorFunction = BlendFunction.Add
@@ -181,7 +181,7 @@ namespace XenoAtom.Graphics
         /// Describes a blend attachment state in which blending is disabled.
         /// Settings:
         ///     BlendEnabled = false
-        ///     ColorWriteMask = null
+        ///     ColorWriteMask = ColorWriteMask.All
         ///     SourceColorFactor = BlendFactor.One
         ///     DestinationColorFactor = BlendFactor.Zero
         ///     ColorFunction = BlendFunction.Add

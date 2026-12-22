@@ -176,8 +176,7 @@ public class ExternalTextureTests : GraphicsDeviceTestBase
         var description = TextureDescription.Texture2D(16, 16, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget);
         var texture = CreateOpaque(description);
         var ordinary = GD.CreateTexture(description);
-        GD.VulkanInfo.GetVkImageCharacteristics(texture, out _, out var usage, out _);
-        Assert.AreEqual(0x10u, usage);
+        Assert.AreEqual(0x10u, (uint)texture.VkUsage);
 
         using var cb = GD.CreateCommandBuffer();
         cb.Begin();

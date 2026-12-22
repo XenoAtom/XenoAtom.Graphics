@@ -63,8 +63,8 @@ namespace XenoAtom.Graphics
         }
 
         /// <summary>
-        /// Describes the default rasterizer state, with clockwise backface culling, solid polygon filling, and both depth
-        /// clipping and scissor tests enabled.
+        /// Describes the default rasterizer state, with clockwise backface culling, solid polygon filling, depth
+        /// clipping, and no scissor test.
         /// Settings:
         ///     CullMode = FaceCullMode.Back
         ///     FillMode = PolygonFillMode.Solid
@@ -82,8 +82,8 @@ namespace XenoAtom.Graphics
         };
 
         /// <summary>
-        /// Describes a rasterizer state with no culling, solid polygon filling, and both depth
-        /// clipping and scissor tests enabled.
+        /// Describes a rasterizer state with no culling, solid polygon filling, depth
+        /// clipping, and no scissor test.
         /// Settings:
         ///     CullMode = FaceCullMode.None
         ///     FillMode = PolygonFillMode.Solid

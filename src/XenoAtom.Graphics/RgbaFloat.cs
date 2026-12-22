@@ -89,7 +89,7 @@ namespace XenoAtom.Graphics
         /// <summary>
         /// Magenta (1, 0, 1, 1)
         /// </summary>
-        public static RgbaFloat Magenta = new(1, 0, 1, 1);
+        public static readonly RgbaFloat Magenta = new(1, 0, 1, 1);
         /// <summary>
         /// White (1, 1, 1, 1)
         /// </summary>

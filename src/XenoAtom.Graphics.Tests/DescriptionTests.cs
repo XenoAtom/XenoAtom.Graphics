@@ -81,6 +81,31 @@ public class DescriptionTests : GraphicsDeviceTestBase
     }
 
     [TestMethod]
+    public void DefaultDescriptions_CanBeCompared()
+    {
+        Compare<TextureViewDescription>();
+        Compare<VertexElementDescription>();
+        Compare<VertexLayoutDescription>();
+        Compare<FramebufferAttachmentDescription>();
+        Compare<FramebufferDescription>();
+        Compare<ResourceLayoutElementDescription>();
+        Compare<ResourceLayoutDescription>();
+        Compare<ResourceSetDescription>();
+        Compare<ShaderSetDescription>();
+        Compare<BlendStateDescription>();
+        Compare<OutputDescription>();
+        Compare<SamplerDescription>();
+        Compare<TextureDescription>();
+        Compare<GraphicsPipelineDescription>();
+
+        static void Compare<T>() where T : struct, IEquatable<T>
+        {
+            Assert.IsTrue(default(T).Equals(default), typeof(T).Name);
+            Assert.AreEqual(default(T).GetHashCode(), default(T).GetHashCode());
+        }
+    }
+
+    [TestMethod]
     public void Textures_OfInvalidShapesOrUsages_AreRefused()
     {
         var texture = TextureDescription.Texture2D(8, 8, 1, 1, Color, TextureUsage.Sampled);
@@ -311,6 +336,25 @@ public class DescriptionTests : GraphicsDeviceTestBase
         Assert.Throws<ArgumentException>(() => SwapchainSource.CreateXlib(1, 0));
         Assert.Throws<ArgumentException>(() => SwapchainSource.CreateWayland(0, 1));
         Assert.Throws<ArgumentException>(() => SwapchainSource.CreateWayland(1, 0));
+    }
+
+    [TestMethod]
+    public void SpecializationConstant_HasNoUndefinedByte()
+    {
+        for (var i = 0; i < 100; i++)
+        {
+            FillStack();
+            Assert.AreEqual(1ul, new SpecializationConstant(0, true).Data);
+            FillStack();
+            Assert.AreEqual(0xFFFFul, new SpecializationConstant(0, ushort.MaxValue).Data);
+        }
+
+        static void FillStack()
+        {
+            Span<byte> bytes = stackalloc byte[1024];
+            bytes.Fill(0xCD);
+            GC.KeepAlive(bytes[^1]);
+        }
     }
 
     private void CreatePipeline(VertexLayoutDescription vertexLayout)

@@ -37,7 +37,6 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
     <PackageReference Include="XenoAtom.Allocators" />
-    <PackageReference Include="XenoAtom.Collections" />
     <PackageReference Include="XenoAtom.Interop" />
     <PackageReference Include="XenoAtom.Interop.vulkan" PrivateAssets="contentfiles;analyzers;build;compile" />
   </ItemGroup>

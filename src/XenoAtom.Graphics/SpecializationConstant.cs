@@ -94,7 +94,8 @@ namespace XenoAtom.Graphics
 
         internal static unsafe ulong Store<T>(T value)
         {
-            ulong ret;
+            // The size of the constant can be larger than the one of the value: a boolean has 4 bytes
+            ulong ret = 0;
             Unsafe.Write(&ret, value);
             return ret;
         }

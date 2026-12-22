@@ -57,7 +57,7 @@ namespace XenoAtom.Graphics
         /// <returns>True if all elements are equal; false otherswise.</returns>
         public bool Equals(VertexElementDescription other)
         {
-            return Name.Equals(other.Name)
+            return Name == other.Name
                 && Format == other.Format
                 && Offset == other.Offset;
         }
@@ -69,7 +69,7 @@ namespace XenoAtom.Graphics
         public override int GetHashCode()
         {
             return HashHelper.Combine(
-                Name.GetHashCode(),
+                Name?.GetHashCode() ?? 0,
                 (int)Format,
                 (int)Offset);
         }

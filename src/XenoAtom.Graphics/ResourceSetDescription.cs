@@ -31,5 +31,5 @@ public struct ResourceSetDescription(ResourceLayout layout, params BindableResou
     public override readonly bool Equals(object? obj) => obj is ResourceSetDescription other && Equals(other);
 
     /// <inheritdoc />
-    public override readonly int GetHashCode() => HashHelper.Combine(Layout.GetHashCode(), HashHelper.Array(BoundResources));
+    public override readonly int GetHashCode() => HashHelper.Combine(Layout?.GetHashCode() ?? 0, HashHelper.Array(BoundResources));
 }

@@ -15,7 +15,7 @@ namespace XenoAtom.Graphics
         /// <summary>
         /// Constructs a new <see cref="OutputAttachmentDescription"/>.
         /// </summary>
-        /// <param name="format">THe format of the <see cref="Texture"/> attachment.</param>
+        /// <param name="format">The format of the <see cref="Texture"/> attachment.</param>
         public OutputAttachmentDescription(PixelFormat format)
         {
             Format = format;

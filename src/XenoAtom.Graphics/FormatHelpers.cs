@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 
 namespace XenoAtom.Graphics
 {
@@ -227,29 +226,9 @@ namespace XenoAtom.Graphics
                 case PixelFormat.R8_SNorm:
                 case PixelFormat.R8_SInt:
                     return PixelFormat.R8_UNorm;
-                case PixelFormat.BC1_Rgba_UNorm:
-                case PixelFormat.BC1_Rgba_UNorm_SRgb:
-                case PixelFormat.BC1_Rgb_UNorm:
-                case PixelFormat.BC1_Rgb_UNorm_SRgb:
-                    return PixelFormat.BC1_Rgba_UNorm;
-                case PixelFormat.BC2_UNorm:
-                case PixelFormat.BC2_UNorm_SRgb:
-                    return PixelFormat.BC2_UNorm;
-                case PixelFormat.BC3_UNorm:
-                case PixelFormat.BC3_UNorm_SRgb:
-                    return PixelFormat.BC3_UNorm;
-                case PixelFormat.BC4_UNorm:
-                case PixelFormat.BC4_SNorm:
-                    return PixelFormat.BC4_UNorm;
-                case PixelFormat.BC5_UNorm:
-                case PixelFormat.BC5_SNorm:
-                    return PixelFormat.BC5_UNorm;
                 case PixelFormat.B8_G8_R8_A8_UNorm:
                 case PixelFormat.B8_G8_R8_A8_UNorm_SRgb:
                     return PixelFormat.B8_G8_R8_A8_UNorm;
-                case PixelFormat.BC7_UNorm:
-                case PixelFormat.BC7_UNorm_SRgb:
-                    return PixelFormat.BC7_UNorm;
                 default:
                     return format;
             }

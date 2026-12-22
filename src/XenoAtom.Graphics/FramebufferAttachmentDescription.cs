@@ -76,7 +76,7 @@ namespace XenoAtom.Graphics
         /// <returns>True if all elements and all array elements are equal; false otherswise.</returns>
         public bool Equals(FramebufferAttachmentDescription other)
         {
-            return Target.Equals(other.Target) && ArrayLayer.Equals(other.ArrayLayer) && MipLevel.Equals(other.MipLevel);
+            return ReferenceEquals(Target, other.Target) && ArrayLayer.Equals(other.ArrayLayer) && MipLevel.Equals(other.MipLevel);
         }
 
         /// <summary>
@@ -85,7 +85,7 @@ namespace XenoAtom.Graphics
         /// <returns>A 32-bit signed integer that is the hash code for this instance.</returns>
         public override int GetHashCode()
         {
-            return HashHelper.Combine(Target.GetHashCode(), ArrayLayer.GetHashCode(), MipLevel.GetHashCode());
+            return HashHelper.Combine(Target?.GetHashCode() ?? 0, ArrayLayer.GetHashCode(), MipLevel.GetHashCode());
         }
     }
 }

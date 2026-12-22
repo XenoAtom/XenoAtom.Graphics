@@ -18,7 +18,7 @@ public enum SwapchainState
     /// <summary>The commands of the image are submitted. It can be presented.</summary>
     Submitted,
 
-    /// <summary>There is no image to acquire until a <see cref="Swapchain.Resize"/> that succeeds: the last one failed, or the size is empty.</summary>
+    /// <summary>No image can be acquired until a <see cref="Swapchain.Resize"/> that succeeds: the last one failed, or the size is empty.</summary>
     NeedsResize,
 
     /// <summary>The swapchain can only be disposed.</summary>

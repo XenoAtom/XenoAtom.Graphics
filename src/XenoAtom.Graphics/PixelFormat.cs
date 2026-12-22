@@ -41,11 +41,17 @@
         /// A depth-stencil format where the depth is stored in a 24-bit unsigned normalized integer, and the stencil is stored
         /// in an 8-bit unsigned integer.
         /// </summary>
+        /// <remarks>
+        /// The copies and the updates have only the depth, never the stencil. In the memory that the CPU reads or writes, a texel has 4 bytes: the depth is in the 24 low bits, and the 8 high bits are undefined.
+        /// </remarks>
         D24_UNorm_S8_UInt,
         /// <summary>
         /// A depth-stencil format where the depth is stored in a 32-bit signed floating-point value, and the stencil is stored
         /// in an 8-bit unsigned integer.
         /// </summary>
+        /// <remarks>
+        /// The copies and the updates have only the depth, never the stencil. In the memory that the CPU reads or writes, a texel has 4 bytes: a <see cref="float"/>.
+        /// </remarks>
         D32_Float_S8_UInt,
         /// <summary>
         /// RGBA component order. Each component is a 32-bit unsigned integer.

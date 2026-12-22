@@ -741,4 +741,19 @@ public class SubmissionTests : GraphicsDeviceTestBase
         }
         Assert.IsTrue(submission.Wait(TimeSpan.FromSeconds(10)));
     }
+
+    [TestMethod]
+    public void RestingImageLayout_IsTheOneOfTheUsage()
+    {
+        var description = TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Sampled);
+        var sampled = GD.CreateTexture(description);
+        var storage = GD.CreateTexture(description with { Usage = TextureUsage.Storage });
+        Assert.AreEqual((uint)vulkan.VkImageLayout.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, GD.VulkanInfo.GetRestingImageLayout(sampled));
+        Assert.AreEqual((uint)vulkan.VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, GD.VulkanInfo.GetRestingImageLayout(storage));
+
+        var staging = GD.CreateTexture(description with { Usage = TextureUsage.Staging });
+        Assert.Throws<ArgumentException>(() => GD.VulkanInfo.GetRestingImageLayout(staging));
+        using var otherDevice = GD.Adapter.CreateDevice();
+        Assert.Throws<GraphicsException>(() => otherDevice.VulkanInfo.GetRestingImageLayout(sampled));
+    }
 }
