@@ -109,9 +109,9 @@ namespace XenoAtom.Graphics
         }
 
         /// <summary>
-        /// Describes a blend attachment state in which the source completely overrides the destination.
+        /// Describes a blend attachment state in which the source completely overrides the destination, without blending: it is valid for all the formats.
         /// Settings:
-        ///     BlendEnabled = true
+        ///     BlendEnabled = false
         ///     ColorWriteMask = ColorWriteMask.All
         ///     SourceColorFactor = BlendFactor.One
         ///     DestinationColorFactor = BlendFactor.Zero
@@ -122,7 +122,7 @@ namespace XenoAtom.Graphics
         /// </summary>
         public static readonly BlendAttachmentDescription OverrideBlend = new()
         {
-            BlendEnabled = true,
+            BlendEnabled = false,
             SourceColorFactor = BlendFactor.One,
             DestinationColorFactor = BlendFactor.Zero,
             ColorFunction = BlendFunction.Add,
@@ -174,29 +174,6 @@ namespace XenoAtom.Graphics
             ColorFunction = BlendFunction.Add,
             SourceAlphaFactor = BlendFactor.SourceAlpha,
             DestinationAlphaFactor = BlendFactor.One,
-            AlphaFunction = BlendFunction.Add,
-        };
-
-        /// <summary>
-        /// Describes a blend attachment state in which blending is disabled.
-        /// Settings:
-        ///     BlendEnabled = false
-        ///     ColorWriteMask = ColorWriteMask.All
-        ///     SourceColorFactor = BlendFactor.One
-        ///     DestinationColorFactor = BlendFactor.Zero
-        ///     ColorFunction = BlendFunction.Add
-        ///     SourceAlphaFactor = BlendFactor.One
-        ///     DestinationAlphaFactor = BlendFactor.Zero
-        ///     AlphaFunction = BlendFunction.Add
-        /// </summary>
-        public static readonly BlendAttachmentDescription Disabled = new()
-        {
-            BlendEnabled = false,
-            SourceColorFactor = BlendFactor.One,
-            DestinationColorFactor = BlendFactor.Zero,
-            ColorFunction = BlendFunction.Add,
-            SourceAlphaFactor = BlendFactor.One,
-            DestinationAlphaFactor = BlendFactor.Zero,
             AlphaFunction = BlendFunction.Add,
         };
     }

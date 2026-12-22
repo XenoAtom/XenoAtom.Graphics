@@ -52,7 +52,7 @@ namespace XenoAtom.Graphics
         }
 
         /// <summary>
-        /// Describes a blend state in which a single color target is blended with <see cref="BlendAttachmentDescription.OverrideBlend"/>.
+        /// Describes a blend state in which a single color target is overridden, without blending: see <see cref="BlendAttachmentDescription.OverrideBlend"/>.
         /// </summary>
         /// <remarks>It has a new array at each call: read it once for several pipelines.</remarks>
         public static BlendStateDescription SingleOverrideBlend => new(default, BlendAttachmentDescription.OverrideBlend);
@@ -68,12 +68,6 @@ namespace XenoAtom.Graphics
         /// </summary>
         /// <remarks>It has a new array at each call: read it once for several pipelines.</remarks>
         public static BlendStateDescription SingleAdditiveBlend => new(default, BlendAttachmentDescription.AdditiveBlend);
-
-        /// <summary>
-        /// Describes a blend state in which a single color target is blended with <see cref="BlendAttachmentDescription.Disabled"/>.
-        /// </summary>
-        /// <remarks>It has a new array at each call: read it once for several pipelines.</remarks>
-        public static BlendStateDescription SingleDisabled => new(default, BlendAttachmentDescription.Disabled);
 
         /// <summary>
         /// Describes an empty blend state in which no color targets are used.

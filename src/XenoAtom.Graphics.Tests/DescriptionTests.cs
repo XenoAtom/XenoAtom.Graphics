@@ -282,7 +282,7 @@ public class DescriptionTests : GraphicsDeviceTestBase
         Assert.Throws<GraphicsException>(() => GD.CreateComputePipeline(new ComputePipelineDescription(shaders[0], Array.Empty<ResourceLayout>())));
 
         void AssertRefused(params Shader[] shaders) => Assert.Throws<GraphicsException>(() => GD.CreateGraphicsPipeline(new GraphicsPipelineDescription(
-            BlendStateDescription.SingleDisabled, DepthStencilStateDescription.Disabled, RasterizerStateDescription.CullNone, PrimitiveTopology.TriangleList,
+            BlendStateDescription.SingleOverrideBlend, DepthStencilStateDescription.Disabled, RasterizerStateDescription.CullNone, PrimitiveTopology.TriangleList,
             new ShaderSetDescription([], shaders), Array.Empty<ResourceLayout>(), new OutputDescription(null, new OutputAttachmentDescription(PixelFormat.R32_G32_B32_A32_UInt)))));
     }
 
@@ -363,7 +363,7 @@ public class DescriptionTests : GraphicsDeviceTestBase
             new ResourceLayoutElementDescription("InfoBuffer", ResourceKind.UniformBuffer, ShaderStages.Vertex),
             new ResourceLayoutElementDescription("Ortho", ResourceKind.UniformBuffer, ShaderStages.Vertex)));
         GD.CreateGraphicsPipeline(new GraphicsPipelineDescription(
-            BlendStateDescription.SingleDisabled, DepthStencilStateDescription.Disabled, RasterizerStateDescription.CullNone, PrimitiveTopology.PointList,
+            BlendStateDescription.SingleOverrideBlend, DepthStencilStateDescription.Disabled, RasterizerStateDescription.CullNone, PrimitiveTopology.PointList,
             new ShaderSetDescription([vertexLayout], TestShaders.LoadVertexFragment(GD, "UIntVertexAttribs")), layout, new OutputDescription(null, new OutputAttachmentDescription(Color))));
     }
 

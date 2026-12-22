@@ -490,7 +490,7 @@ public class ValidationTests : GraphicsDeviceTestBase
     [TestMethod]
     public void BlendPresets_CannotBeChanged()
     {
-        BlendStateDescription.SingleAdditiveBlend.AttachmentStates[0] = BlendAttachmentDescription.Disabled;
+        BlendStateDescription.SingleAdditiveBlend.AttachmentStates[0] = BlendAttachmentDescription.OverrideBlend;
         Assert.AreEqual(BlendAttachmentDescription.AdditiveBlend, BlendStateDescription.SingleAdditiveBlend.AttachmentStates[0]);
     }
 }

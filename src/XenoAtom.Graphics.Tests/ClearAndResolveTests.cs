@@ -21,7 +21,7 @@ public class ClearAndResolveTests : GraphicsDeviceTestBase
         var target = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R32_G32_B32_A32_UInt, TextureUsage.RenderTarget));
         var framebuffer = GD.CreateFramebuffer(new FramebufferDescription(null, target));
         var pipeline = GD.CreateGraphicsPipeline(new GraphicsPipelineDescription(
-            BlendStateDescription.SingleDisabled, DepthStencilStateDescription.Disabled, RasterizerStateDescription.CullNone, PrimitiveTopology.TriangleList,
+            BlendStateDescription.SingleOverrideBlend, DepthStencilStateDescription.Disabled, RasterizerStateDescription.CullNone, PrimitiveTopology.TriangleList,
             new ShaderSetDescription([], TestShaders.LoadVertexFragment(GD, "FullScreenUInt")), [], framebuffer.OutputDescription));
 
         using var cb = GD.CreateCommandBuffer();

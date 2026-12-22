@@ -544,5 +544,6 @@ What is renamed or removed:
 | `GetVkImageLayout` | `VulkanInfo.GetRestingImageLayout` |
 | `OutputDescription.ColorAttachments`, an array | a read-only span: the description never changes |
 | `BlendStateDescription.SingleOverrideBlend` and the others, fields | properties, which give a new value at each call |
+| `BlendAttachmentDescription.Disabled`, `BlendStateDescription.SingleDisabled` | `OverrideBlend`, `SingleOverrideBlend`: they give the same result, and no longer enable the blending |
 | `ShaderDescription.Debug` | removed: it had no effect |
 | the tessellation stages, `DualSourceBlend`, `TextureCompressionASTC` | removed: they were not complete |
