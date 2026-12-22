@@ -1,3 +1,453 @@
 # XenoAtom.Graphics User Guide
 
-I don't know If I will ever have time to create some documentation about this project, but the original Veldrid project has some really good documentation that you can check out [here](https://veldrid.dev/).
+XenoAtom.Graphics is a low-level graphics library for .NET powered by Vulkan 1.3. You create resources and pipelines, record commands and submit them. The library does the parts of Vulkan that are easy to get wrong: memory, descriptors, layouts, barriers, and the lifetime of what the GPU still uses.
+
+- [Getting started](#getting-started)
+- [Adapters, devices and features](#adapters-devices-and-features)
+- [Resources and lifetime](#resources-and-lifetime)
+- [Commands and submissions](#commands-and-submissions)
+- [Synchronization](#synchronization)
+- [Swapchains](#swapchains)
+- [Writing a swapchain](#writing-a-swapchain)
+- [Sharing textures and semaphores](#sharing-textures-and-semaphores)
+- [Debugging and measuring](#debugging-and-measuring)
+- [Limits](#limits)
+
+## Getting started
+
+You need .NET 11 and a driver for Vulkan 1.3. A software driver such as Lavapipe is enough. No window system is needed.
+
+```console
+$ dotnet add package XenoAtom.Graphics
+```
+
+The shaders are given in SPIR-V. The package [XenoAtom.ShaderCompiler.Build](https://github.com/XenoAtom/XenoAtom.ShaderCompiler) compiles the GLSL or HLSL files of a project during its build, and gives their bytes to the C# code.
+
+This program renders a color to a texture and reads it back:
+
+```csharp
+using var manager = GraphicsManager.Create();
+using var device = manager.GetBestAdapter().CreateDevice();
+
+var description = TextureDescription.Texture2D(256, 256, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget);
+using var target = device.CreateTexture(description);
+using var staging = device.CreateTexture(description with { Usage = TextureUsage.Staging });
+using var framebuffer = device.CreateFramebuffer(new FramebufferDescription(null, target));
+
+using var commands = device.CreateCommandBuffer();
+commands.Begin();
+commands.SetFramebuffer(framebuffer);
+commands.ClearColorTarget(0, RgbaFloat.Red);
+commands.CopyTexture(target, staging);
+commands.End();
+
+device.Submit(commands).Wait();
+
+var texels = device.Map<int>(staging, MapMode.Read);
+Console.WriteLine($"{texels[0]:x8}"); // ff0000ff
+device.Unmap(staging);
+```
+
+[VkCube](../src/VkCube/HelloCube.cs) is a complete application with a window, shaders and a depth buffer.
+
+## Adapters, devices and features
+
+`GraphicsManager` owns the Vulkan instance and lists the adapters. `GetBestAdapter` prefers a discrete GPU. An application that must use a given GPU finds it by its identity:
+
+| Method | To find |
+|---|---|
+| `TryGetAdapterByUuid` | the device of another process or API, by its `DeviceUuid` |
+| `TryGetAdapterByLuid` | the device of a Direct3D adapter on Windows |
+| `TryGetAdapterByDrmNode` | the device of a file such as `/dev/dri/renderD128` on Linux, by the numbers in `st_rdev` |
+
+A device enables all the features of `GraphicsFeatures.Default` that the adapter supports. State what you cannot work without, so that the creation fails with a clear message, and test the rest with `GraphicsDevice.Features`:
+
+```csharp
+using var device = adapter.CreateDevice(new GraphicsDeviceOptions
+{
+    RequiredFeatures = GraphicsFeatures.IndependentBlend | GraphicsFeatures.MultiDrawIndirect,
+    OptionalFeatures = GraphicsFeatures.Default | GraphicsFeatures.RobustBufferAccess,
+});
+var canUseBC = (device.Features & GraphicsFeatures.TextureCompressionBC) != 0;
+```
+
+`RequiredExtensions` and `OptionalExtensions` enable Vulkan extensions that the library does not know, for code that uses `GraphicsDevice.VulkanInfo` to call Vulkan itself.
+
+To start faster, store `GraphicsDevice.GetPipelineCacheData` when the application ends, and give it to `GraphicsDeviceOptions.PipelineCacheData` the next time.
+
+## Resources and lifetime
+
+A `GraphicsDevice` creates all the objects: buffers, textures, views, samplers, shaders, layouts, resource sets, framebuffers, pipelines, command buffers, semaphores and swapchains.
+
+**Disposal.** Dispose an object as soon as *your* code does not need it any more, without waiting for the GPU. A command buffer, a pending submission or another object that uses it keeps the native resource alive. Dispose the device last, then the manager.
+
+**Buffers.** `BufferUsage` says how a buffer is used, and where its memory is:
+
+| Usage | Memory | Write it with |
+|---|---|---|
+| By default | the GPU | `GraphicsDevice.UpdateBuffer`, `CommandBuffer.UpdateBuffer`, shaders |
+| `Dynamic` | visible by the CPU, on the GPU when possible | the same, or `Map` |
+| `Staging` | the CPU | `Map`, `UpdateBuffer`, `CommandBuffer.CopyBuffer` |
+
+For data that changes at each frame, prefer [transient data](#transient-data) to a dynamic buffer: there is nothing to size, to cycle or to wait for.
+
+**Updates.** `GraphicsDevice.UpdateBuffer` and `UpdateTexture` copy the data at once: the source can be reused after the call. The GPU makes the update before the next submission. The updates of a frame are sent together.
+
+**Mapping.** `Map` gives the memory of a staging resource or of a dynamic buffer, and each `Map` needs its `Unmap`. It does not wait for the GPU: before a read, wait for the submission that writes the resource; before a write, wait for the ones that use it. The rows of a staging texture can have padding: read `MappedResource.RowPitch`.
+
+**Resource sets.** A `ResourceLayout` describes what a slot of a pipeline expects, and a `ResourceSet` holds the resources for it. A set does not change after its creation. Create the ones that you use again, and give the rest directly to `SetGraphicsResources` or `SetComputeResources`.
+
+```csharp
+using var layout = device.CreateResourceLayout(new ResourceLayoutDescription(
+    new ResourceLayoutElementDescription("Texture", ResourceKind.TextureReadOnly, ShaderStages.Fragment),
+    new ResourceLayoutElementDescription("Sampler", ResourceKind.Sampler, ShaderStages.Fragment)));
+using var set = device.CreateResourceSet(new ResourceSetDescription(layout, texture, device.LinearSampler));
+```
+
+**Threads.** All the members of the manager, the adapters and the device can be called from any thread, except the disposal of the device and of the manager. One thread at a time can use a command buffer or a swapchain.
+
+## Commands and submissions
+
+A `CommandBuffer` records between `Begin` and `End`. As soon as the recording is submitted, the next one can begin: the same object serves all the frames, and it does not allocate managed memory once it has reached its size.
+
+```csharp
+commands.Begin();
+commands.SetFramebuffer(framebuffer);
+commands.SetFullViewports();
+commands.ClearColorTarget(0, RgbaFloat.Black);
+commands.SetPipeline(pipeline);
+commands.SetGraphicsResourceSet(0, materials);
+commands.SetVertexBuffer(0, vertices);
+commands.SetIndexBuffer(indices, IndexFormat.UInt16);
+commands.DrawIndexed(36);
+commands.End();
+
+SubmissionToken token = device.Submit(commands);
+```
+
+There is no render pass to begin or to end. The library begins one at the first draw to a framebuffer, and ends it when a command needs it. Keep the draws to one framebuffer together, and put the copies, the updates and the dispatches before them: each one between two draws splits the pass.
+
+To record with several threads, give each thread a command buffer and submit them together: they execute in the order of the submission.
+
+The flags of `Begin` say how a recording is submitted: once (`OneTime`), again when the GPU has completed it (`None`), or again while the GPU still executes it (`Simultaneous`).
+
+`Submit` returns a `SubmissionToken`, which costs nothing to keep. `IsCompleted` and `Wait` say when the GPU has completed the submission. The device releases what the completed submissions used at each new submission. An application that stops submitting for some time can call `Refresh`.
+
+### Transient data
+
+`WriteTransient` and `AllocateTransient` give memory that lives as long as the recording. The GPU reads it without a copy:
+
+```csharp
+commands.SetPipeline(pipeline);
+commands.SetGraphicsResources(0, commands.WriteTransient(worldViewProjection), texture, device.LinearSampler);
+
+var range = commands.AllocateTransient(6 * 16, out Span<byte> bytes);
+MemoryMarshal.Cast<byte, Vector4>(bytes).Fill(Vector4.One);
+commands.SetVertexBuffer(0, range);
+commands.Draw(6);
+```
+
+A range is valid only in the recording that allocated it, which is checked.
+
+## Synchronization
+
+The commands see all that the previous ones wrote, in the same command buffer and in those submitted before. The library follows the use of each resource, and records the barriers and the layout transitions with the precise stages. There is no API for them, with one exception.
+
+> [!IMPORTANT]
+> The draws to the same framebuffer are not ordered between them when their shaders write the same storage buffer or storage texture. Call `CommandBuffer.InsertStorageBarrier` between two draws when the second one needs what the first one wrote. It is not needed between dispatches, nor between a dispatch and a draw.
+
+The submissions of a device execute in their order. A `GraphicsSemaphore` is only for the outside: another device, API or process, or a display.
+
+- A **timeline** semaphore has a value that increases. The GPU and the CPU can both signal it and wait for it.
+- A **binary** semaphore has one signal for one wait.
+
+`SubmitDescription` gives the semaphores to a submission:
+
+```csharp
+using var timeline = device.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
+
+device.Submit(new SubmitDescription
+{
+    CommandBuffers = [commands],
+    WaitSemaphores = [new SemaphoreOperation(timeline, 1)],
+    SignalSemaphores = [new SemaphoreOperation(timeline, 2)],
+});
+
+timeline.Signal(1); // The GPU was waiting for the CPU
+timeline.Wait(2, Timeout.InfiniteTimeSpan);
+```
+
+> [!WARNING]
+> A submission that waits for a timeline value blocks the ones that follow it, `WaitForIdle` and the disposal of the device, until something signals the value.
+
+## Swapchains
+
+A frame is an `Acquire`, one submission that renders to the framebuffer of the swapchain, and a `Present`:
+
+```csharp
+using var swapchain = device.CreateSwapchain(new SwapchainDescription(SwapchainSource.CreateWin32(hwnd, 0), width, height, PixelFormat.D32_Float_S8_UInt, true));
+
+while (isRunning)
+{
+    if (swapchain.Acquire() is not (SwapchainStatus.Success or SwapchainStatus.Suboptimal))
+    {
+        swapchain.Resize(width, height);
+        continue;
+    }
+
+    commands.Begin();
+    commands.SetFramebuffer(swapchain.Framebuffer);
+    commands.ClearColorTarget(0, RgbaFloat.CornflowerBlue);
+    commands.End();
+
+    device.Submit(commands, swapchain);
+    swapchain.Present();
+}
+```
+
+- `Framebuffer` is another one after each `Acquire`: read it for each frame. Pipelines are created with `OutputDescription`.
+- `State` says where the swapchain is. It is `NeedsResize` when it has no image, for example while the window is minimized (the size is 0).
+- `SwapchainSource` creates the surface of a Win32, Xlib or Wayland window. `CreateHeadless` gives a surface that nothing shows, for tests.
+
+The device needs `GraphicsFeatures.Presentation` for these surfaces, which is enabled when the system has it. A swapchain written outside of the library does not need it.
+
+## Writing a swapchain
+
+`Swapchain` is an abstract class. Derive from it to present to something that Vulkan does not know: a compositor of your own, a display, a video encoder, a memory that another process reads. The code that renders does not see the difference.
+
+The base class checks the order of the calls, creates the framebuffers and the depth texture, transfers the images between the device and the target, orders the submission with the semaphores, and keeps the images alive while something uses them. The derived class says which image is free, and gives it to the target:
+
+| Method | Role |
+|---|---|
+| `ResizeCore` | Creates the images and gives them to `SetImages` |
+| `AcquireCore` | Finds a free image, and the semaphore to wait for if the target may still read it |
+| `GetPresentSemaphore` | Optional: the semaphore that the frame signals for the target |
+| `RecordPresentCore` | Optional: commands after the ones of the frame, for example a copy |
+| `PresentCore` | Gives the image to the target |
+| `CancelAcquireCore` | Optional: takes back an image that is not presented |
+| `OnImagesRetired` | Optional: keeps the old images after a resize until the target releases them |
+| `DisposeCore` | Optional: disposes what the derived class owns |
+
+The methods are called by the thread that uses the swapchain, and no lock is held.
+
+### Copy the images to the CPU
+
+This one works with any driver, Lavapipe included. The target never sees the textures, so they are ordinary ones:
+
+```csharp
+sealed class MemorySwapchain : Swapchain
+{
+    private const int FrameCount = 2;
+    private readonly Texture?[] _staging = new Texture?[FrameCount];
+    private readonly Action<MappedResource> _show;
+    private int _next;
+
+    public MemorySwapchain(GraphicsDevice device, uint width, uint height, Action<MappedResource> show) : base(device)
+    {
+        _show = show;
+        Resize(width, height);
+    }
+
+    protected override void ResizeCore(uint width, uint height)
+    {
+        var description = TextureDescription.Texture2D(width, height, 1, 1, PixelFormat.B8_G8_R8_A8_UNorm, TextureUsage.RenderTarget);
+        var images = new SwapchainImage[FrameCount];
+        for (var i = 0; i < FrameCount; i++)
+        {
+            _staging[i]?.Dispose();
+            _staging[i] = Device.CreateTexture(description with { Usage = TextureUsage.Staging });
+            images[i] = new SwapchainImage(Device.CreateTexture(description));
+        }
+        SetImages(images, PixelFormat.D32_Float_S8_UInt, null);
+    }
+
+    protected override SwapchainStatus AcquireCore(TimeSpan timeout, out SwapchainAcquisition acquisition)
+    {
+        acquisition = new SwapchainAcquisition(_next); // Always free: PresentCore waits for the GPU
+        _next = (_next + 1) % FrameCount;
+        return SwapchainStatus.Success;
+    }
+
+    protected override void RecordPresentCore(CommandBuffer commandBuffer, int imageIndex)
+        => commandBuffer.CopyTexture(GetImage(imageIndex), _staging[imageIndex]!);
+
+    protected override SwapchainStatus PresentCore(int imageIndex, SubmissionToken submission)
+    {
+        submission.Wait();
+        var staging = _staging[imageIndex]!;
+        _show(Device.Map(staging, MapMode.Read));
+        Device.Unmap(staging);
+        return SwapchainStatus.Success;
+    }
+
+    protected override void DisposeCore()
+    {
+        foreach (var staging in _staging) staging?.Dispose();
+    }
+}
+```
+
+### Share the images with a compositor
+
+Without a copy, the target reads the memory of the textures. The images are sent once, then each frame sends a fence and receives another one. This is the part that matters, for dma-buf images and sync files. `_compositor` is your protocol:
+
+```csharp
+sealed class SharedSwapchain(GraphicsDevice device, ICompositor compositor) : Swapchain(device)
+{
+    private const int FrameCount = 3;
+    private readonly ICompositor _compositor = compositor;
+    private readonly Frame[] _frames = new Frame[FrameCount];
+    private int _next;
+
+    protected override void ResizeCore(uint width, uint height)
+    {
+        var description = TextureDescription.Texture2D(width, height, 1, 1, PixelFormat.B8_G8_R8_A8_UNorm, TextureUsage.RenderTarget);
+        var export = new TextureExportDescription(ExternalMemoryHandleType.DmaBuf) { DrmFormatModifiers = _compositor.Modifiers };
+
+        // How the compositor finds each image
+        var state = new ExternalTextureState(TextureLayout.General, ExternalTextureOwner.Foreign);
+
+        var images = new SwapchainImage[FrameCount];
+        for (var i = 0; i < FrameCount; i++) images[i] = new SwapchainImage(Device.CreateExportableTexture(description, export), state);
+        SetImages(images, null, null);
+
+        for (var i = 0; i < FrameCount; i++)
+        {
+            var image = GetImage(i);
+            var fd = image.ExportMemory(out _);
+            _compositor.Attach(i, fd, image.DrmFormatModifier, image.GetPlaneLayout(0)); // Duplicates the descriptor
+            _compositor.Close(fd);
+
+            _frames[i].Acquired ??= Device.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Binary));
+            _frames[i].Rendered ??= Device.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Binary) { ExportType = ExternalSemaphoreHandleType.SyncFd });
+        }
+    }
+
+    protected override SwapchainStatus AcquireCore(TimeSpan timeout, out SwapchainAcquisition acquisition)
+    {
+        acquisition = default;
+        ref var frame = ref _frames[_next];
+
+        // The GPU has completed the last use of the image: its semaphores are free
+        if (!frame.LastUse.Wait(timeout)) return SwapchainStatus.Timeout;
+
+        // The compositor gives the image back with a fence, -1 when it has already finished
+        if (!_compositor.TryGetRelease(_next, timeout, out var fence)) return SwapchainStatus.Timeout;
+        frame.Acquired!.ImportHandle(ExternalSemaphoreHandleType.SyncFd, fence);
+        _compositor.Close(fence);
+
+        acquisition = new SwapchainAcquisition(_next, frame.Acquired!);
+        _next = (_next + 1) % FrameCount;
+        return SwapchainStatus.Success;
+    }
+
+    protected override SemaphoreOperation? GetPresentSemaphore(int imageIndex) => _frames[imageIndex].Rendered!;
+
+    protected override SwapchainStatus PresentCore(int imageIndex, SubmissionToken submission)
+    {
+        _frames[imageIndex].LastUse = submission;
+        var fence = _frames[imageIndex].Rendered!.ExportHandle();
+        try
+        {
+            _compositor.Commit(imageIndex, fence); // Duplicates the descriptor
+        }
+        finally
+        {
+            _compositor.Close(fence);
+        }
+        return SwapchainStatus.Success;
+    }
+
+    protected override void CancelAcquireCore(int imageIndex, SubmissionToken submission) => _frames[imageIndex].LastUse = submission;
+
+    protected override void DisposeCore()
+    {
+        foreach (var frame in _frames)
+        {
+            frame.Acquired?.Dispose();
+            frame.Rendered?.Dispose();
+        }
+    }
+
+    private struct Frame
+    {
+        public GraphicsSemaphore? Acquired;
+        public GraphicsSemaphore? Rendered;
+        public SubmissionToken LastUse;
+    }
+}
+```
+
+What to decide in a real one:
+
+- **Resize.** The compositor shows an old image until the first frame with the new ones. Override `OnImagesRetired` to do nothing, and call `ReleaseImages` with the same number when the compositor says that it has finished.
+- **Images from elsewhere.** When the display allocates the images (with GBM for example), import them: see `ImportTexture` below. Give what must live as long as the images to the last parameter of `SetImages`: it is disposed when the GPU and the target have both finished with them.
+- **Errors.** When `PresentCore` throws, the image is still submitted and `Present` can be called again. Call `Fault` first when the target is lost: the swapchain can then only be disposed. The base class does it when the fence of the frame was already exported.
+
+Two complete implementations are in [XenoAtom.Graphics.Swapchain.Tests](../src/XenoAtom.Graphics.Swapchain.Tests): [SoftwareSwapchain](../src/XenoAtom.Graphics.Swapchain.Tests/SoftwareSwapchain.cs), and [SharedSwapchain](../src/XenoAtom.Graphics.Swapchain.Tests/SharedSwapchain.cs) with its [Compositor](../src/XenoAtom.Graphics.Swapchain.Tests/Compositor.cs) on a second device. They use only the public API.
+
+## Sharing textures and semaphores
+
+An external texture is shared with another device, API or process:
+
+| Method | The memory |
+|---|---|
+| `CreateExportableTexture` | is allocated by the device, and `Texture.ExportMemory` gives a handle to it |
+| `ImportTexture` | comes from a handle: a dma-buf, or what another Vulkan device exported |
+| `WrapTexture` | belongs to a `VkImage` of the same device that other code created and destroys |
+
+| Handle | Understood by | Feature |
+|---|---|---|
+| `DmaBuf` | other drivers, GPUs and displays on Linux | `ExternalMemoryDmaBuf`, and `DrmFormatModifier` for the tiled images |
+| `OpaqueFd` | the same driver and device on Linux | `ExternalMemoryFd` |
+| `OpaqueWin32` | the same driver and device on Windows | `ExternalMemoryWin32` |
+
+`GraphicsAdapter.TryGetExternalTextureProperties` says whether a description can be exported or imported, and `GraphicsAdapter.GetDrmFormatModifiers` lists the modifiers of a format.
+
+The library cannot know what the other side does with the texture. A submission says when the device receives it and when it gives it back, with the Vulkan layout and the owner on the other side. Between the two, the texture is used like any other one:
+
+```csharp
+var plane = new TexturePlaneLayout(Offset: 0, RowPitch: stride);
+using var image = device.ImportTexture(
+    TextureDescription.Texture2D(width, height, 1, 1, PixelFormat.B8_G8_R8_A8_UNorm, TextureUsage.Sampled),
+    TextureImportDescription.FromDmaBuf(fd, modifier, plane));
+
+var outside = new ExternalTextureState(TextureLayout.General, ExternalTextureOwner.Foreign);
+device.Submit(new SubmitDescription
+{
+    CommandBuffers = [commands],
+    WaitSemaphores = [producerDone],
+    SignalSemaphores = [consumerDone],
+    AcquiredTextures = [new ExternalTextureTransfer(image, outside)],
+    ReleasedTextures = [new ExternalTextureTransfer(image, outside)],
+});
+```
+
+- `ExternalTextureOwner.Foreign` is another GPU, a display or the CPU. `External` is another Vulkan device with the same driver. `None` changes only the layout.
+- Acquire a texture with `ExternalTextureState.Discarded` when its content is not needed, such as before its first use.
+- The texture can stay with the device for several submissions: acquire it in the first one, and release it in the last one. A command buffer that uses a texture that is not acquired is refused.
+- An external texture has only the usages that you ask for. Add `TransferSource` or `TransferDestination` to copy it.
+
+**Semaphores.** `ExportHandle` and `ImportHandle` share a semaphore. A sync file (`SyncFd`) is one signal of a binary semaphore: export it after the submission that signals it, and import it before the submission that waits for it, at each frame. An opaque handle is the semaphore itself: share it once.
+
+**Handles.** What `ExportMemory` and `ExportHandle` return belongs to you: close it. What you give to `ImportTexture` and `ImportHandle` still belongs to you: the library duplicates what it keeps, so close it when you want.
+
+## Debugging and measuring
+
+`new GraphicsManagerOptions(debug: true)` enables the names and the labels of the objects for tools such as RenderDoc, and the Khronos validation layer when it is installed ([Vulkan SDK](https://vulkan.lunarg.com/), or the package `vulkan-validationlayers` on Linux). The messages go to the console or to your callback. `SynchronizationValidation` checks the barriers too, and is slower.
+
+```csharp
+var options = new GraphicsManagerOptions(debug: true) { SynchronizationValidation = true };
+using var manager = GraphicsManager.Create(options);
+```
+
+- `GraphicsDeviceObject.Name` names an object. `PushDebugGroup`, `PopDebugGroup` and `InsertDebugMarker` label the commands.
+- `TimestampQueryPool` and `CommandBuffer.WriteTimestamp` measure the time of the GPU.
+- `GraphicsDevice.GetMemoryStatistics` gives the memory that the resources use, and the memory reserved from the driver.
+- The library throws a `GraphicsException` for a wrong use or a failure of the driver. A `GraphicsDeviceLostException` means that the GPU was reset or removed: dispose the device and all its objects, and create them again.
+
+## Limits
+
+- There is one queue, which does the graphics, the compute, the copies and the presentation.
+- There is no conversion of YCbCr images: a format such as NV12 cannot be imported.
+- A dma-buf has one file descriptor for all its planes.

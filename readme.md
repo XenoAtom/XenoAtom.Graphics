@@ -4,15 +4,37 @@
 
 **XenoAtom.Graphics** is a low-level graphics library for .NET powered by Vulkan.
 
-It is a fork of the excellent [Veldrid](https://github.com/veldrid/veldrid) library, updated to use [XenoAtom.Interop.vulkan](https://github.com/XenoAtom/XenoAtom.Interop/tree/main/src/vulkan) bindings and with a focus on Vulkan only. It will serve as a modern Graphics GPU API for experiementing within the XenoAtom project.
+It is a fork of the excellent [Veldrid](https://github.com/veldrid/veldrid) library, rewritten for Vulkan 1.3 only with the [XenoAtom.Interop.vulkan](https://github.com/XenoAtom/XenoAtom.Interop/tree/main/src/vulkan) bindings.
 
-> **Note**: This library is still in early development and not yet ready for production use.
->
-> Some changes are expected to be made to the API and the implementation. See issue [#1](https://github.com/XenoAtom/XenoAtom.Graphics/issues/1)
+> **Note**: This library is still in early development and not yet ready for production use. Its API can change.
 
-## ✨ Features 
+## ✨ Features
 
-- TBD
+- **Modern Vulkan**: dynamic rendering, synchronization2 and timeline semaphores. There is no render pass, fence or image layout to manage.
+- **Automatic synchronization**: the library finds the barriers and the layout transitions of the graphics, compute and copy commands, also between the submissions.
+- **Safe lifetimes**: dispose a resource at any time. It is destroyed when the GPU and the command buffers do not use it any more.
+- **No managed allocation** to record, update and submit once the application runs steadily, with transient memory for the data of a frame.
+- **Memory pools** that follow the budget of the driver and release what is not used.
+- **Feature negotiation**: require the features that you need, and test the optional ones.
+- **Swapchains**: Win32, Xlib, Wayland and headless surfaces, or [your own](https://github.com/XenoAtom/XenoAtom.Graphics/blob/main/doc/readme.md#writing-a-swapchain), written on the public API.
+- **Interop**: import and export of textures (dma-buf with DRM format modifiers, opaque file descriptors and Windows handles) and of semaphores (sync files and opaque handles).
+- **No window system needed**, and software drivers such as Lavapipe work.
+- Compatible with NativeAOT and trimming, for `net11.0`+.
+
+```csharp
+using var manager = GraphicsManager.Create();
+using var device = manager.GetBestAdapter().CreateDevice();
+using var swapchain = device.CreateSwapchain(new SwapchainDescription(SwapchainSource.CreateWin32(hwnd, 0), 1280, 720, null, true));
+using var commands = device.CreateCommandBuffer();
+
+swapchain.Acquire();
+commands.Begin();
+commands.SetFramebuffer(swapchain.Framebuffer);
+commands.ClearColorTarget(0, RgbaFloat.CornflowerBlue);
+commands.End();
+device.Submit(commands, swapchain);
+swapchain.Present();
+```
 
 ## 📃 User Guide
 
