@@ -176,7 +176,9 @@ public class MemoryTests : GraphicsDeviceTestBase
     [TestMethod]
     public void TexturesAndBuffers_WorkWithALargeGranularity()
     {
-        Allocator.BufferImageGranularity = 65536;
+        // The one of the device is never lowered, as the resources are bound
+        var granularity = Math.Max(Allocator.BufferImageGranularity, 65536UL);
+        Allocator.BufferImageGranularity = granularity;
         var texture = TextureDescription.Texture2D(16, 16, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Sampled);
         var allocations = new List<Allocation>();
         for (var i = 0; i < 20; i++)
@@ -184,23 +186,28 @@ public class MemoryTests : GraphicsDeviceTestBase
             allocations.Add(new Allocation(Allocator, GD.CreateBuffer(SmallBuffer).Memory, 1, true));
             allocations.Add(new Allocation(Allocator, GD.CreateTexture(texture).Memory, 1, false));
         }
-        AssertNoOverlap(allocations, 65536);
+        AssertNoOverlap(allocations, granularity);
     }
 
     [TestMethod]
-    public void EmptyBlock_IsUsedAgain_AndTheLargestOneIsKept()
+    [DataRow(false)]
+    [DataRow(true)]
+    public void EmptyBlock_IsUsedAgain_AndTheLargestOneIsKept(bool isLargestEmptiedFirst)
     {
         var before = GD.GetMemoryStatistics();
         var allocations = new List<Allocation>();
         while (GD.GetMemoryStatistics().NativeAllocationCount < before.NativeAllocationCount + 3) allocations.Add(Allocate(1024 * 1024, 256));
-        var largest = allocations.Max(allocation => allocation.Memory.Block!.Size);
+        // The blocks grow
+        var largest = allocations.MaxBy(allocation => allocation.Memory.Block!.Size)!.Memory.Block;
+        Assert.AreSame(largest, allocations[^1].Memory.Block);
+        if (isLargestEmptiedFirst) allocations.Reverse();
         foreach (var allocation in allocations) allocation.Dispose();
 
         var after = GD.GetMemoryStatistics();
         Assert.IsTrue(after.NativeAllocationCount <= before.NativeAllocationCount + 1, after.ToString());
         using var last = Allocate(1024 * 1024, 65536);
         Assert.AreEqual(after.NativeAllocationCount, GD.GetMemoryStatistics().NativeAllocationCount);
-        Assert.AreEqual(largest, last.Memory.Block!.Size);
+        Assert.AreSame(largest, last.Memory.Block);
     }
 
     [TestMethod]
@@ -269,6 +276,12 @@ public class MemoryTests : GraphicsDeviceTestBase
             {
                 Assert.IsTrue(allocation.Memory.Offset % allocation.Alignment == 0, allocation.ToString());
                 Assert.IsTrue(allocation.Memory.Offset + allocation.Memory.Size <= block.Key!.Size, allocation.ToString());
+                if (block.Key.Pool is not null)
+                {
+                    // Whole atoms for the flushes, and whole pages for the optimal resources
+                    var unit = Math.Max(VkMemoryPool.MinimumAlignment, allocation.IsLinear ? 1 : granularity);
+                    Assert.IsTrue(allocation.Memory.Offset % unit == 0 && allocation.Memory.Size % unit == 0, allocation.ToString());
+                }
                 if (previous is not null)
                 {
                     var end = previous.Memory.Offset + previous.Memory.Size;

@@ -57,7 +57,7 @@ internal sealed unsafe class VkMemoryBlock(ulong size, uint memoryTypeIndex, boo
 /// <remarks>
 /// A block is a chunk of the allocator as long as it has a resource. One empty block is kept aside, so that a resource created and disposed in a loop does not go to the driver.
 /// </remarks>
-internal sealed class VkMemoryPool : IMemoryChunkAllocator
+internal sealed class VkMemoryPool : IMemoryChunkAllocator, IDisposable
 {
     /// <summary>
     /// The maximum of <c>nonCoherentAtomSize</c>: when a range of an allocation is flushed, it never covers its neighbor.
@@ -102,56 +102,43 @@ internal sealed class VkMemoryPool : IMemoryChunkAllocator
         }
     }
 
-    /// <summary>
-    /// Frees an allocation.
-    /// </summary>
-    /// <returns>A block that the pool does not need anymore and that the caller must free, or null.</returns>
-    public VkMemoryBlock? Free(in VkMemoryAllocation allocation)
+    public void Free(in VkMemoryAllocation allocation)
     {
-        var block = allocation.Block;
         lock (_lock)
         {
             _allocator.Free(allocation.Token);
-            if (--block!.UsedCount > 0) return null;
-
-            // It is the only empty chunk, as the others left the allocator in the same way. The larger of the two empty blocks is kept.
-            _allocator.ReleaseEmptyChunks();
-            if (_emptyBlock is null || _emptyBlock.Size < block.Size) (_emptyBlock, block) = (block, _emptyBlock);
-            return Remove(block);
+            if (--allocation.Block!.UsedCount == 0) _allocator.ReleaseEmptyChunks();
         }
     }
 
     /// <summary>
-    /// Takes the empty block out of the pool.
+    /// Gives the memory of the empty block back to the driver.
     /// </summary>
-    /// <returns>The block, that the caller must free, or null.</returns>
-    public VkMemoryBlock? TakeEmptyBlock()
+    public void ReleaseEmptyBlock()
     {
         lock (_lock)
         {
-            var block = _emptyBlock;
+            // An empty chunk is still in the allocator only if an allocation failed for lack of managed memory
+            _allocator.ReleaseEmptyChunks();
+            if (_emptyBlock is null) return;
+            FreeBlock(_emptyBlock);
             _emptyBlock = null;
-            return Remove(block);
         }
     }
 
-    /// <summary>
-    /// Takes all the blocks out of the pool, which is not used anymore.
-    /// </summary>
-    /// <returns>The blocks, that the caller must free.</returns>
-    public IEnumerable<VkMemoryBlock> TakeBlocks()
+    public void Dispose()
     {
         foreach (var block in _blocks)
         {
-            if (block is not null) yield return block;
+            if (block is not null) _owner.FreeBlock(block);
         }
         _blocks.Clear();
     }
 
-    private VkMemoryBlock? Remove(VkMemoryBlock? block)
+    private void FreeBlock(VkMemoryBlock block)
     {
-        if (block is not null) _blocks[block.Index] = null;
-        return block;
+        _blocks[block.Index] = null;
+        _owner.FreeBlock(block);
     }
 
     // Called by TryAllocate, with the lock. The addresses of the allocator are offsets in the blocks: they all start at 0, which has any alignment.
@@ -172,9 +159,12 @@ internal sealed class VkMemoryPool : IMemoryChunkAllocator
         return true;
     }
 
-    // The blocks are released by Free
+    // Called by ReleaseEmptyChunks, with the lock. The larger of the two empty blocks is kept.
     void IMemoryChunkAllocator.FreeChunk(MemoryChunkId chunkId)
     {
+        var block = _blocks[(int)chunkId.Value];
+        if (_emptyBlock is null || _emptyBlock.Size < block!.Size) (_emptyBlock, block) = (block, _emptyBlock);
+        if (block is not null) FreeBlock(block);
     }
 
     private bool TryCreateBlock(uint minimumSize, [NotNullWhen(true)] out VkMemoryBlock? block)
@@ -354,8 +344,8 @@ internal sealed unsafe class VkMemoryAllocator : IDisposable
         Interlocked.Decrement(ref _allocationCount);
         Interlocked.Add(ref _usedSize, -(long)allocation.Size);
 
-        var released = block.Pool is { } pool ? pool.Free(allocation) : block;
-        if (released is not null) FreeBlock(released);
+        if (block.Pool is { } pool) pool.Free(allocation);
+        else FreeBlock(block);
     }
 
     /// <summary>
@@ -382,11 +372,7 @@ internal sealed unsafe class VkMemoryAllocator : IDisposable
     {
         foreach (var pool in _pools)
         {
-            if (pool is null) continue;
-            foreach (var block in pool.TakeBlocks())
-            {
-                FreeBlock(block);
-            }
+            pool?.Dispose();
         }
     }
 
@@ -533,7 +519,7 @@ internal sealed unsafe class VkMemoryAllocator : IDisposable
         return true;
     }
 
-    private void FreeBlock(VkMemoryBlock block)
+    internal void FreeBlock(VkMemoryBlock block)
     {
         // This unmaps the memory too
         vkFreeMemory(_device, block.Memory, null);
@@ -546,7 +532,7 @@ internal sealed unsafe class VkMemoryAllocator : IDisposable
     {
         foreach (var pool in _pools)
         {
-            if (pool?.TakeEmptyBlock() is { } block) FreeBlock(block);
+            pool?.ReleaseEmptyBlock();
         }
     }
 
