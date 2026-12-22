@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using XenoAtom.Graphics.Vk;
 using XenoAtom.Interop;
@@ -103,7 +104,7 @@ public class ResourceTrackerTests
         Assert.AreEqual(Compute, _tracker.Barriers.SourceStages);
         Assert.AreEqual(ShaderWrite, _tracker.Barriers.SourceAccess);
         Assert.AreEqual(Compute, _tracker.Barriers.DestinationStages);
-        Assert.AreEqual(ShaderRead | ShaderWrite, _tracker.Barriers.DestinationAccess);
+        Assert.AreEqual(VK_ACCESS_2_MEMORY_READ_BIT | ShaderWrite, _tracker.Barriers.DestinationAccess);
     }
 
     [TestMethod]
@@ -144,6 +145,39 @@ public class ResourceTrackerTests
         // What follows waits for both
         _tracker.UseBuffer(1, null, ResourceAccess.CopySource);
         Assert.AreEqual(Fragment | Vertex, _tracker.Barriers.SourceStages);
+    }
+
+    [TestMethod]
+    public void TwoWritesOfOneDraw_SeeTheEarlierWrite_ThroughAllTheirAccesses()
+    {
+        _tracker.UseBuffer(1, null, ResourceAccess.CopyDestination);
+        Record();
+
+        // The second set also has a uniform range of the buffer, for the same stage
+        _tracker.UseBuffer(1, null, DrawWrite);
+        _tracker.UseBuffer(1, null, new ResourceAccess(Fragment, ShaderRead | ShaderWrite | VK_ACCESS_2_UNIFORM_READ_BIT, PassUse: PassUse.StorageWrite));
+        Assert.AreEqual(Fragment, _tracker.Barriers.DestinationStages);
+        Assert.AreNotEqual(default, _tracker.Barriers.DestinationAccess & (VK_ACCESS_2_UNIFORM_READ_BIT | VK_ACCESS_2_MEMORY_READ_BIT));
+    }
+
+    [TestMethod]
+    public void IdOfADestroyedResource_IsNotTakenForTheNewOne()
+    {
+        var first = new TestResource();
+        var second = new TestResource();
+        _tracker.UseBuffer(1, first, ResourceAccess.CopyDestination);
+        Assert.Throws<ObjectDisposedException>(() => _tracker.UseBuffer(1, second, ResourceAccess.CopyDestination));
+        _tracker.UseBuffer(1, first, ResourceAccess.CopyDestination);
+        _tracker.Reset();
+        _tracker.UseBuffer(1, second, ResourceAccess.CopyDestination);
+        _tracker.Reset();
+    }
+
+    private sealed class TestResource : GraphicsObject
+    {
+        internal override void Destroy()
+        {
+        }
     }
 
     [TestMethod]

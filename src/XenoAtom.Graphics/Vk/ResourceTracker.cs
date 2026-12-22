@@ -480,7 +480,13 @@ internal sealed class ResourceTracker
     {
         if (id >= _slots.Length) Array.Resize(ref _slots, Math.Max(id + 1, Math.Max(64, _slots.Length * 2)));
         ref var slot = ref _slots[id];
-        if (slot.Generation == _generation) return ref _entries[slot.Index];
+        if (slot.Generation == _generation)
+        {
+            // A resource destroyed by another thread, while this one was about to use it, may have given its id to a new one
+            ref var known = ref _entries[slot.Index];
+            if (known.Owner != owner) throw new ObjectDisposedException(owner?.GetType().FullName);
+            return ref known;
+        }
 
         // First use in this recording
         owner?.AddReference();
@@ -660,8 +666,8 @@ internal sealed class ResourceTracker
         return needsBarrier;
     }
 
-    // The reads of a stage are all made visible at once, so that one mask of stages is enough to know what a later read needs
-    private static VkAccessFlags2 GetDestinationAccess(in ResourceAccess access) => access.IsWrite ? access.Access : VK_ACCESS_2_MEMORY_READ_BIT;
+    // The reads of a stage are all made visible at once, so that one mask of stages is enough to know what a later read or write needs
+    private static VkAccessFlags2 GetDestinationAccess(in ResourceAccess access) => access.Writes | VK_ACCESS_2_MEMORY_READ_BIT;
 
     private void Finish(in State state, TrackedImage? image, in SubresourceRange range, bool isReadByHost)
     {
