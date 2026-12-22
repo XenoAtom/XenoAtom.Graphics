@@ -267,6 +267,193 @@ public class SwapchainTests : GraphicsDeviceTestBase
         Assert.AreEqual(1, swapchain.ResourcesDisposedCount);
     }
 
+    [TestMethod]
+    [DataRow(ExternalMemoryHandleType.OpaqueFd)]
+    [DataRow(ExternalMemoryHandleType.OpaqueWin32)]
+    [DataRow(ExternalMemoryHandleType.DmaBuf)]
+    public void SharedSwapchain_SubmittedFrameIsAbandoned(ExternalMemoryHandleType memory)
+    {
+        using var compositor = CreateCompositor(memory);
+        using var swapchain = new SharedSwapchain(GD, compositor, 64, 32);
+
+        // More frames than images, so that the semaphores of the abandoned frame are used again
+        for (var i = 0; i < 8; i++)
+        {
+            swapchain.Acquire();
+            using var commands = Clear(swapchain.Framebuffer, RgbaFloat.Red);
+            GD.Submit(commands, swapchain);
+            swapchain.Resize(32, 32);
+            RenderFrame(swapchain, RgbaFloat.Green);
+        }
+        Assert.AreEqual(ToBytes(RgbaFloat.Green), compositor.ReadOutput(0, 0));
+    }
+
+    [TestMethod]
+    [DataRow(ExternalMemoryHandleType.OpaqueFd)]
+    [DataRow(ExternalMemoryHandleType.OpaqueWin32)]
+    [DataRow(ExternalMemoryHandleType.DmaBuf)]
+    public void SharedSwapchain_ResizedWithoutPresent(ExternalMemoryHandleType memory)
+    {
+        using var compositor = CreateCompositor(memory);
+        using (var swapchain = new SharedSwapchain(GD, compositor, 64, 32))
+        {
+            RenderFrame(swapchain, RgbaFloat.Red);
+
+            // Only the surface that is shown is kept, not the ones between
+            for (var i = 1u; i <= 5; i++)
+            {
+                swapchain.Resize(16 * i, 16);
+                Assert.AreEqual(1, swapchain.RetiredCount);
+                Assert.AreEqual(2, compositor.SurfaceCount);
+            }
+            RenderFrame(swapchain, RgbaFloat.Blue);
+            Assert.AreEqual(0, swapchain.RetiredCount);
+            Assert.AreEqual(1, compositor.SurfaceCount);
+            Assert.AreEqual(ToBytes(RgbaFloat.Blue), compositor.ReadOutput(79, 15));
+        }
+        Assert.AreEqual(0, compositor.SurfaceCount);
+    }
+
+    [TestMethod]
+    [DataRow(ExternalMemoryHandleType.OpaqueFd)]
+    [DataRow(ExternalMemoryHandleType.OpaqueWin32)]
+    [DataRow(ExternalMemoryHandleType.DmaBuf)]
+    public void SharedSwapchain_CompositorRefusesTheResize(ExternalMemoryHandleType memory)
+    {
+        using var compositor = CreateCompositor(memory);
+        using var swapchain = new SharedSwapchain(GD, compositor, 64, 32);
+        RenderFrame(swapchain, RgbaFloat.Red);
+
+        compositor.IsClosed = true;
+        Assert.Throws<InvalidOperationException>(() => swapchain.Resize(32, 32));
+        Assert.AreEqual(SwapchainState.NeedsResize, swapchain.State);
+        Assert.AreEqual(SwapchainStatus.OutOfDate, swapchain.Acquire());
+        Assert.AreEqual(1, compositor.SurfaceCount);
+
+        compositor.IsClosed = false;
+        swapchain.Resize(32, 32);
+        RenderFrame(swapchain, RgbaFloat.Green);
+        Assert.AreEqual(ToBytes(RgbaFloat.Green), compositor.ReadOutput(31, 31));
+    }
+
+    [TestMethod]
+    [DataRow(ExternalMemoryHandleType.OpaqueFd)]
+    [DataRow(ExternalMemoryHandleType.OpaqueWin32)]
+    public void Image_CannotBeAcquiredWithoutItsSwapchain(ExternalMemoryHandleType memory)
+    {
+        using var compositor = CreateCompositor(memory);
+        using var swapchain = new SharedSwapchain(GD, compositor, 64, 32);
+        swapchain.Acquire();
+        var image = swapchain.Framebuffer.ColorTargets[0].Target;
+        using var commands = Clear(swapchain.Framebuffer, RgbaFloat.Red);
+
+        AssertRefused();
+        GD.Submit(commands, swapchain);
+        AssertRefused();
+        swapchain.Present();
+        GD.WaitForIdle();
+        AssertRefused();
+        RenderFrame(swapchain, RgbaFloat.Green);
+        Assert.AreEqual(ToBytes(RgbaFloat.Green), compositor.ReadOutput(0, 0));
+
+        // The transfers of the caller, as if the image was one of its external textures
+        void AssertRefused()
+        {
+            var state = new ExternalTextureTransfer(image, Compositor.SharedState);
+            Assert.Throws<GraphicsException>(() => GD.Submit(new SubmitDescription { CommandBuffers = [commands], AcquiredTextures = [state], ReleasedTextures = [state] }));
+            Assert.Throws<GraphicsException>(() => GD.Submit(new SubmitDescription { AcquiredTextures = [state] }));
+        }
+    }
+
+    [TestMethod]
+    public void OrdinaryImage_IsUsedOnlyByItsFrame()
+    {
+        using var swapchain = new SoftwareSwapchain(GD, 16, 16, null);
+        swapchain.Acquire();
+        var image = swapchain.Framebuffer.ColorTargets[0].Target;
+        using var commands = Clear(swapchain.Framebuffer, RgbaFloat.Red);
+
+        // Without the swapchain
+        Assert.Throws<GraphicsException>(() => GD.Submit(commands));
+        Assert.Throws<GraphicsException>(() => GD.UpdateTexture(image, new byte[16 * 16 * 4], 0, 0, 0, 16, 16, 1, 0, 0));
+        GD.Submit(commands, swapchain);
+        swapchain.Present();
+        Assert.Throws<GraphicsException>(() => GD.Submit(commands));
+
+        // With another image
+        swapchain.Acquire();
+        Assert.Throws<GraphicsException>(() => GD.Submit(commands, swapchain));
+        Assert.AreEqual(SwapchainState.Acquired, swapchain.State);
+        swapchain.Present();
+
+        // With an image that does not exist any more
+        swapchain.Resize(16, 16);
+        swapchain.Acquire();
+        Assert.Throws<GraphicsException>(() => GD.Submit(commands, swapchain));
+        swapchain.Present();
+        RenderFrame(swapchain, RgbaFloat.Red);
+        Assert.AreEqual(255, swapchain.Display[2]);
+    }
+
+    [TestMethod]
+    public void SetImages_InvalidImages_Fails()
+    {
+        using var swapchain = new FakeSwapchain(GD);
+        using var other = new FakeSwapchain(GD);
+        var description = TextureDescription.Texture2D(16, 16, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget);
+        var texture = GD.CreateTexture(description);
+        var disposed = GD.CreateTexture(description);
+        disposed.Dispose();
+        other.Acquire();
+        var owned = other.Framebuffer.ColorTargets[0].Target;
+
+        Assert.Throws<ArgumentException>(() => swapchain.SetTextures());
+        Assert.Throws<ArgumentException>(() => swapchain.SetTextures(texture, texture));
+        Assert.Throws<ArgumentException>(() => swapchain.SetTextures(texture, owned));
+        Assert.Throws<ObjectDisposedException>(() => swapchain.SetTextures(texture, disposed));
+        Assert.Throws<ArgumentException>(() => swapchain.SetTextures(texture, GD.CreateTexture(description with { Width = 8 })));
+
+        // The textures still belong to the caller, and the swapchain has its image
+        Assert.IsFalse(texture.IsDisposed);
+        RenderFrame(swapchain, RgbaFloat.Red);
+        swapchain.SetTextures(texture);
+        RenderFrame(swapchain, RgbaFloat.Red);
+    }
+
+    [TestMethod]
+    public void Resize_FailsAfterTheImagesAreSet()
+    {
+        using var swapchain = new FakeSwapchain(GD);
+        swapchain.LateResizeError = new GraphicsException("The target refuses the images");
+        Assert.AreSame(swapchain.LateResizeError, Assert.Throws<GraphicsException>(() => swapchain.Resize(8, 8)));
+        Assert.AreEqual(SwapchainState.NeedsResize, swapchain.State);
+        Assert.AreEqual(SwapchainStatus.OutOfDate, swapchain.Acquire());
+        swapchain.LateResizeError = null;
+        swapchain.Resize(8, 8);
+        RenderFrame(swapchain, RgbaFloat.Red);
+    }
+
+    [TestMethod]
+    public void HeldImages_LiveAfterTheSwapchain()
+    {
+        var swapchain = new FakeSwapchain(GD);
+        var first = swapchain.Hold();
+        swapchain.Resize(8, 8);
+        Assert.AreEqual(0, swapchain.ResourcesDisposedCount);
+        first.Dispose();
+        first.Dispose();
+        Assert.AreEqual(1, swapchain.ResourcesDisposedCount);
+
+        // Two parts of the target can hold them
+        var second = swapchain.Hold();
+        var third = swapchain.Hold();
+        swapchain.Dispose();
+        second.Dispose();
+        Assert.AreEqual(1, swapchain.ResourcesDisposedCount);
+        third.Dispose();
+        Assert.AreEqual(2, swapchain.ResourcesDisposedCount);
+    }
+
     private Compositor CreateCompositor(ExternalMemoryHandleType memory)
     {
         var description = TextureDescription.Texture2D(64, 64, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget | TextureUsage.TransferSource);
@@ -310,6 +497,7 @@ public class SwapchainTests : GraphicsDeviceTestBase
         public SwapchainStatus PresentStatus { get; set; }
         public Exception? PresentError { get; set; }
         public Exception? ResizeError { get; set; }
+        public Exception? LateResizeError { get; set; }
         public GraphicsSemaphore? PresentSemaphore { get; init; }
         public int ImageIndex { get; set; }
         public int CancelCount { get; private set; }
@@ -322,7 +510,7 @@ public class SwapchainTests : GraphicsDeviceTestBase
             return AcquireStatus;
         }
 
-        protected override SemaphoreOperation? GetPresentSemaphore(int imageIndex) => PresentSemaphore is null ? null : new SemaphoreOperation(PresentSemaphore);
+        protected override SemaphoreOperation? GetPresentSemaphore(int imageIndex) => PresentSemaphore is null ? default(SemaphoreOperation?) : PresentSemaphore;
 
         protected override SwapchainStatus PresentCore(int imageIndex, SubmissionToken submission)
         {
@@ -345,7 +533,12 @@ public class SwapchainTests : GraphicsDeviceTestBase
             var texture = Device.CreateTexture(TextureDescription.Texture2D(width, height, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget));
             Device.Flush().Wait();
             SetImages([new SwapchainImage(texture)], null, new Resources(this));
+            if (LateResizeError is not null) throw LateResizeError;
         }
+
+        public void SetTextures(params Texture[] textures) => SetImages(Array.ConvertAll(textures, texture => new SwapchainImage(texture)), null, null);
+
+        public IDisposable Hold() => HoldImages();
 
         protected override void DisposeCore() => DisposeCount++;
 

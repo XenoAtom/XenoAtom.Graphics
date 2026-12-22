@@ -267,7 +267,7 @@ public sealed unsafe partial class GraphicsDevice
     public void UpdateTexture(Texture texture, nint source, uint sizeInBytes, uint x, uint y, uint z, uint width, uint height, uint depth, uint mipLevel, uint arrayLayer)
     {
         ThrowIfCannotUse(texture);
-        if (texture.IsExternal) throw new GraphicsException($"An external texture can be updated only while it is acquired: use {nameof(CommandBuffer)}.{nameof(CommandBuffer.CopyTexture)} with a staging texture.");
+        if (texture.IsExternal || texture.Owner is not null) throw new GraphicsException($"An external texture or the image of a swapchain can be updated only while it is acquired: use {nameof(CommandBuffer)}.{nameof(CommandBuffer.CopyTexture)} with a staging texture.");
         ValidateUpdateTextureParameters(texture, sizeInBytes, x, y, z, width, height, depth, mipLevel, arrayLayer);
 
         if (texture.IsStaging)

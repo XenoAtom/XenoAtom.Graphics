@@ -43,7 +43,15 @@ public abstract class GraphicsDeviceObject : GraphicsObject
             _name = value;
             if (Device.Adapter.Manager.IsDebugEnabled)
             {
-                SetNativeName(value ?? string.Empty);
+                AddReference();
+                try
+                {
+                    SetNativeName(value ?? string.Empty);
+                }
+                finally
+                {
+                    ReleaseReference();
+                }
             }
         }
     }

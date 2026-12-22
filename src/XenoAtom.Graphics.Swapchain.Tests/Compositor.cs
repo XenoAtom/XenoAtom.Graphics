@@ -43,8 +43,11 @@ internal sealed class Compositor : IDisposable
     /// <summary>Called when the compositor does not show the images of a surface any more, because it shows other ones.</summary>
     public Action<long>? SurfaceReleased { get; set; }
 
-    /// <summary>Makes the next <see cref="Commit"/> fail, as a socket that is closed.</summary>
+    /// <summary>Makes <see cref="Attach"/> and <see cref="Commit"/> fail, as a socket that is closed.</summary>
     public bool IsClosed { get; set; }
+
+    /// <summary>The surfaces that are attached.</summary>
+    public int SurfaceCount => _surfaces.Count;
 
     /// <summary>With a shared timeline: exchanges the semaphores once.</summary>
     public nint Connect(nint clientTimeline)
@@ -55,7 +58,31 @@ internal sealed class Compositor : IDisposable
 
     public void Attach(long id, in TextureDescription description, ReadOnlySpan<SharedImage> images)
     {
+        ThrowIfClosed();
         var surface = new Surface { Textures = new Texture[images.Length], Semaphores = new (GraphicsSemaphore, GraphicsSemaphore, SubmissionToken)[images.Length] };
+        try
+        {
+            Import(surface, description, images);
+            _surfaces.Add(id, surface);
+        }
+        catch
+        {
+            surface.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Forgets a surface that the application does not use any more.
+    /// </summary>
+    public void Detach(long id)
+    {
+        if (_surfaces.Remove(id, out var surface)) surface.Dispose();
+        if (_shown == id) _shown = 0;
+    }
+
+    private void Import(Surface surface, in TextureDescription description, ReadOnlySpan<SharedImage> images)
+    {
         for (var i = 0; i < images.Length; i++)
         {
             var image = images[i];
@@ -71,7 +98,6 @@ internal sealed class Compositor : IDisposable
                 surface.Semaphores[i].Signal = _device.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Binary) { ExportType = Mode.Semaphore });
             }
         }
-        _surfaces.Add(id, surface);
     }
 
     /// <summary>
@@ -83,8 +109,7 @@ internal sealed class Compositor : IDisposable
     /// <returns>A sync file that belongs to the caller, or a value of the timeline of the compositor: when the application can use the image again.</returns>
     public nint Commit(long id, int imageIndex, nint fence)
     {
-        if (IsClosed) throw new InvalidOperationException("The connection is closed.");
-
+        ThrowIfClosed();
         var surface = _surfaces[id];
         var texture = surface.Textures[imageIndex];
         ref var semaphores = ref surface.Semaphores[imageIndex];
@@ -125,7 +150,7 @@ internal sealed class Compositor : IDisposable
         if (released != 0 && released != id)
         {
             _surfaces.Remove(released, out var old);
-            old!.Dispose();
+            old?.Dispose();
             SurfaceReleased?.Invoke(released);
         }
         return Mode.UsesSyncFiles ? semaphores.Signal.ExportHandle() : fence;
@@ -141,6 +166,11 @@ internal sealed class Compositor : IDisposable
         var texel = map[x, y];
         _device.Unmap(_output!);
         return texel;
+    }
+
+    private void ThrowIfClosed()
+    {
+        if (IsClosed) throw new InvalidOperationException("The connection is closed.");
     }
 
     public void Dispose()
@@ -159,7 +189,8 @@ internal sealed class Compositor : IDisposable
 
         public void Dispose()
         {
-            foreach (var texture in Textures) texture.Dispose();
+            // An element is null when the import has failed
+            foreach (var texture in Textures) texture?.Dispose();
             foreach (var (wait, signal, _) in Semaphores)
             {
                 wait?.Dispose();

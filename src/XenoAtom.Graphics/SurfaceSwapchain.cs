@@ -18,7 +18,7 @@ namespace XenoAtom.Graphics;
 /// <para>Its images have <see cref="TextureUsage.TransferSource"/> and <see cref="TextureUsage.TransferDestination"/> when the window system allows it.</para>
 /// <para>
 /// Vulkan says when a presented image is not used any more only with <c>VK_EXT_swapchain_maintenance1</c>, which is enabled when it is supported. Without it, <see cref="Swapchain.Resize"/>
-/// and the disposal wait until the queue is idle, which is what the other libraries do but is not guaranteed by the specification.
+/// and the disposal wait until the queue has executed all that it has, which is what the other libraries do but is not guaranteed by the specification.
 /// </para>
 /// </remarks>
 public sealed unsafe class SurfaceSwapchain : Swapchain
@@ -107,19 +107,20 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         var fenceInfo = new VkSwapchainPresentFenceInfoEXT { swapchainCount = 1, pFences = &fence };
         if (fence != default) info.pNext = &fenceInfo;
 
-        VkResult result;
         lock (Device.QueueLock)
         {
-            result = _functions.vkQueuePresentKHR.Invoke(Device.VkQueue, info);
-        }
+            Device.ThrowIfLost();
+            presentSemaphore.ThrowIfSignalIsBlocked();
+            var result = Device.IsFailing(NativeCall.QueuePresent) ? VK_ERROR_OUT_OF_HOST_MEMORY : _functions.vkQueuePresentKHR.Invoke(Device.VkQueue, info);
 
-        // With the other errors, nothing is enqueued: the present can be tried again
-        if (result is VK_SUCCESS or VK_SUBOPTIMAL_KHR or VK_ERROR_OUT_OF_DATE_KHR or VK_ERROR_SURFACE_LOST_KHR)
-        {
-            presentSemaphore.SetSignaled(false);
-            native.SetPresented(imageIndex);
+            // With the other errors, nothing is enqueued: the present can be tried again. When the device is lost, the semaphore and the fence may be in use.
+            if (result is VK_SUCCESS or VK_SUBOPTIMAL_KHR or VK_ERROR_OUT_OF_DATE_KHR or VK_ERROR_SURFACE_LOST_KHR or VK_ERROR_DEVICE_LOST)
+            {
+                presentSemaphore.SetSignaled(false);
+                native.SetPresented(imageIndex);
+            }
+            return GetStatus(result, "Unable to present an image.");
         }
-        return GetStatus(result, "Unable to present an image.");
     }
 
     /// <inheritdoc />
@@ -138,11 +139,16 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             // The window can have another swapchain as soon as this one is destroyed
             LastSubmission.Wait();
         }
-        catch (GraphicsDeviceLostException)
+        catch (GraphicsException)
         {
-            // Everything is destroyed with the device
+            // The objects that the GPU may still use are destroyed later, or with the device
         }
-        foreach (var semaphore in _acquireSemaphores) semaphore.Dispose();
+        foreach (var semaphore in _acquireSemaphores)
+        {
+            // Only a wait would say that the window system has signaled it
+            if (semaphore.IsConsumed) semaphore.Dispose();
+            else Device.DisposeWithDevice(semaphore);
+        }
         _surface?.Dispose();
     }
 
@@ -188,9 +194,6 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         if ((capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0) usage |= TextureUsage.TransferSource;
         if ((capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) != 0) usage |= TextureUsage.TransferDestination;
 
-        // Even when the creation fails, the old swapchain is retired: it cannot be given a second time
-        var old = _swapchain is { IsRetired: false } ? _swapchain.Handle : default;
-        if (_swapchain is not null) _swapchain.IsRetired = true;
         var info = new VkSwapchainCreateInfoKHR
         {
             surface = _surface.Handle,
@@ -202,18 +205,35 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             imageArrayLayers = 1,
             imageUsage = VkFormats.VdToVkTextureUsage(usage, isExternal: true),
             imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
-            preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
-            compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
-            clipped = true,
-            oldSwapchain = old
-        };
-        VkSwapchainKHR handle;
-        Device.CheckDeviceResult(_functions.vkCreateSwapchainKHR.Invoke(Device.VkDevice, &info, null, &handle), "Unable to create a swapchain.");
+            preTransform = (capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0 ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : capabilities.currentTransform,
+            compositeAlpha = ChooseCompositeAlpha(capabilities.supportedCompositeAlpha),
 
-        var swapchain = new NativeSwapchain(Device, _functions, _surface, handle);
+            // The hidden part of an image that is clipped cannot be read
+            clipped = (usage & TextureUsage.TransferSource) == 0
+        };
+
+        if (_swapchain is null)
+        {
+            // An earlier creation has failed. The window cannot have a new swapchain that does not follow the old one, until the old one is destroyed.
+            LastSubmission.Wait();
+            Device.Refresh();
+        }
+        else
+        {
+            info.oldSwapchain = _swapchain.Handle;
+        }
+
+        // From here, the old swapchain is retired, even when the creation fails: it must not be used any more
+        _swapchain = null;
+        NativeSwapchain? swapchain = null;
         var textures = Array.Empty<Texture>();
         try
         {
+            var handle = default(VkSwapchainKHR);
+            var result = Device.IsFailing(NativeCall.CreateSwapchain) ? VK_ERROR_OUT_OF_HOST_MEMORY : _functions.vkCreateSwapchainKHR.Invoke(Device.VkDevice, &info, null, &handle);
+            Device.CheckDeviceResult(result, "Unable to create a swapchain. The command buffers that use the images of the previous one must be reset or disposed before the next try.");
+            swapchain = new NativeSwapchain(Device, _functions, _surface, handle);
+
             _functions.vkGetSwapchainImagesKHR.Invoke(Device.VkDevice, handle, out var count).VkCheck("Unable to get the images of a swapchain.");
             var images = new VkImage[count];
             _functions.vkGetSwapchainImagesKHR.Invoke(Device.VkDevice, handle, images).VkCheck("Unable to get the images of a swapchain.");
@@ -227,7 +247,8 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         catch
         {
             foreach (var texture in textures) texture.Dispose();
-            swapchain.Dispose();
+            swapchain?.Dispose();
+            RemoveImages();
             throw;
         }
         _swapchain = swapchain;
@@ -254,6 +275,15 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         throw new GraphicsException($"The surface has no {(_colorSrgb ? "sRGB" : "UNorm")} format of 32 bits.");
     }
 
+    private static VkCompositeAlphaFlagsKHR ChooseCompositeAlpha(VkCompositeAlphaFlagsKHR supported)
+    {
+        foreach (var alpha in (ReadOnlySpan<VkCompositeAlphaFlagsKHR>)[VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR, VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR])
+        {
+            if ((supported & alpha) != 0) return alpha;
+        }
+        return VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR;
+    }
+
     private VkPresentModeKHR ChoosePresentMode()
     {
         var physicalDevice = Device.Adapter.VkPhysicalDevice;
@@ -261,7 +291,9 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         var modes = new VkPresentModeKHR[count];
         _functions.vkGetPhysicalDeviceSurfacePresentModesKHR.Invoke(physicalDevice, _surface.Handle, modes).VkCheck("Unable to get the present modes of a surface.");
 
-        ReadOnlySpan<VkPresentModeKHR> wantedModes = _syncToVerticalBlank ? [VK_PRESENT_MODE_FIFO_RELAXED_KHR] : [VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR];
+        // Always supported, and the only one that never shows a part of two images
+        if (_syncToVerticalBlank) return VK_PRESENT_MODE_FIFO_KHR;
+        ReadOnlySpan<VkPresentModeKHR> wantedModes = [VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR];
         foreach (var mode in wantedModes)
         {
             if (modes.Contains(mode)) return mode;
@@ -303,7 +335,6 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
 
         public readonly VkSwapchainKHR Handle;
         public GraphicsSemaphore[] PresentSemaphores = [];
-        public bool IsRetired;
 
         public void CreatePresentObjects(int count)
         {
@@ -338,26 +369,31 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
 
         public void Dispose()
         {
-            if (_presentFences.Length != 0)
+            if (!TryWaitForPresents())
             {
-                for (var i = 0; i < _presentFences.Length; i++)
-                {
-                    var fence = _presentFences[i];
-
-                    // It returns at once with an error when the device is lost
-                    if (_isPresented[i]) vkWaitForFences(_device.VkDevice, 1, &fence, true, ulong.MaxValue);
-                    vkDestroyFence(_device.VkDevice, fence, null);
-                }
-            }
-            else if (Array.IndexOf(_isPresented, true) >= 0)
-            {
-                lock (_device.QueueLock) vkQueueWaitIdle(_device.VkQueue);
+                // It comes back here when nothing can use the objects any more
+                _device.DisposeWithDevice(this);
+                return;
             }
 
             // An element is null when the creation has failed
+            foreach (var fence in _presentFences) vkDestroyFence(_device.VkDevice, fence, null);
             foreach (var semaphore in PresentSemaphores) semaphore?.Dispose();
             _functions.vkDestroySwapchainKHR.Invoke(_device.VkDevice, Handle, null);
             _surface.ReleaseReference();
+        }
+
+        private bool TryWaitForPresents()
+        {
+            if (_device.IsIdleForDispose || Array.IndexOf(_isPresented, true) < 0) return true;
+            if (_device.IsFailing(NativeCall.WaitForPresents)) return false;
+            if (_presentFences.Length == 0) return _device.TryWaitForQueue();
+            for (var i = 0; i < _presentFences.Length; i++)
+            {
+                var fence = _presentFences[i];
+                if (_isPresented[i] && vkWaitForFences(_device.VkDevice, 1, &fence, true, ulong.MaxValue) != VK_SUCCESS) return false;
+            }
+            return true;
         }
     }
 

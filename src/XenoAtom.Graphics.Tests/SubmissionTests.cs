@@ -6,6 +6,7 @@ using System;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using XenoAtom.Graphics.Vk;
 
 namespace XenoAtom.Graphics.Tests;
 
@@ -584,6 +585,47 @@ public class SubmissionTests : GraphicsDeviceTestBase
                 GD.Unmap(destination, subresource);
             }
         }
+    }
+
+    [TestMethod]
+    public void Submit_FailsInTheDriverAndIsTriedAgain()
+    {
+        var timeline = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
+        var binary = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Binary));
+        var buffer = GD.CreateBuffer(new BufferDescription(16, BufferUsage.VertexBuffer));
+        var readback = GD.CreateBuffer(new BufferDescription(16, BufferUsage.Staging));
+        GD.UpdateBuffer(buffer, 0, 42u);
+        using var commands = GD.CreateCommandBuffer();
+        commands.Begin();
+        commands.CopyBuffer(buffer, 0, readback, 0, 16);
+        commands.End();
+
+        GD.FailingCall = NativeCall.QueueSubmit;
+        Assert.Throws<GraphicsException>(() => Submit());
+
+        // The update, the commands and the semaphores are as before
+        Submit().Wait();
+        GD.Submit(new SubmitDescription { WaitSemaphores = [binary] }).Wait();
+        Assert.AreEqual(1ul, timeline.Value);
+        Assert.AreEqual(42u, GD.Map<uint>(readback, MapMode.Read)[0]);
+        GD.Unmap(readback);
+
+        SubmissionToken Submit() => GD.Submit(new SubmitDescription { CommandBuffers = [commands], SignalSemaphores = [new(timeline, 1), binary] });
+    }
+
+    [TestMethod]
+    public void WaitForQueue_LetsAnotherThreadSignal()
+    {
+        // As the disposal of a swapchain, when the driver cannot say that the presents are over
+        var gate = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
+        GD.Submit(new SubmitDescription { WaitSemaphores = [new(gate, 1)] });
+        var wait = Task.Run(() => GD.TryWaitForQueue());
+        Assert.IsFalse(wait.Wait(50));
+        var signal = Task.Run(() => gate.Signal(1));
+        Assert.IsTrue(signal.Wait(TimeSpan.FromSeconds(10)));
+        Assert.IsTrue(wait.Wait(TimeSpan.FromSeconds(10)));
+        Assert.IsTrue(wait.Result);
+        GD.WaitForIdle();
     }
 
     [TestMethod]

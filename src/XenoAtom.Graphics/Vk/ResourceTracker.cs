@@ -31,9 +31,9 @@ internal sealed class TrackedImage(int id, VkImage image, VkImageAspectFlags asp
     public readonly VkImageLayout RestingLayout = restingLayout;
 
     /// <summary>
-    /// The texture of the image when it is shared with the outside, or null.
+    /// The texture of the image, when a submission must check that it can use it: it is shared with the outside, or belongs to a swapchain. Otherwise null.
     /// </summary>
-    public Texture? ExternalTexture { get; init; }
+    public Texture? GuardedTexture { get; set; }
 
     /// <summary>
     /// True when the shaders can read the image in its resting layout.
@@ -254,7 +254,7 @@ internal sealed class ResourceTracker
     private int[] _modified = new int[32];
     private int _modifiedCount;
     private uint _batch = 1;
-    private readonly List<Texture> _externalTextures = new();
+    private readonly List<Texture> _guardedTextures = new();
     private bool _isBoundaryRecorded;
     private bool _isBoundaryPending;
 
@@ -281,9 +281,9 @@ internal sealed class ResourceTracker
     public int ResourceCount => _entryCount;
 
     /// <summary>
-    /// The external textures used by the recording: a submission must check that the device has them.
+    /// The external textures and the images of swapchains used by the recording: a submission must check that it can use them.
     /// </summary>
-    public ReadOnlySpan<Texture> ExternalTextures => CollectionsMarshal.AsSpan(_externalTextures);
+    public ReadOnlySpan<Texture> GuardedTextures => CollectionsMarshal.AsSpan(_guardedTextures);
 
     public void BeginPass()
     {
@@ -459,7 +459,7 @@ internal sealed class ResourceTracker
             owner?.ReleaseReference();
         }
 
-        _externalTextures.Clear();
+        _guardedTextures.Clear();
         _entryCount = 0;
         _modifiedCount = 0;
         _batch++;
@@ -497,7 +497,7 @@ internal sealed class ResourceTracker
         if (image is not null)
         {
             entry.State.Layout = image.RestingLayout;
-            if (image.ExternalTexture is { } texture) _externalTextures.Add(texture);
+            if (image.GuardedTexture is { } texture) _guardedTextures.Add(texture);
         }
         return ref entry;
     }

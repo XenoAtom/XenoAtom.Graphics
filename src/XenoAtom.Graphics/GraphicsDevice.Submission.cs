@@ -20,7 +20,7 @@ public sealed unsafe partial class GraphicsDevice
 
     private readonly VkSemaphore _timeline;
     private readonly Lock _disposeLock = new();
-    private bool _isIdleForDispose;
+    private volatile bool _isIdleForDispose;
 
     // The submissions that the GPU has not completed, and the last value of the timeline
     private readonly Lock _queueLock = new();
@@ -31,7 +31,12 @@ public sealed unsafe partial class GraphicsDevice
 
     // What a submission needs, reused by the next one. It is protected by the lock of the queue.
     private readonly List<(GraphicsSemaphore Semaphore, GraphicsSemaphore.SubmissionState OldState)> _changedSemaphores = new();
+
+    // The pending waits for a timeline value that only the CPU can set: no signal was submitted before them, and one that is submitted after them would wait for them
     private readonly List<(GraphicsSemaphore Semaphore, ulong Value, ulong Submission)> _unresolvedWaits = new();
+
+    // What is still used after a wait that failed: it is destroyed with the device
+    private readonly List<IDisposable> _abandoned = new();
     private VkCommandBufferSubmitInfo[] _commandBufferInfos = new VkCommandBufferSubmitInfo[16];
     private VkSemaphoreSubmitInfo[] _semaphoreInfos = new VkSemaphoreSubmitInfo[8];
 
@@ -96,9 +101,12 @@ public sealed unsafe partial class GraphicsDevice
     /// </remarks>
     /// <exception cref="GraphicsException">
     /// A command buffer is not recorded, belongs to another device or cannot be submitted again. A command buffer uses an external texture that is not acquired. A texture is acquired
-    /// twice, or released without being acquired. A binary semaphore would wait without a signal, or be signaled twice. Or the driver failed.
+    /// twice, or released without being acquired. An image of a swapchain is used without this swapchain. A binary semaphore would wait without a signal, wait for a signal that depends on a
+    /// timeline value that nothing has submitted yet, or be signaled twice. Or the driver failed.
     /// </exception>
-    /// <exception cref="ArgumentOutOfRangeException">The value that signals a timeline semaphore does not increase.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// The value that signals a timeline semaphore is not above the ones that were already set, submitted or waited for, or a value is too far from the current one.
+    /// </exception>
     /// <exception cref="InvalidOperationException">The swapchain has no acquired image, or its image is already submitted.</exception>
     /// <exception cref="GraphicsDeviceLostException">The device is lost.</exception>
     /// <exception cref="ObjectDisposedException">The device, a command buffer, a semaphore or a texture is disposed.</exception>
@@ -140,6 +148,11 @@ public sealed unsafe partial class GraphicsDevice
     /// </summary>
     /// <exception cref="GraphicsDeviceLostException">The device is lost.</exception>
     public void Refresh() => ReleaseCompleted(GetCompletedValue());
+
+    internal void ThrowIfLost()
+    {
+        if (_isLost) throw new GraphicsDeviceLostException();
+    }
 
     internal bool IsCompleted(ulong value) => value <= Volatile.Read(ref _completedValue) || value <= GetCompletedValue();
 
@@ -312,6 +325,8 @@ public sealed unsafe partial class GraphicsDevice
         var signals = description.SignalSemaphores;
         lock (_queueLock)
         {
+            // Another thread may have seen that the device is lost since the first check
+            if (_isLost) throw new GraphicsDeviceLostException();
             if (recordings.IsEmpty && waits.IsEmpty && signals.IsEmpty) return new SubmissionToken(this, _submittedValue);
 
             var value = _submittedValue + 1;
@@ -324,6 +339,8 @@ public sealed unsafe partial class GraphicsDevice
             {
                 Util.EnsureArrayMinimumSize(ref _commandBufferInfos, recordings.Length);
                 Util.EnsureArrayMinimumSize(ref _semaphoreInfos, waits.Length + signals.Length);
+                _changedSemaphores.EnsureCapacity(waits.Length + signals.Length);
+                _unresolvedWaits.EnsureCapacity(unresolvedCount + waits.Length);
 
                 for (; retainedCount < recordings.Length; retainedCount++)
                 {
@@ -334,19 +351,22 @@ public sealed unsafe partial class GraphicsDevice
                 for (; acquiredCount < description.AcquiredTextures.Length; acquiredCount++)
                 {
                     var texture = description.AcquiredTextures[acquiredCount].Texture;
+                    ThrowIfImageOfOtherSwapchain(texture, description.SwapchainTexture);
                     if (texture.IsAcquired) throw new GraphicsException("An external texture is acquired twice.");
                     texture.IsAcquired = true;
                 }
                 foreach (var recording in recordings)
                 {
-                    foreach (var texture in recording.Resources.ExternalTextures)
+                    foreach (var texture in recording.Resources.GuardedTextures)
                     {
-                        if (!texture.IsAcquired) throw new GraphicsException("A command buffer uses an external texture that is not acquired. The image of a swapchain can be used only in the submission with this swapchain.");
+                        ThrowIfImageOfOtherSwapchain(texture, description.SwapchainTexture);
+                        if (texture is { IsExternal: true, IsAcquired: false }) throw new GraphicsException("A command buffer uses an external texture that is not acquired.");
                     }
                 }
                 for (; releasedCount < description.ReleasedTextures.Length; releasedCount++)
                 {
                     var texture = description.ReleasedTextures[releasedCount].Texture;
+                    ThrowIfImageOfOtherSwapchain(texture, description.SwapchainTexture);
                     if (!texture.IsAcquired) throw new GraphicsException("An external texture is released, but it is not acquired.");
                     texture.IsAcquired = false;
                 }
@@ -391,17 +411,32 @@ public sealed unsafe partial class GraphicsDevice
         }
     }
 
+    // The images of a swapchain belong to its target, except the one that it has acquired, in its own submission
+    private static void ThrowIfImageOfOtherSwapchain(Texture texture, Texture? swapchainTexture)
+    {
+        if (texture.Owner is not null && texture != swapchainTexture)
+        {
+            throw new GraphicsException("The image of a swapchain can be used only while it is acquired, by the submission with this swapchain. After a resize, the command buffers must be recorded again.");
+        }
+    }
+
     private void PrepareSemaphore(in SemaphoreOperation operation, bool isWait, ulong submission, int index)
     {
         var semaphore = operation.Semaphore ?? throw new ArgumentException("A wait or a signal has no semaphore.");
         if (semaphore.Device != this) throw new GraphicsException("A semaphore can be used only by the device that created it.");
 
-        var oldState = isWait ? semaphore.PrepareWait(submission) : semaphore.PrepareSignal(submission, operation.Value);
         semaphore.AddReference();
-        _changedSemaphores.Add((semaphore, oldState));
-        if (isWait && semaphore.Kind == SemaphoreKind.Timeline && !semaphore.IsValueSubmitted(operation.Value))
+        try
         {
-            _unresolvedWaits.Add((semaphore, operation.Value, submission));
+            var isResolved = true;
+            var oldState = isWait ? semaphore.PrepareWait(submission, operation.Value, out isResolved) : semaphore.PrepareSignal(submission, operation.Value);
+            _changedSemaphores.Add((semaphore, oldState));
+            if (!isResolved) _unresolvedWaits.Add((semaphore, operation.Value, submission));
+        }
+        catch
+        {
+            semaphore.ReleaseReference();
+            throw;
         }
 
         // An external texture changes hands with the semaphores: all the commands must wait for it
@@ -430,7 +465,7 @@ public sealed unsafe partial class GraphicsDevice
             if (last == 1) submits[1] = new VkSubmitInfo2();
             submits[last].signalSemaphoreInfoCount = 1;
             submits[last].pSignalSemaphoreInfos = &signal;
-            return vkQueueSubmit2(VkQueue, last + 1, submits);
+            return IsFailing(NativeCall.QueueSubmit) ? VK_ERROR_OUT_OF_HOST_MEMORY : vkQueueSubmit2(VkQueue, last + 1, submits);
         }
     }
 
@@ -453,8 +488,43 @@ public sealed unsafe partial class GraphicsDevice
         for (var i = _unresolvedWaits.Count - 1; i >= 0; i--)
         {
             var (semaphore, value, submission) = _unresolvedWaits[i];
-            if (submission <= Volatile.Read(ref _completedValue) || semaphore.IsValueSubmitted(value)) _unresolvedWaits.RemoveAt(i);
+            if (submission <= Volatile.Read(ref _completedValue) || semaphore.GetCurrentValue() >= value) _unresolvedWaits.RemoveAt(i);
         }
+    }
+
+    /// <summary>
+    /// Waits until the queue has executed all that was given to it, the presents included, as <c>vkQueueWaitIdle</c> does. But it does not have the lock of the queue during the wait,
+    /// because another thread may have to signal a semaphore before the end.
+    /// </summary>
+    /// <returns><c>false</c> if it failed: nothing says that the end is reached.</returns>
+    internal bool TryWaitForQueue()
+    {
+        if (IsIdleForDispose) return true;
+        try
+        {
+            ulong value;
+            lock (_queueLock)
+            {
+                if (_isLost) return false;
+                value = _submittedValue + 1;
+                var result = SubmitNative(0, 0, 0, value);
+                if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST) _submittedValue = value;
+                CheckDeviceResult(result, "Unable to submit to the queue.");
+            }
+            return Wait(value, ulong.MaxValue);
+        }
+        catch (GraphicsException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Disposes an object with the device, because nothing says that the GPU or the window system does not use it any more.
+    /// </summary>
+    internal void DisposeWithDevice(IDisposable resource)
+    {
+        lock (_queueLock) _abandoned.Add(resource);
     }
 
     private ulong GetCompletedValue()
@@ -499,6 +569,11 @@ public sealed unsafe partial class GraphicsDevice
         return semaphore;
     }
 
+    /// <summary>
+    /// True when the device is being disposed: the GPU has finished with everything, or is lost.
+    /// </summary>
+    internal bool IsIdleForDispose => _isIdleForDispose;
+
     // It also ends when the device is lost. With another error, nothing says that the GPU does not use the resources any more.
     private void WaitBeforeDispose()
     {
@@ -515,6 +590,7 @@ public sealed unsafe partial class GraphicsDevice
     private void DestroySubmissions()
     {
         ReleaseCompleted(ulong.MaxValue);
+        foreach (var resource in _abandoned) resource.Dispose();
 
         // What was updated and never submitted
         if (_upload is not null) _endedUploads.Add(_upload);

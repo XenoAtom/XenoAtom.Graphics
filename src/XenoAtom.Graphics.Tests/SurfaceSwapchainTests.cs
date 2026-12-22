@@ -5,6 +5,7 @@
 using System;
 using System.Runtime.InteropServices;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using XenoAtom.Graphics.Vk;
 
 namespace XenoAtom.Graphics.Tests;
 
@@ -105,6 +106,85 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
         }
     }
 
+    [TestMethod]
+    public void Resize_FailsInTheDriver()
+    {
+        using var swapchain = CreateSwapchain(vsync: false);
+        RenderFrame(swapchain, RgbaFloat.Red);
+
+        // The driver has retired the old images, which cannot be used any more
+        GD.FailingCall = NativeCall.CreateSwapchain;
+        Assert.Throws<GraphicsException>(() => swapchain.Resize(InitialWidth, InitialHeight));
+        Assert.AreEqual(SwapchainState.NeedsResize, swapchain.State);
+        Assert.AreEqual(0, swapchain.ImageCount);
+        Assert.AreEqual(SwapchainStatus.OutOfDate, swapchain.Acquire());
+
+        for (var i = 0; i < 2; i++)
+        {
+            swapchain.Resize(InitialWidth, InitialHeight);
+            RenderFrame(swapchain, RgbaFloat.Green);
+        }
+    }
+
+    [TestMethod]
+    public void Frame_FailsInTheDriverAndIsTriedAgain()
+    {
+        using var swapchain = CreateSwapchain(vsync: false);
+        for (var i = 0; i < swapchain.ImageCount * 2; i++)
+        {
+            Assert.AreEqual(SwapchainStatus.Success, swapchain.Acquire());
+            using var commands = GD.CreateCommandBuffer();
+            commands.Begin();
+            commands.SetFramebuffer(swapchain.Framebuffer);
+            commands.ClearColorTarget(0, RgbaFloat.Red);
+            commands.End();
+
+            GD.FailingCall = NativeCall.QueueSubmit;
+            Assert.Throws<GraphicsException>(() => GD.Submit(commands, swapchain));
+            Assert.AreEqual(SwapchainState.Acquired, swapchain.State);
+            GD.Submit(commands, swapchain);
+
+            GD.FailingCall = NativeCall.QueuePresent;
+            Assert.Throws<GraphicsException>(() => swapchain.Present());
+            Assert.AreEqual(SwapchainState.Submitted, swapchain.State);
+            Assert.AreEqual(SwapchainStatus.Success, swapchain.Present());
+        }
+    }
+
+    [TestMethod]
+    public void Present_IsRefusedUntilTheCpuSignals()
+    {
+        using var swapchain = CreateSwapchain(vsync: false);
+        var gate = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
+        Assert.AreEqual(SwapchainStatus.Success, swapchain.Acquire());
+        GD.Submit(new SubmitDescription { WaitSemaphores = [new(gate, 1)], Swapchain = swapchain });
+        Assert.Throws<GraphicsException>(() => swapchain.Present());
+        Assert.AreEqual(SwapchainState.Submitted, swapchain.State);
+
+        gate.Signal(1);
+        Assert.AreEqual(SwapchainStatus.Success, swapchain.Present());
+        RenderFrame(swapchain, RgbaFloat.Red);
+    }
+
+    [TestMethod]
+    public void Dispose_CannotWaitForThePresents()
+    {
+        // What the window system may still use is destroyed with the device
+        var source = CreateSource();
+        using (var device = GD.Adapter.CreateDevice())
+        {
+            var swapchain = device.CreateSwapchain(new SwapchainDescription(source, InitialWidth, InitialHeight, null, false));
+            Assert.AreEqual(SwapchainStatus.Success, swapchain.Acquire());
+            Assert.AreEqual(SwapchainStatus.Success, swapchain.Present());
+            device.WaitForIdle();
+            device.FailingCall = NativeCall.WaitForPresents;
+            swapchain.Dispose();
+            Assert.AreEqual(NativeCall.None, device.FailingCall);
+        }
+        using var next = CreateSwapchain(source, vsync: false, srgb: false, depth: false);
+        RenderFrame(next, RgbaFloat.Red);
+    }
+
     private SurfaceSwapchain CreateSwapchain(bool vsync, bool srgb = false, bool depth = false) => CreateSwapchain(CreateSource(), vsync, srgb, depth);
 
     private SurfaceSwapchain CreateSwapchain(SwapchainSource source, bool vsync, bool srgb, bool depth)
@@ -121,12 +201,14 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
         commands.SetFramebuffer(framebuffer);
         commands.ClearColorTarget(0, color);
         if (framebuffer.DepthTarget is not null) commands.ClearDepthStencil(1);
-        commands.CopyTexture(image, readback);
+        var isReadable = (image.Usage & TextureUsage.TransferSource) != 0;
+        if (isReadable) commands.CopyTexture(image, readback);
         commands.End();
         var submission = GD.Submit(commands, swapchain);
         Assert.AreEqual(SwapchainStatus.Success, swapchain.Present());
 
         submission.Wait();
+        if (!isReadable) return;
         var map = GD.Map<RgbaByte>(readback, MapMode.Read);
         var texel = map[image.Width - 1, image.Height - 1];
         GD.Unmap(readback);

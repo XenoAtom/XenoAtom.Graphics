@@ -3,6 +3,8 @@
 // See license.txt file in the project root for full license information.
 
 using System;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace XenoAtom.Graphics.Tests;
@@ -204,6 +206,156 @@ public class SemaphoreTests : GraphicsDeviceTestBase
         if (!GD.Adapter.GetExternalSemaphoreProperties(SemaphoreKind.Binary, ExternalSemaphoreHandleType.SyncFd).IsImportable) return;
         Assert.Throws<InvalidOperationException>(() => timeline.ImportHandle(ExternalSemaphoreHandleType.SyncFd, -1));
         Assert.Throws<GraphicsException>(() => GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline) { ExportType = ExternalSemaphoreHandleType.SyncFd }));
+    }
+
+    [TestMethod]
+    public void Timeline_CpuSignalIsBelowEachPendingOne()
+    {
+        var gate = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
+        var semaphore = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
+        GD.Submit(new SubmitDescription { WaitSemaphores = [new(gate, 1)], SignalSemaphores = [new(semaphore, 5)] });
+        GD.Submit(new SubmitDescription { SignalSemaphores = [new(semaphore, 10)] });
+        Assert.Throws<ArgumentOutOfRangeException>(() => semaphore.Signal(7));
+        Assert.Throws<ArgumentOutOfRangeException>(() => semaphore.Signal(5));
+        semaphore.Signal(4);
+
+        gate.Signal(1);
+        Assert.IsTrue(semaphore.Wait(10, LongTime));
+        semaphore.Signal(11);
+        Assert.AreEqual(11ul, semaphore.Value);
+    }
+
+    [TestMethod]
+    public void Submit_InvalidSignals_FailsAndChangesNothing()
+    {
+        var timeline = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
+
+        // The signal comes after the wait of the same submission
+        Assert.Throws<ArgumentOutOfRangeException>(() => GD.Submit(new SubmitDescription { WaitSemaphores = [new(timeline, 5)], SignalSemaphores = [new(timeline, 4)] }));
+
+        // The signals of a submission have no order
+        Assert.Throws<GraphicsException>(() => GD.Submit(new SubmitDescription { SignalSemaphores = [new(timeline, 1), new(timeline, 2)] }));
+
+        var maximum = GD.Adapter.MaxTimelineValueDifference;
+        if (maximum < ulong.MaxValue)
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(() => timeline.Signal(maximum + 1));
+            Assert.Throws<ArgumentOutOfRangeException>(() => GD.Submit(new SubmitDescription { WaitSemaphores = [new(timeline, maximum + 1)] }));
+            Assert.Throws<ArgumentOutOfRangeException>(() => GD.Submit(new SubmitDescription { SignalSemaphores = [new(timeline, maximum + 1)] }));
+        }
+
+        GD.Submit(new SubmitDescription { SignalSemaphores = [new(timeline, 1)] }).Wait();
+        timeline.Signal(2);
+        Assert.AreEqual(2ul, timeline.Value);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Binary_WaitIsRefusedUntilTheCpuSignals(bool signalsGate)
+    {
+        var gate = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
+        var binary = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Binary));
+        if (signalsGate)
+        {
+            // The signal of the same submission comes too late for its wait
+            GD.Submit(new SubmitDescription { WaitSemaphores = [new(gate, 5)], SignalSemaphores = [new(gate, 6), binary] });
+        }
+        else
+        {
+            GD.Submit(new SubmitDescription { WaitSemaphores = [new(gate, 5)] });
+            GD.Submit(new SubmitDescription { SignalSemaphores = [binary] });
+            GD.Submit(new SubmitDescription { SignalSemaphores = [new(gate, 6)] });
+        }
+        Assert.Throws<GraphicsException>(() => GD.Submit(new SubmitDescription { WaitSemaphores = [binary] }));
+
+        gate.Signal(5);
+        Assert.IsTrue(GD.Submit(new SubmitDescription { WaitSemaphores = [binary] }).Wait(LongTime));
+        Assert.AreEqual(6ul, gate.Value);
+    }
+
+    [TestMethod]
+    public void Dispose_WhileAThreadWaits()
+    {
+        var gate = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
+        var semaphore = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
+        GD.Submit(new SubmitDescription { WaitSemaphores = [new(gate, 1)], SignalSemaphores = [new(semaphore, 1)] });
+
+        using var isStarted = new ManualResetEventSlim();
+        var wait = Task.Run(() =>
+        {
+            isStarted.Set();
+            return semaphore.Wait(1, LongTime);
+        });
+        isStarted.Wait();
+        Thread.Sleep(20);
+        semaphore.Dispose();
+        gate.Signal(1);
+        GD.WaitForIdle();
+        Assert.IsTrue(wait.Result);
+        Assert.Throws<ObjectDisposedException>(() => semaphore.Wait(1, TimeSpan.Zero));
+    }
+
+    [TestMethod]
+    public void SyncFile_IsImportedOnlyInAnUnsignaledSemaphore()
+    {
+        if (!GD.Adapter.GetExternalSemaphoreProperties(SemaphoreKind.Binary, ExternalSemaphoreHandleType.SyncFd).IsImportable) Assert.Inconclusive("Sync files are not supported by the adapter.");
+        var semaphore = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Binary));
+        GD.Submit(new SubmitDescription { SignalSemaphores = [semaphore] }).Wait();
+        Assert.Throws<InvalidOperationException>(() => semaphore.ImportHandle(ExternalSemaphoreHandleType.SyncFd, -1));
+        GD.Submit(new SubmitDescription { WaitSemaphores = [semaphore] }).Wait();
+        semaphore.ImportHandle(ExternalSemaphoreHandleType.SyncFd, -1);
+        Assert.Throws<InvalidOperationException>(() => semaphore.ImportHandle(ExternalSemaphoreHandleType.SyncFd, -1));
+        GD.Submit(new SubmitDescription { WaitSemaphores = [semaphore] }).Wait();
+
+        // The permanent signal can be used again
+        GD.Submit(new SubmitDescription { SignalSemaphores = [semaphore] });
+        GD.Submit(new SubmitDescription { WaitSemaphores = [semaphore] }).Wait();
+
+        if (!GD.Adapter.GetExternalSemaphoreProperties(SemaphoreKind.Binary, OpaqueType).IsExportable) return;
+        var shared = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Binary) { ExportType = OpaqueType });
+        NativeHandle.Close(shared.ExportHandle());
+        Assert.Throws<InvalidOperationException>(() => shared.ImportHandle(ExternalSemaphoreHandleType.SyncFd, -1));
+        Assert.Throws<GraphicsException>(() => GD.Submit(new SubmitDescription { SignalSemaphores = [shared, shared] }));
+    }
+
+    [TestMethod]
+    public void OpaqueHandle_ReplacesAnotherTimeline()
+    {
+        RequireExport(SemaphoreKind.Timeline, OpaqueType);
+
+        // Without the validation layer: it does not see that the import replaces the values too, and reports the signal of a lower one
+        using var manager = GraphicsManager.Create(new GraphicsManagerOptions(false));
+        using var device = manager.GetBestAdapter().CreateDevice();
+        using var other = device.Adapter.CreateDevice();
+        using var source = other.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline) { ExportType = OpaqueType, InitialValue = 2 });
+        using var semaphore = device.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline) { ExportType = OpaqueType });
+        device.Submit(new SubmitDescription { SignalSemaphores = [new(semaphore, 100)] }).Wait();
+
+        var handle = source.ExportHandle();
+        var wait = Task.Run(() => semaphore.Wait(101, TimeSpan.FromMilliseconds(200)));
+        while (!wait.IsCompleted)
+        {
+            try
+            {
+                semaphore.ImportHandle(OpaqueType, handle);
+                break;
+            }
+            catch (InvalidOperationException)
+            {
+                // Not while a thread waits for the previous one
+                Thread.Sleep(5);
+            }
+        }
+        wait.Wait();
+        if (semaphore.Value != 2) semaphore.ImportHandle(OpaqueType, handle);
+        NativeHandle.Close(handle);
+
+        // The values of the previous one are forgotten
+        Assert.AreEqual(2ul, semaphore.Value);
+        device.Submit(new SubmitDescription { SignalSemaphores = [new(semaphore, 3)] }).Wait();
+        Assert.AreEqual(3ul, source.Value);
+        Assert.Throws<InvalidOperationException>(() => semaphore.ExportHandle());
     }
 
     private void RequireExport(SemaphoreKind kind, ExternalSemaphoreHandleType handleType)

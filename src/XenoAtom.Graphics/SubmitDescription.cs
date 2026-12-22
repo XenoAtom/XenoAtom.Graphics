@@ -40,4 +40,9 @@ public readonly ref struct SubmitDescription
     /// Gets the swapchain whose acquired image is the target of the command buffers, or <c>null</c>. It adds what the image needs to the submission: see <see cref="Graphics.Swapchain"/>.
     /// </summary>
     public Swapchain? Swapchain { get; init; }
+
+    /// <summary>
+    /// The acquired image, set only by its swapchain.
+    /// </summary>
+    internal Texture? SwapchainTexture { get; init; }
 }

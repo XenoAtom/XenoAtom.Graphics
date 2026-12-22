@@ -178,7 +178,7 @@ timeline.Wait(2, Timeout.InfiniteTimeSpan);
 ```
 
 > [!WARNING]
-> A submission that waits for a timeline value blocks the ones that follow it, `WaitForIdle` and the disposal of the device, until something signals the value.
+> A submission that waits for a timeline value blocks the ones that follow it, `WaitForIdle` and the disposal of the device, until something signals the value. Until then, Vulkan does not allow to use a binary semaphore signaled by one of them: its wait, its export as a sync file and the present of the frame throw, and can be tried again later.
 
 ## Swapchains
 
@@ -219,13 +219,12 @@ The base class checks the order of the calls, creates the framebuffers and the d
 
 | Method | Role |
 |---|---|
-| `ResizeCore` | Creates the images and gives them to `SetImages` |
+| `ResizeCore` | Creates the images, prepares the target, then calls `SetImages` |
 | `AcquireCore` | Finds a free image, and the semaphore to wait for if the target may still read it |
 | `GetPresentSemaphore` | Optional: the semaphore that the frame signals for the target |
 | `RecordPresentCore` | Optional: commands after the ones of the frame, for example a copy |
 | `PresentCore` | Gives the image to the target |
 | `CancelAcquireCore` | Optional: takes back an image that is not presented |
-| `OnImagesRetired` | Optional: keeps the old images after a resize until the target releases them |
 | `DisposeCore` | Optional: disposes what the derived class owns |
 
 The methods are called by the thread that uses the swapchain, and no lock is held.
@@ -297,6 +296,7 @@ sealed class SharedSwapchain(GraphicsDevice device, ICompositor compositor) : Sw
     private const int FrameCount = 3;
     private readonly ICompositor _compositor = compositor;
     private readonly Frame[] _frames = new Frame[FrameCount];
+    private int _surface;
     private int _next;
 
     protected override void ResizeCore(uint width, uint height)
@@ -307,20 +307,40 @@ sealed class SharedSwapchain(GraphicsDevice device, ICompositor compositor) : Sw
         // How the compositor finds each image
         var state = new ExternalTextureState(TextureLayout.General, ExternalTextureOwner.Foreign);
 
-        var images = new SwapchainImage[FrameCount];
-        for (var i = 0; i < FrameCount; i++) images[i] = new SwapchainImage(Device.CreateExportableTexture(description, export), state);
-        SetImages(images, null, null);
-
-        for (var i = 0; i < FrameCount; i++)
+        var surface = _surface + 1;
+        var textures = new Texture?[FrameCount];
+        try
         {
-            var image = GetImage(i);
-            var fd = image.ExportMemory(out _);
-            _compositor.Attach(i, fd, image.DrmFormatModifier, image.GetPlaneLayout(0)); // Duplicates the descriptor
-            _compositor.Close(fd);
+            for (var i = 0; i < FrameCount; i++)
+            {
+                _frames[i].Acquired ??= Device.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Binary));
+                _frames[i].Rendered ??= Device.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Binary) { ExportType = ExternalSemaphoreHandleType.SyncFd });
 
-            _frames[i].Acquired ??= Device.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Binary));
-            _frames[i].Rendered ??= Device.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Binary) { ExportType = ExternalSemaphoreHandleType.SyncFd });
+                var texture = textures[i] = Device.CreateExportableTexture(description, export);
+                var fd = texture.ExportMemory(out _);
+                try
+                {
+                    _compositor.Attach(surface, i, fd, texture.DrmFormatModifier, texture.GetPlaneLayout(0)); // Duplicates the descriptor
+                }
+                finally
+                {
+                    _compositor.Close(fd);
+                }
+            }
+
+            // Last: from here, the images belong to the base class
+            SetImages(Array.ConvertAll(textures, texture => new SwapchainImage(texture!, state)), null, null);
         }
+        catch
+        {
+            _compositor.Detach(surface);
+            foreach (var texture in textures) texture?.Dispose();
+            throw;
+        }
+        _surface = surface;
+
+        // The compositor shows these images until the first frame of the next surface
+        _compositor.WhenReleased(surface, HoldImages());
     }
 
     protected override SwapchainStatus AcquireCore(TimeSpan timeout, out SwapchainAcquisition acquisition)
@@ -332,7 +352,7 @@ sealed class SharedSwapchain(GraphicsDevice device, ICompositor compositor) : Sw
         if (!frame.LastUse.Wait(timeout)) return SwapchainStatus.Timeout;
 
         // The compositor gives the image back with a fence, -1 when it has already finished
-        if (!_compositor.TryGetRelease(_next, timeout, out var fence)) return SwapchainStatus.Timeout;
+        if (!_compositor.TryGetRelease(_surface, _next, timeout, out var fence)) return SwapchainStatus.Timeout;
         frame.Acquired!.ImportHandle(ExternalSemaphoreHandleType.SyncFd, fence);
         _compositor.Close(fence);
 
@@ -349,7 +369,7 @@ sealed class SharedSwapchain(GraphicsDevice device, ICompositor compositor) : Sw
         var fence = _frames[imageIndex].Rendered!.ExportHandle();
         try
         {
-            _compositor.Commit(imageIndex, fence); // Duplicates the descriptor
+            _compositor.Commit(_surface, imageIndex, fence); // Duplicates the descriptor
         }
         finally
         {
@@ -380,9 +400,11 @@ sealed class SharedSwapchain(GraphicsDevice device, ICompositor compositor) : Sw
 
 What to decide in a real one:
 
-- **Resize.** The compositor shows an old image until the first frame with the new ones. Override `OnImagesRetired` to do nothing, and call `ReleaseImages` with the same number when the compositor says that it has finished.
+- **Resize.** The target can show an old image until the first frame with the new ones. `HoldImages` keeps the images of the last `SetImages` alive: dispose its result when the target says that it has finished, or when it never had one of these images to show.
+- **Shutdown.** `DisposeCore` stops the target. If the target may go on after it, because it is in another process or could not be stopped, let an object that lives longer dispose the result of `HoldImages`, before the disposal of the device.
+- **Abandoned frames.** A `Resize` or a disposal can come after `Acquire` or after the submission. The base class consumes the signals of the semaphores that nobody waits for, then calls `CancelAcquireCore`: the semaphores and the image are free when the token that it receives is completed.
 - **Images from elsewhere.** When the display allocates the images (with GBM for example), import them: see `ImportTexture` below. Give what must live as long as the images to the last parameter of `SetImages`: it is disposed when the GPU and the target have both finished with them.
-- **Errors.** When `PresentCore` throws, the image is still submitted and `Present` can be called again. Call `Fault` first when the target is lost: the swapchain can then only be disposed. The base class does it when the fence of the frame was already exported.
+- **Errors.** When `ResizeCore` throws, the swapchain has nothing to acquire until the next `Resize`. Call `SetImages` last, so that the target already knows the images; until then the textures are yours to dispose. When `PresentCore` throws, the image is still submitted and `Present` can be called again. Call `Fault` first when the target is lost: the swapchain can then only be disposed. The base class does it when the fence of the frame was already exported.
 
 Two complete implementations are in [XenoAtom.Graphics.Swapchain.Tests](../src/XenoAtom.Graphics.Swapchain.Tests): [SoftwareSwapchain](../src/XenoAtom.Graphics.Swapchain.Tests/SoftwareSwapchain.cs), and [SharedSwapchain](../src/XenoAtom.Graphics.Swapchain.Tests/SharedSwapchain.cs) with its [Compositor](../src/XenoAtom.Graphics.Swapchain.Tests/Compositor.cs) on a second device. They use only the public API.
 
@@ -426,9 +448,10 @@ device.Submit(new SubmitDescription
 - `ExternalTextureOwner.Foreign` is another GPU, a display or the CPU. `External` is another Vulkan device with the same driver. `None` changes only the layout.
 - Acquire a texture with `ExternalTextureState.Discarded` when its content is not needed, such as before its first use.
 - The texture can stay with the device for several submissions: acquire it in the first one, and release it in the last one. A command buffer that uses a texture that is not acquired is refused.
-- An external texture has only the usages that you ask for. Add `TransferSource` or `TransferDestination` to copy it.
+- An external texture has only the usages that you ask for. Add `TransferSource` or `TransferDestination` to copy it. A layout outside, such as `TextureLayout.TransferSource`, needs its usage too.
+- The images of a swapchain are transferred by the swapchain only: a submission that lists one of them is refused.
 
-**Semaphores.** `ExportHandle` and `ImportHandle` share a semaphore. A sync file (`SyncFd`) is one signal of a binary semaphore: export it after the submission that signals it, and import it before the submission that waits for it, at each frame. An opaque handle is the semaphore itself: share it once.
+**Semaphores.** `ExportHandle` and `ImportHandle` share a semaphore. A sync file (`SyncFd`) is one signal of a binary semaphore: export it after the submission that signals it, and import it before the submission that waits for it, at each frame. The semaphore that imports it must be unsignaled, and not shared by an opaque handle. An opaque handle is the semaphore itself: share it once. The device then cannot see what the other side submits: before you use a binary semaphore whose signal depends on a value of a shared timeline, be sure that the other side has submitted the signal of this value.
 
 **Handles.** What `ExportMemory` and `ExportHandle` return belongs to you: close it. What you give to `ImportTexture` and `ImportHandle` still belongs to you: the library duplicates what it keeps, so close it when you want.
 

@@ -51,11 +51,22 @@ public sealed unsafe class TimestampQueryPool : GraphicsDeviceObject
     /// <returns><c>true</c> if the GPU has written the time, <c>false</c> otherwise.</returns>
     /// <exception cref="ArgumentOutOfRangeException">The index is not below <see cref="QueryCount"/>.</exception>
     /// <exception cref="GraphicsDeviceLostException">The device is lost.</exception>
+    /// <exception cref="ObjectDisposedException">The pool is disposed.</exception>
     public bool TryGetTimestamp(uint index, out TimeSpan time)
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, QueryCount);
+        ThrowIfDisposed();
         ulong ticks;
-        var result = vkGetQueryPoolResults(Device.VkDevice, VkQueryPool, index, 1, sizeof(ulong), &ticks, sizeof(ulong), VK_QUERY_RESULT_64_BIT);
+        VkResult result;
+        AddReference();
+        try
+        {
+            result = vkGetQueryPoolResults(Device.VkDevice, VkQueryPool, index, 1, sizeof(ulong), &ticks, sizeof(ulong), VK_QUERY_RESULT_64_BIT);
+        }
+        finally
+        {
+            ReleaseReference();
+        }
         if (result == VK_NOT_READY)
         {
             time = default;

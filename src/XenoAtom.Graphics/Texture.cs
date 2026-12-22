@@ -224,7 +224,7 @@ public sealed unsafe partial class Texture : GraphicsDeviceObject, IMappableReso
         var aspect = (Usage & TextureUsage.DepthStencil) == 0 ? VK_IMAGE_ASPECT_COLOR_BIT
             : FormatHelpers.IsStencilFormat(Format) ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT
             : VK_IMAGE_ASPECT_DEPTH_BIT;
-        return new TrackedImage(Id, VkImage, aspect, MipLevels, ActualArrayLayers, restingLayout) { ExternalTexture = IsExternal ? this : null };
+        return new TrackedImage(Id, VkImage, aspect, MipLevels, ActualArrayLayers, restingLayout) { GuardedTexture = IsExternal ? this : null };
     }
 
     // The layout between command buffers is the one of the most common use, so that this use needs no barrier.

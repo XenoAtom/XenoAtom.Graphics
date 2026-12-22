@@ -14,5 +14,9 @@ internal enum NativeCall
     EndCommandBuffer,
     ResetCommandPool,
     AllocateDescriptorSet,
-    WaitDeviceIdle
+    WaitDeviceIdle,
+    QueueSubmit,
+    QueuePresent,
+    CreateSwapchain,
+    WaitForPresents
 }

@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System;
+using System.Collections.Generic;
 using XenoAtom.Graphics.Vk;
 using XenoAtom.Interop;
 using static XenoAtom.Interop.vulkan;
@@ -50,14 +51,25 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
         // The last submission that uses the semaphore
         public ulong LastSubmission;
 
-        // The highest value that the submissions set in a timeline semaphore
+        // The last submission that waits for the semaphore
+        public ulong LastWaitSubmission;
+
+        // The highest values that the submissions set in a timeline semaphore, and wait for
         public ulong LastSignalValue;
+        public ulong LastWaitValue;
     }
 
     internal readonly VkSemaphore VkSemaphore;
     private readonly ExternalSemaphoreHandleType? _exportType;
+
+    // All of this is protected by the lock of the queue
     private SubmissionState _state;
     private bool _isWin32HandleExported;
+    private bool _isImported;
+    private int _hostWaitCount;
+
+    // The values that the pending submissions will set in a timeline semaphore, in increasing order. It can also contain values that are already reached.
+    private readonly List<ulong> _pendingSignals = new();
 
     internal GraphicsSemaphore(GraphicsDevice device, in SemaphoreDescription description) : base(device)
     {
@@ -109,8 +121,15 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
         get
         {
             ThrowIfNotTimeline();
-            Device.CheckDeviceResult(vkGetSemaphoreCounterValue(Device.VkDevice, VkSemaphore, out var value), "Unable to get the value of a semaphore.");
-            return value;
+            AddReference();
+            try
+            {
+                lock (Device.QueueLock) return GetCurrentValue();
+            }
+            finally
+            {
+                ReleaseReference();
+            }
         }
     }
 
@@ -119,18 +138,28 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     /// </summary>
     /// <param name="value">The new value, above the current one and below the ones that the pending submissions will set.</param>
     /// <exception cref="InvalidOperationException">The semaphore is a binary one.</exception>
-    /// <exception cref="ArgumentOutOfRangeException">The value is not above the current one, or not below the one of a pending submission.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The value is not above the current one, not below the ones of the pending submissions, or too far from the current one.</exception>
     /// <exception cref="GraphicsException">The driver failed.</exception>
     /// <exception cref="ObjectDisposedException">The semaphore is disposed.</exception>
     public void Signal(ulong value)
     {
         ThrowIfNotTimeline();
-        lock (Device.QueueLock)
+        AddReference();
+        try
         {
-            var isLastPending = !Device.IsCompleted(_state.SignalSubmission);
-            if (value <= Value || (isLastPending && value >= _state.LastSignalValue)) ThrowInvalidValue(value);
-            var info = new VkSemaphoreSignalInfo { semaphore = VkSemaphore, value = value };
-            Device.CheckDeviceResult(vkSignalSemaphore(Device.VkDevice, info), "Unable to signal a semaphore.");
+            lock (Device.QueueLock)
+            {
+                var current = GetCurrentValue();
+                RemoveReachedSignals(current);
+                if (value <= current || (_pendingSignals.Count > 0 && value >= _pendingSignals[0])) ThrowInvalidValue(value);
+                ThrowIfTooFar(value, current);
+                var info = new VkSemaphoreSignalInfo { semaphore = VkSemaphore, value = value };
+                Device.CheckDeviceResult(vkSignalSemaphore(Device.VkDevice, info), "Unable to signal a semaphore.");
+            }
+        }
+        finally
+        {
+            ReleaseReference();
         }
     }
 
@@ -147,12 +176,25 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     public bool Wait(ulong value, TimeSpan timeout)
     {
         ThrowIfNotTimeline();
-        var semaphore = VkSemaphore;
-        var info = new VkSemaphoreWaitInfo { semaphoreCount = 1, pSemaphores = &semaphore, pValues = &value };
-        var result = vkWaitSemaphores(Device.VkDevice, info, Util.ToNanoseconds(timeout));
-        if (result == VK_TIMEOUT) return false;
-        Device.CheckDeviceResult(result, "Unable to wait for a semaphore.");
-        return true;
+        var nanoseconds = Util.ToNanoseconds(timeout);
+
+        // The semaphore can be disposed during the wait, but it cannot become another one
+        AddReference();
+        lock (Device.QueueLock) _hostWaitCount++;
+        try
+        {
+            var semaphore = VkSemaphore;
+            var info = new VkSemaphoreWaitInfo { semaphoreCount = 1, pSemaphores = &semaphore, pValues = &value };
+            var result = vkWaitSemaphores(Device.VkDevice, info, nanoseconds);
+            if (result == VK_TIMEOUT) return false;
+            Device.CheckDeviceResult(result, "Unable to wait for a semaphore.");
+            return true;
+        }
+        finally
+        {
+            lock (Device.QueueLock) _hostWaitCount--;
+            ReleaseReference();
+        }
     }
 
     /// <summary>
@@ -167,8 +209,8 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     /// <para>An opaque handle is the semaphore itself: it is exported once, and the values or the signals are then shared.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">
-    /// The semaphore was not created to be exported, no submission signals it (sync file), the submission waits for a timeline value that nothing has submitted yet (sync file), or its
-    /// Windows handle was already exported.
+    /// The semaphore was not created to be exported or is itself imported, no submission signals it (sync file), the submission waits for a timeline value that nothing has submitted yet
+    /// (sync file, see <see cref="GraphicsDevice.Submit(in SubmitDescription)"/>), or the export of its Windows handle was already tried.
     /// </exception>
     /// <exception cref="GraphicsException">The driver failed. A semaphore whose sync file cannot be exported can then only be disposed.</exception>
     /// <exception cref="ObjectDisposedException">The semaphore is disposed.</exception>
@@ -177,46 +219,61 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
         ThrowIfDisposed();
         if (_exportType is not { } exportType) throw new InvalidOperationException($"The semaphore was not created with {nameof(SemaphoreDescription)}.{nameof(SemaphoreDescription.ExportType)}.");
 
-        lock (Device.QueueLock)
+        AddReference();
+        try
         {
-            if (exportType == ExternalSemaphoreHandleType.SyncFd)
-            {
-                ThrowIfFaulted();
-                if (_state.Payload != PayloadKind.Signaled) throw new InvalidOperationException("A sync file can be exported only after the submission that signals the semaphore.");
-                if (Device.HasUnresolvedWait(_state.SignalSubmission))
-                {
-                    throw new InvalidOperationException("A sync file cannot be exported while its submission, or an earlier one, waits for a timeline value that nothing has submitted yet.");
-                }
-            }
-
-            nint handle;
-            VkResult result;
-            if (exportType == ExternalSemaphoreHandleType.OpaqueWin32)
-            {
-                if (_isWin32HandleExported) throw new InvalidOperationException("The Windows handle of a semaphore can be exported only once: duplicate it with DuplicateHandle.");
-                var info = new VkSemaphoreGetWin32HandleInfoKHR { semaphore = VkSemaphore, handleType = GraphicsAdapter.ToVulkan(exportType) };
-                result = Device.ExternalFunctions.vkGetSemaphoreWin32HandleKHR.Invoke(Device.VkDevice, &info, &handle);
-                _isWin32HandleExported = result == VK_SUCCESS;
-            }
-            else
-            {
-                var info = new VkSemaphoreGetFdInfoKHR { semaphore = VkSemaphore, handleType = GraphicsAdapter.ToVulkan(exportType) };
-                int fd;
-                result = Device.ExternalFunctions.vkGetSemaphoreFdKHR.Invoke(Device.VkDevice, &info, &fd);
-                handle = fd;
-            }
-
-            if (exportType == ExternalSemaphoreHandleType.SyncFd)
-            {
-                _state.Payload = result == VK_SUCCESS ? PayloadKind.Unsignaled : PayloadKind.Faulted;
-            }
-            else if (result == VK_SUCCESS)
-            {
-                _state.Payload = PayloadKind.Shared;
-            }
-            Device.CheckDeviceResult(result, "Unable to export a semaphore.");
-            return handle;
+            lock (Device.QueueLock) return ExportHandle(exportType);
         }
+        finally
+        {
+            ReleaseReference();
+        }
+    }
+
+    // The caller has the lock of the queue
+    private nint ExportHandle(ExternalSemaphoreHandleType exportType)
+    {
+        // The driver may not be able to export the handle type of the import in another one
+        if (_isImported) throw new InvalidOperationException("An imported semaphore cannot be exported.");
+        if (exportType == ExternalSemaphoreHandleType.SyncFd)
+        {
+            ThrowIfFaulted();
+            if (_state.Payload != PayloadKind.Signaled || _state.SignalSubmission == 0) throw new InvalidOperationException("A sync file can be exported only after the submission that signals the semaphore.");
+            if (Device.HasUnresolvedWait(_state.SignalSubmission))
+            {
+                throw new InvalidOperationException("A sync file cannot be exported while its submission, or an earlier one, waits for a timeline value that nothing has submitted yet.");
+            }
+        }
+
+        nint handle;
+        VkResult result;
+        if (exportType == ExternalSemaphoreHandleType.OpaqueWin32)
+        {
+            if (_isWin32HandleExported) throw new InvalidOperationException("The Windows handle of a semaphore can be exported only once: duplicate it with DuplicateHandle.");
+            var info = new VkSemaphoreGetWin32HandleInfoKHR { semaphore = VkSemaphore, handleType = GraphicsAdapter.ToVulkan(exportType) };
+
+            // Vulkan allows a single call, even when it fails
+            _isWin32HandleExported = true;
+            result = Device.ExternalFunctions.vkGetSemaphoreWin32HandleKHR.Invoke(Device.VkDevice, &info, &handle);
+        }
+        else
+        {
+            var info = new VkSemaphoreGetFdInfoKHR { semaphore = VkSemaphore, handleType = GraphicsAdapter.ToVulkan(exportType) };
+            int fd;
+            result = Device.ExternalFunctions.vkGetSemaphoreFdKHR.Invoke(Device.VkDevice, &info, &fd);
+            handle = fd;
+        }
+
+        if (exportType == ExternalSemaphoreHandleType.SyncFd)
+        {
+            _state.Payload = result == VK_SUCCESS ? PayloadKind.Unsignaled : PayloadKind.Faulted;
+        }
+        else if (result == VK_SUCCESS)
+        {
+            _state.Payload = PayloadKind.Shared;
+        }
+        Device.CheckDeviceResult(result, "Unable to export a semaphore.");
+        return handle;
     }
 
     /// <summary>
@@ -228,7 +285,10 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     /// <para>A sync file gives one signal to a binary semaphore, for the next submission that waits for it. Then the semaphore can import another one, once this submission is completed.</para>
     /// <para>An opaque handle makes this semaphore the same as the exported one, which must have the same <see cref="Kind"/>.</para>
     /// </remarks>
-    /// <exception cref="InvalidOperationException">A submission that uses the semaphore is not completed, or a sync file is imported in a timeline semaphore.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// A submission that uses the semaphore is not completed, a thread waits for it, or a sync file is imported in a semaphore that is a timeline one, is already signaled or is shared by
+    /// an opaque handle.
+    /// </exception>
     /// <exception cref="GraphicsException">The feature that the handle requires is not enabled, or the driver failed.</exception>
     /// <exception cref="ObjectDisposedException">The semaphore is disposed.</exception>
     public void ImportHandle(ExternalSemaphoreHandleType handleType, nint handle)
@@ -238,69 +298,117 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
         var isSyncFile = handleType == ExternalSemaphoreHandleType.SyncFd;
         if (isSyncFile && Kind != SemaphoreKind.Binary) throw new InvalidOperationException("A sync file can be imported only in a binary semaphore.");
 
-        lock (Device.QueueLock)
+        AddReference();
+        try
         {
-            ThrowIfFaulted();
-            if (!Device.IsCompleted(_state.LastSubmission)) throw new InvalidOperationException("A submission that uses the semaphore is not completed.");
+            lock (Device.QueueLock)
+            {
+                ThrowIfFaulted();
+                if (!Device.IsCompleted(_state.LastSubmission)) throw new InvalidOperationException("A submission that uses the semaphore is not completed.");
+                if (_hostWaitCount != 0) throw new InvalidOperationException("A thread waits for the semaphore.");
 
-            VkResult result;
-            if (handleType == ExternalSemaphoreHandleType.OpaqueWin32)
-            {
-                var info = new VkImportSemaphoreWin32HandleInfoKHR { semaphore = VkSemaphore, handleType = GraphicsAdapter.ToVulkan(handleType), handle = handle };
-                result = Device.ExternalFunctions.vkImportSemaphoreWin32HandleKHR.Invoke(Device.VkDevice, &info);
+                // The wait for a sync file gives back to the semaphore the state that it had before the import: only an unsignaled one is useful
+                if (isSyncFile && _state.Payload != PayloadKind.Unsignaled) throw new InvalidOperationException("A sync file cannot be imported in a semaphore that is already signaled, or shared by an opaque handle.");
+
+                VkResult result;
+                if (handleType == ExternalSemaphoreHandleType.OpaqueWin32)
+                {
+                    var info = new VkImportSemaphoreWin32HandleInfoKHR { semaphore = VkSemaphore, handleType = GraphicsAdapter.ToVulkan(handleType), handle = handle };
+                    result = Device.ExternalFunctions.vkImportSemaphoreWin32HandleKHR.Invoke(Device.VkDevice, &info);
+                }
+                else
+                {
+                    // A successful import takes the descriptor
+                    var fd = isSyncFile && handle == -1 ? -1 : FileDescriptor.Duplicate(handle);
+                    var info = new VkImportSemaphoreFdInfoKHR { semaphore = VkSemaphore, handleType = GraphicsAdapter.ToVulkan(handleType), fd = fd };
+                    if (isSyncFile) info.flags = VK_SEMAPHORE_IMPORT_TEMPORARY_BIT;
+                    result = Device.ExternalFunctions.vkImportSemaphoreFdKHR.Invoke(Device.VkDevice, &info);
+                    if (result != VK_SUCCESS && fd >= 0) FileDescriptor.Close(fd);
+                }
+                Device.CheckDeviceResult(result, "Unable to import a semaphore.");
+                if (isSyncFile)
+                {
+                    _state.Payload = PayloadKind.Signaled;
+                    _state.SignalSubmission = 0;
+                }
+                else
+                {
+                    // What is known of the previous semaphore does not hold for this one
+                    _state = new SubmissionState { Payload = PayloadKind.Shared, LastSubmission = _state.LastSubmission };
+                    _pendingSignals.Clear();
+                    _isImported = true;
+                }
             }
-            else
-            {
-                // A successful import takes the descriptor
-                var fd = isSyncFile && handle == -1 ? -1 : FileDescriptor.Duplicate(handle);
-                var info = new VkImportSemaphoreFdInfoKHR { semaphore = VkSemaphore, handleType = GraphicsAdapter.ToVulkan(handleType), fd = fd };
-                if (isSyncFile) info.flags = VK_SEMAPHORE_IMPORT_TEMPORARY_BIT;
-                result = Device.ExternalFunctions.vkImportSemaphoreFdKHR.Invoke(Device.VkDevice, &info);
-                if (result != VK_SUCCESS && fd >= 0) FileDescriptor.Close(fd);
-            }
-            Device.CheckDeviceResult(result, "Unable to import a semaphore.");
-            _state.Payload = isSyncFile ? PayloadKind.Signaled : PayloadKind.Shared;
-            _state.SignalSubmission = 0;
+        }
+        finally
+        {
+            ReleaseReference();
         }
     }
 
     /// <summary>
-    /// Changes the state for a submission that waits for the semaphore, and returns the old one. The caller has the lock of the queue.
+    /// Changes the state for a submission that waits for the semaphore, and returns the old one. The caller has the lock of the queue, and a reference on the semaphore.
     /// </summary>
-    internal SubmissionState PrepareWait(ulong submission)
+    /// <param name="submission">The number of the submission.</param>
+    /// <param name="value">The value of a timeline semaphore.</param>
+    /// <param name="isResolved">False when nothing that is submitted will end the wait: the CPU has to do it.</param>
+    internal SubmissionState PrepareWait(ulong submission, ulong value, out bool isResolved)
     {
         ThrowIfDisposed();
         var state = _state;
-        if (Kind == SemaphoreKind.Binary)
+        isResolved = true;
+        if (Kind == SemaphoreKind.Timeline)
+        {
+            // The outside can have submitted the signal of a shared one: only the caller knows it
+            if (_state.LastSignalValue < value)
+            {
+                var current = GetCurrentValue();
+                ThrowIfTooFar(value, current);
+                isResolved = current >= value || _state.Payload == PayloadKind.Shared;
+            }
+            _state.LastWaitValue = Math.Max(_state.LastWaitValue, value);
+        }
+        else
         {
             ThrowIfFaulted();
             if (_state.Payload == PayloadKind.Unsignaled) throw new GraphicsException("A submission cannot wait for a binary semaphore that nothing signals.");
-            if (_state.Payload == PayloadKind.Signaled) _state.Payload = PayloadKind.Unsignaled;
+            if (_state.LastWaitSubmission == submission) throw new GraphicsException("A submission cannot wait twice for a binary semaphore.");
+            if (_state.Payload == PayloadKind.Signaled)
+            {
+                ThrowIfSignalIsBlocked();
+                _state.Payload = PayloadKind.Unsignaled;
+            }
         }
+        _state.LastWaitSubmission = submission;
         _state.LastSubmission = submission;
         return state;
     }
 
     /// <summary>
-    /// Changes the state for a submission that signals the semaphore, and returns the old one. The caller has the lock of the queue.
+    /// Changes the state for a submission that signals the semaphore, after its waits, and returns the old one. The caller has the lock of the queue, and a reference on the semaphore.
     /// </summary>
     internal SubmissionState PrepareSignal(ulong submission, ulong value)
     {
         ThrowIfDisposed();
         var state = _state;
+        if (_state.SignalSubmission == submission) throw new GraphicsException("A submission cannot signal a semaphore twice.");
         if (Kind == SemaphoreKind.Timeline)
         {
-            ThrowIfNotIncreasing(value);
+            // The semaphore already has the values of the waits when the signal is executed
+            var current = GetCurrentValue();
+            if (value <= current || value <= _state.LastSignalValue || value <= _state.LastWaitValue) ThrowInvalidValue(value);
+            ThrowIfTooFar(value, current);
+            RemoveReachedSignals(current);
+            _pendingSignals.Add(value);
             _state.LastSignalValue = value;
-            _state.SignalSubmission = submission;
         }
         else
         {
             ThrowIfFaulted();
             if (_state.Payload == PayloadKind.Signaled) throw new GraphicsException("A binary semaphore that is already signaled must be waited for, or exported as a sync file, before the next signal.");
             if (_state.Payload == PayloadKind.Unsignaled) _state.Payload = PayloadKind.Signaled;
-            _state.SignalSubmission = submission;
         }
+        _state.SignalSubmission = submission;
         _state.LastSubmission = submission;
         return state;
     }
@@ -308,16 +416,45 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     /// <summary>
     /// Restores the state when the submission failed. The caller has the lock of the queue.
     /// </summary>
-    internal void Restore(in SubmissionState state) => _state = state;
+    internal void Restore(in SubmissionState state)
+    {
+        if (_state.LastSignalValue != state.LastSignalValue) _pendingSignals.RemoveAt(_pendingSignals.Count - 1);
+        _state = state;
+    }
 
     /// <summary>
-    /// Says whether a value is reached, or will be by what is submitted. The caller has the lock of the queue.
+    /// Checks that the signal of a binary semaphore does not depend on a timeline value that nothing has submitted: Vulkan does not allow to use it before. The caller has the lock of the queue.
     /// </summary>
-    internal bool IsValueSubmitted(ulong value)
+    internal void ThrowIfSignalIsBlocked()
     {
-        if (_state.LastSignalValue >= value) return true;
-        Device.CheckDeviceResult(vkGetSemaphoreCounterValue(Device.VkDevice, VkSemaphore, out var current), "Unable to get the value of a semaphore.");
-        return current >= value;
+        if (Device.HasUnresolvedWait(_state.SignalSubmission))
+        {
+            throw new GraphicsException("A binary semaphore cannot be used while the submission that signals it, or an earlier one, waits for a timeline value that nothing has submitted yet.");
+        }
+    }
+
+    /// <summary>
+    /// Gets the value of a timeline semaphore. The caller has the lock of the queue, and a reference on the semaphore.
+    /// </summary>
+    internal ulong GetCurrentValue()
+    {
+        Device.CheckDeviceResult(vkGetSemaphoreCounterValue(Device.VkDevice, VkSemaphore, out var value), "Unable to get the value of a semaphore.");
+        return value;
+    }
+
+    private void RemoveReachedSignals(ulong current)
+    {
+        var count = 0;
+        while (count < _pendingSignals.Count && _pendingSignals[count] <= current) count++;
+        _pendingSignals.RemoveRange(0, count);
+    }
+
+    private void ThrowIfTooFar(ulong value, ulong current)
+    {
+        if (value > current && value - current > Device.Adapter.MaxTimelineValueDifference)
+        {
+            throw new ArgumentOutOfRangeException(nameof(value), value, $"The value of a timeline semaphore cannot be more than {Device.Adapter.MaxTimelineValueDifference} above the current one.");
+        }
     }
 
     /// <summary>
@@ -344,13 +481,13 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     }
 
     /// <summary>
-    /// True when no pending submission uses the semaphore.
+    /// True when a binary semaphore is unsignaled, and no pending submission uses it.
     /// </summary>
     internal bool IsFree
     {
         get
         {
-            lock (Device.QueueLock) return Device.IsCompleted(_state.LastSubmission);
+            lock (Device.QueueLock) return _state.Payload == PayloadKind.Unsignaled && Device.IsCompleted(_state.LastSubmission);
         }
     }
 
@@ -368,11 +505,6 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     {
         ThrowIfDisposed();
         if (Kind != SemaphoreKind.Timeline) throw new InvalidOperationException("Only a timeline semaphore has a value.");
-    }
-
-    private void ThrowIfNotIncreasing(ulong value)
-    {
-        if (IsValueSubmitted(value)) ThrowInvalidValue(value);
     }
 
     private static void ThrowInvalidValue(ulong value) => throw new ArgumentOutOfRangeException(nameof(value), value, "The value of a timeline semaphore must increase.");

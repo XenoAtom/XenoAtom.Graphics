@@ -3,6 +3,8 @@
 // See license.txt file in the project root for full license information.
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace XenoAtom.Graphics.Tests;
 
@@ -18,7 +20,12 @@ internal sealed class SharedSwapchain : Swapchain
     private readonly Frame[] _frames = new Frame[FrameCount];
     private readonly GraphicsSemaphore? _timeline;
     private readonly GraphicsSemaphore? _compositorTimeline;
+
+    // The images that the compositor knows: the ones of the current surface, and of the old ones that it may still show. They are held until it has finished with them.
+    private readonly Dictionary<long, IDisposable> _surfaces = new();
     private long _surface;
+    private bool _isSurfaceShown;
+
     private ulong _frameNumber;
     private int _nextFrame;
 
@@ -39,11 +46,7 @@ internal sealed class SharedSwapchain : Swapchain
             {
                 _timeline = device.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline) { ExportType = compositor.Mode.Semaphore });
                 _compositorTimeline = device.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
-                var handle = _timeline.ExportHandle();
-                var compositorHandle = compositor.Connect(handle);
-                _compositorTimeline.ImportHandle(compositor.Mode.Semaphore, compositorHandle);
-                NativeHandle.Close(handle);
-                NativeHandle.Close(compositorHandle);
+                ConnectTimelines(_timeline, _compositorTimeline);
             }
             compositor.SurfaceReleased = ReleaseSurface;
             Resize(width, height);
@@ -56,13 +59,14 @@ internal sealed class SharedSwapchain : Swapchain
     }
 
     /// <summary>The retired surfaces that the compositor still shows.</summary>
-    public int RetiredCount { get; private set; }
+    public int RetiredCount => _surfaces.Keys.Count(surface => surface != _surface);
 
     protected override void ResizeCore(uint width, uint height)
     {
         var description = TextureDescription.Texture2D(width, height, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, Usage);
-        var textures = new Texture[FrameCount];
-        var images = new SharedImage[FrameCount];
+        var surface = _surface + 1;
+        var isAttached = false;
+        var textures = new List<Texture>();
         try
         {
             for (var i = 0; i < FrameCount; i++)
@@ -72,29 +76,34 @@ internal sealed class SharedSwapchain : Swapchain
                 {
                     export = export with { DrmFormatModifiers = Array.ConvertAll(Device.Adapter.GetDrmFormatModifiers(description.Format), modifier => modifier.Modifier) };
                 }
-                var texture = textures[i] = Device.CreateExportableTexture(description, export);
-                var planes = new TexturePlaneLayout[texture.PlaneCount];
-                for (var plane = 0; plane < planes.Length; plane++) planes[plane] = texture.GetPlaneLayout(plane);
-                images[i] = new SharedImage(texture.ExportMemory(out var memoryInfo), memoryInfo, texture.DrmFormatModifier, planes);
+                textures.Add(Device.CreateExportableTexture(description, export));
             }
+            Attach(surface, description, textures);
+            isAttached = true;
 
-            _surface = SetImages(Array.ConvertAll(textures, texture => new SwapchainImage(texture, Compositor.SharedState)), null, null);
-            _compositor.Attach(_surface, description, images);
+            // Last: from here, the images belong to the base class and the next frame uses them
+            SetImages(textures.Select(texture => new SwapchainImage(texture, Compositor.SharedState)).ToArray(), null, null);
         }
-        finally
+        catch
         {
-            foreach (var image in images)
-            {
-                if (image.Memory != 0) NativeHandle.Close(image.Memory);
-            }
+            if (isAttached) _compositor.Detach(surface);
+            foreach (var texture in textures) texture.Dispose();
+            throw;
         }
+
+        // The compositor shows the old surface until the first frame of the new one. It never releases a surface that it has not shown.
+        var previous = _surface;
+        _surface = surface;
+        _surfaces.Add(surface, HoldImages());
+        if (previous != 0 && !_isSurfaceShown)
+        {
+            _compositor.Detach(previous);
+            ReleaseSurface(previous);
+        }
+        _isSurfaceShown = false;
 
         // The compositor has not used the new images yet
-        for (var i = 0; i < FrameCount; i++)
-        {
-            CloseFence(ref _frames[i]);
-            _frames[i].HasFence = false;
-        }
+        for (var i = 0; i < FrameCount; i++) CloseFence(ref _frames[i]);
     }
 
     protected override SwapchainStatus AcquireCore(TimeSpan timeout, out SwapchainAcquisition acquisition)
@@ -115,10 +124,9 @@ internal sealed class SharedSwapchain : Swapchain
             else
             {
                 frame.Acquired!.ImportHandle(ExternalSemaphoreHandleType.SyncFd, frame.Fence);
-                CloseFence(ref frame);
                 wait = frame.Acquired!;
             }
-            frame.HasFence = false;
+            CloseFence(ref frame);
         }
         acquisition = new SwapchainAcquisition(_nextFrame, wait);
         _nextFrame = (_nextFrame + 1) % FrameCount;
@@ -136,6 +144,7 @@ internal sealed class SharedSwapchain : Swapchain
         {
             frame.Fence = _compositor.Commit(_surface, imageIndex, fence);
             frame.HasFence = true;
+            _isSurfaceShown = true;
         }
         finally
         {
@@ -146,12 +155,15 @@ internal sealed class SharedSwapchain : Swapchain
 
     protected override void CancelAcquireCore(int imageIndex, SubmissionToken submission) => _frames[imageIndex].LastUse = submission;
 
-    // The compositor shows an image of the old surface until the first frame of the new one
-    protected override void OnImagesRetired(long generation) => RetiredCount++;
-
     protected override void DisposeCore()
     {
         _compositor.SurfaceReleased = null;
+        foreach (var (surface, images) in _surfaces)
+        {
+            _compositor.Detach(surface);
+            images.Dispose();
+        }
+        _surfaces.Clear();
         for (var i = 0; i < FrameCount; i++)
         {
             CloseFence(ref _frames[i]);
@@ -164,13 +176,54 @@ internal sealed class SharedSwapchain : Swapchain
 
     private void ReleaseSurface(long surface)
     {
-        RetiredCount--;
-        ReleaseImages(surface);
+        if (_surfaces.Remove(surface, out var images)) images.Dispose();
+    }
+
+    private void Attach(long surface, in TextureDescription description, List<Texture> textures)
+    {
+        var images = new List<SharedImage>();
+        try
+        {
+            foreach (var texture in textures)
+            {
+                var planes = new TexturePlaneLayout[texture.PlaneCount];
+                for (var plane = 0; plane < planes.Length; plane++) planes[plane] = texture.GetPlaneLayout(plane);
+                images.Add(new SharedImage(texture.ExportMemory(out var memoryInfo), memoryInfo, texture.DrmFormatModifier, planes));
+            }
+            _compositor.Attach(surface, description, images.ToArray());
+        }
+        finally
+        {
+            foreach (var image in images) NativeHandle.Close(image.Memory);
+        }
+    }
+
+    private void ConnectTimelines(GraphicsSemaphore timeline, GraphicsSemaphore compositorTimeline)
+    {
+        nint compositorHandle;
+        var handle = timeline.ExportHandle();
+        try
+        {
+            compositorHandle = _compositor.Connect(handle);
+        }
+        finally
+        {
+            NativeHandle.Close(handle);
+        }
+        try
+        {
+            compositorTimeline.ImportHandle(_compositor.Mode.Semaphore, compositorHandle);
+        }
+        finally
+        {
+            NativeHandle.Close(compositorHandle);
+        }
     }
 
     private void CloseFence(ref Frame frame)
     {
         if (frame.HasFence && _timeline is null) NativeHandle.Close(frame.Fence);
+        frame.HasFence = false;
     }
 
     private struct Frame
