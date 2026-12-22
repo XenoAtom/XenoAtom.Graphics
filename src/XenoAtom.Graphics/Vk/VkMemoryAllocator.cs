@@ -394,7 +394,7 @@ internal sealed unsafe class VkMemoryAllocator : IDisposable
     private bool TryCreateBlock(uint typeIndex, ulong size, void* pNext, bool ignoreBudget, VkMemoryPool? pool, out VkMemoryBlock block, bool isMapped = true)
     {
         block = null!;
-        if (size > _maxAllocationSize) return false;
+        if (size > _maxAllocationSize || size > GetHeapSize(typeIndex)) return false;
         if (!ignoreBudget && !IsInBudget(typeIndex, size)) return false;
 
         if (Interlocked.Increment(ref _nativeAllocationCount) > MaxNativeAllocationCount)
@@ -495,8 +495,7 @@ internal sealed unsafe class VkMemoryAllocator : IDisposable
         ref var pool = ref _pools[typeIndex * PoolsPerType + (uint)alignmentClass * 2 + (isSeparate ? 1u : 0u)];
         if (pool is null)
         {
-            var heapSize = (ulong)_properties.memoryHeaps[(int)_properties.memoryTypes[(int)typeIndex].heapIndex].size;
-            var blockSize = Math.Min(MaxBlockSize, 1UL << BitOperations.Log2(Math.Max(heapSize / 8, 1)));
+            var blockSize = Math.Min(MaxBlockSize, 1UL << BitOperations.Log2(Math.Max(GetHeapSize(typeIndex) / 8, 1)));
             blockSize = Math.Min(blockSize, 1UL << BitOperations.Log2(_maxAllocationSize));
             Interlocked.CompareExchange(ref pool, new VkMemoryPool(typeIndex, poolAlignment, blockSize), null);
         }
@@ -539,7 +538,7 @@ internal sealed unsafe class VkMemoryAllocator : IDisposable
             // Missing what is preferred is worse than having what is avoided
             var cost = 4 * BitOperations.PopCount((uint)(preferred & ~flags)) + BitOperations.PopCount((uint)(avoided & flags));
             if (kind == VkMemoryKind.Dynamic && (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0
-                && (ulong)_properties.memoryHeaps[(int)_properties.memoryTypes[(int)i].heapIndex].size <= SmallBarHeapSize)
+                && GetHeapSize(i) <= SmallBarHeapSize)
             {
                 cost += 8;
             }
@@ -553,6 +552,8 @@ internal sealed unsafe class VkMemoryAllocator : IDisposable
 
         return typeIndex != uint.MaxValue;
     }
+
+    private ulong GetHeapSize(uint typeIndex) => _properties.memoryHeaps[(int)_properties.memoryTypes[(int)typeIndex].heapIndex].size;
 
     private VkMemoryPropertyFlags GetFlags(uint typeIndex) => _properties.memoryTypes[(int)typeIndex].propertyFlags;
 
