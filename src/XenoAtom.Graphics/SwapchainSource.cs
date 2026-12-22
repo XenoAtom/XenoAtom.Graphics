@@ -38,7 +38,15 @@ namespace XenoAtom.Graphics
         /// <returns>A new SwapchainSource which can be used to create a <see cref="Swapchain"/> for the given Wayland surface.
         /// </returns>
         public static SwapchainSource CreateWayland(IntPtr display, IntPtr surface) => new WaylandSwapchainSource(display, surface);
+
+        /// <summary>
+        /// Creates a new SwapchainSource that is not shown anywhere (<c>VK_EXT_headless_surface</c>), to test the presentation without a window system.
+        /// </summary>
+        /// <returns>A new SwapchainSource which can be used to create a <see cref="Swapchain"/> without a window.</returns>
+        public static SwapchainSource CreateHeadless() => new HeadlessSwapchainSource();
     }
+
+    internal sealed class HeadlessSwapchainSource : SwapchainSource;
 
     internal sealed class Win32SwapchainSource : SwapchainSource
     {

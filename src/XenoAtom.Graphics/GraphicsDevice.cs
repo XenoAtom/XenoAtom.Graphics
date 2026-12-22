@@ -23,6 +23,7 @@ namespace XenoAtom.Graphics;
 public sealed unsafe partial class GraphicsDevice : GraphicsObject
 {
     private const string MemoryBudgetExtensionName = "VK_EXT_memory_budget";
+    private const string SwapchainMaintenanceExtensionName = "VK_EXT_swapchain_maintenance1";
 
     private readonly HashSet<string> _enabledExtensions;
     private readonly ConcurrentDictionary<VkFormat, VkFormatFeatureFlags> _formatFeatures = new();
@@ -116,6 +117,11 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
     public Sampler? AnisotropicSampler4x { get; }
 
     internal uint QueueFamilyIndex => Adapter.QueueFamilyIndex;
+
+    /// <summary>
+    /// True when a present can signal a fence.
+    /// </summary>
+    internal bool HasPresentFences => _enabledExtensions.Contains(SwapchainMaintenanceExtensionName);
 
     /// <summary>
     /// Gets the maximum count of samples of a 2D texture that is both a target and sampled.
@@ -300,6 +306,12 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
             }
         }
 
+        // Its feature is supported by all the devices that have the extension
+        var hasPresentFences = (features & GraphicsFeatures.Presentation) != 0 && adapter.SupportedExtensions.Contains(SwapchainMaintenanceExtensionName)
+                                                                              && adapter.Manager.EnabledInstanceExtensions.Contains(GraphicsManager.SurfaceMaintenanceExtensionName);
+        if (hasPresentFences) extensions.Add(SwapchainMaintenanceExtensionName);
+        var presentFenceFeature = new VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT { swapchainMaintenance1 = true };
+
         var priority = 1.0f;
         var queueInfo = new VkDeviceQueueCreateInfo
         {
@@ -310,10 +322,11 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
 
         var featureSet = new VkFeatureSet();
         featureSet.Enable(features);
+        presentFenceFeature.pNext = VkFeatureSet.Chain(&featureSet, features);
         using var nativeExtensions = new NativeStringArray(extensions);
         var createInfo = new VkDeviceCreateInfo
         {
-            pNext = VkFeatureSet.Chain(&featureSet, features),
+            pNext = hasPresentFences ? &presentFenceFeature : presentFenceFeature.pNext,
             queueCreateInfoCount = 1,
             pQueueCreateInfos = &queueInfo,
             enabledExtensionCount = nativeExtensions.Count,

@@ -35,4 +35,9 @@ public readonly ref struct SubmitDescription
     /// Gets the external textures that the device gives to the outside, after the command buffers.
     /// </summary>
     public ReadOnlySpan<ExternalTextureTransfer> ReleasedTextures { get; init; }
+
+    /// <summary>
+    /// Gets the swapchain whose acquired image is the target of the command buffers, or <c>null</c>. It adds what the image needs to the submission: see <see cref="Graphics.Swapchain"/>.
+    /// </summary>
+    public Swapchain? Swapchain { get; init; }
 }

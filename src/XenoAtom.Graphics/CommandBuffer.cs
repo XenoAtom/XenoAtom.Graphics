@@ -784,6 +784,11 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
         if (texture.IsExternal && (texture.Usage & usage) != usage) throw new GraphicsException($"This command requires an external texture created with {nameof(TextureUsage)}.{usage}.");
     }
 
+    /// <summary>
+    /// True when the recording uses no resource.
+    /// </summary>
+    internal bool IsEmpty => _recording is null || _recording.Resources.ResourceCount == 0;
+
     private static bool HaveSameShape(Texture source, Texture destination)
         => source.SampleCount == destination.SampleCount && source.Width == destination.Width && source.Height == destination.Height && source.Depth == destination.Depth
            && source.Format == destination.Format;

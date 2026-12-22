@@ -347,12 +347,16 @@ public sealed unsafe partial class GraphicsDevice
     public TimestampQueryPool CreateTimestampQueryPool(uint queryCount) => OnCreated(new TimestampQueryPool(this, queryCount));
 
     /// <summary>
-    /// Creates a swapchain.
+    /// Creates a swapchain for a window.
     /// </summary>
     /// <param name="description">The description of the swapchain.</param>
-    /// <returns>A new swapchain, to be disposed by the caller.</returns>
+    /// <returns>A new swapchain, to be disposed by the caller, before the window is destroyed.</returns>
     /// <exception cref="GraphicsException"><see cref="GraphicsFeatures.Presentation"/> is not enabled, the device cannot present to the surface, or the driver failed.</exception>
-    public Swapchain CreateSwapchain(in SwapchainDescription description) => OnCreated(new VkSwapchain(this, description));
+    public SurfaceSwapchain CreateSwapchain(in SwapchainDescription description)
+    {
+        if ((Features & GraphicsFeatures.Presentation) == 0) throw new GraphicsException($"{nameof(CreateSwapchain)} requires {nameof(GraphicsFeatures)}.{nameof(GraphicsFeatures.Presentation)}.");
+        return OnCreated(new SurfaceSwapchain(this, description));
+    }
 
     private T OnCreated<T>(T resource) where T : GraphicsObject
     {

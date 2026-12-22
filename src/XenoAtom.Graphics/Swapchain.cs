@@ -1,36 +1,494 @@
-using System;
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
 
-namespace XenoAtom.Graphics
+using System;
+using System.Collections.Generic;
+
+namespace XenoAtom.Graphics;
+
+/// <summary>
+/// The images of a frame that are shown on a target: a window (see <see cref="GraphicsDevice.CreateSwapchain"/>), or any other one with a class outside of this library.
+/// </summary>
+/// <remarks>
+/// <para>A frame is made of <see cref="Acquire()"/>, one submission with <see cref="SubmitDescription.Swapchain"/> that renders to the <see cref="Framebuffer"/>, then
+/// <see cref="Present"/>. Several command buffers can render to the image, all in this submission. The content of the image is undefined when it is acquired.</para>
+/// <para>One thread at a time can use a swapchain, its submission included. It owns its images, its framebuffers and its depth texture.</para>
+/// <para>
+/// To write another swapchain, derive from this class, and give images to <see cref="SetImages"/> in the constructor and in <see cref="ResizeCore"/>. They are external textures when the target
+/// reads them (see <see cref="GraphicsDevice.CreateExportableTexture"/>, <see cref="GraphicsDevice.ImportTexture"/> and <see cref="GraphicsDevice.WrapTexture"/>), or ordinary ones when
+/// <see cref="RecordPresentCore"/> copies them. This class checks the order of the calls, transfers the external images between the device and the target, orders the submission with the
+/// semaphores and keeps the images alive as long as they are used. It calls the protected methods from the thread that uses the swapchain, without holding any lock.
+/// </para>
+/// </remarks>
+public abstract class Swapchain : GraphicsDeviceObject
 {
+    private readonly List<ImageSet> _retired = new();
+    private readonly CommandBuffer _presentCommands;
+    private ImageSet? _images;
+    private long _lastGeneration;
+    private Exception? _faultReason;
+
+    // The frame
+    private int _imageIndex;
+    private SemaphoreOperation? _acquireSemaphore;
+    private SemaphoreOperation? _presentSemaphore;
+
+    // The parts of a submission, reused by the next one
+    private CommandBuffer[] _commandBuffers = new CommandBuffer[4];
+    private SemaphoreOperation[] _waits = new SemaphoreOperation[2];
+    private SemaphoreOperation[] _signals = new SemaphoreOperation[2];
+    private ExternalTextureTransfer[] _acquired = new ExternalTextureTransfer[2];
+    private ExternalTextureTransfer[] _released = new ExternalTextureTransfer[2];
+
     /// <summary>
-    /// A device resource providing the ability to present rendered images to a visible surface.
-    /// See <see cref="SwapchainDescription"/>.
+    /// Initializes a swapchain, which has no image until <see cref="SetImages"/>.
     /// </summary>
-    public abstract class Swapchain : GraphicsDeviceObject
+    /// <param name="device">The device that renders to the images. It must be disposed after the swapchain.</param>
+    protected Swapchain(GraphicsDevice device) : base(device)
     {
-        internal Swapchain(GraphicsDevice device) : base(device)
+        _presentCommands = new CommandBuffer(device);
+    }
+
+    /// <summary>
+    /// Gets where the swapchain is in its frame.
+    /// </summary>
+    public SwapchainState State { get; private set; } = SwapchainState.NeedsResize;
+
+    /// <summary>
+    /// Gets the framebuffer of the acquired image, with the depth texture if there is one.
+    /// </summary>
+    /// <remarks>It changes with each frame. Only the submission with this swapchain can use it.</remarks>
+    /// <exception cref="InvalidOperationException">No image is acquired.</exception>
+    public Framebuffer Framebuffer
+        => State is SwapchainState.Acquired or SwapchainState.Submitted ? _images!.Framebuffers[_imageIndex] : throw new InvalidOperationException("The swapchain has no acquired image.");
+
+    /// <summary>
+    /// Gets the formats of the framebuffers, for the creation of a <see cref="Pipeline"/>. They can change with <see cref="Resize"/>.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The swapchain has no image.</exception>
+    public OutputDescription OutputDescription => _images?.Framebuffers[0].OutputDescription ?? throw new InvalidOperationException("The swapchain has no image.");
+
+    /// <summary>
+    /// Gets the width of the images in texels, or 0 when there is none. It can be different from the one that was asked for.
+    /// </summary>
+    public uint Width => _images?.Framebuffers[0].Width ?? 0;
+
+    /// <summary>
+    /// Gets the height of the images in texels, or 0 when there is none. It can be different from the one that was asked for.
+    /// </summary>
+    public uint Height => _images?.Framebuffers[0].Height ?? 0;
+
+    /// <summary>
+    /// Gets the count of images.
+    /// </summary>
+    public int ImageCount => _images?.Images.Length ?? 0;
+
+    /// <summary>
+    /// Gets the last submission with this swapchain.
+    /// </summary>
+    protected SubmissionToken LastSubmission { get; private set; }
+
+    /// <summary>
+    /// Waits for the next image, without a time limit.
+    /// </summary>
+    /// <inheritdoc cref="Acquire(TimeSpan)" />
+    public SwapchainStatus Acquire() => Acquire(System.Threading.Timeout.InfiniteTimeSpan);
+
+    /// <summary>
+    /// Waits for the next image.
+    /// </summary>
+    /// <param name="timeout">The maximum time to wait. <see cref="System.Threading.Timeout.InfiniteTimeSpan"/> to wait without a limit.</param>
+    /// <returns><see cref="SwapchainStatus.Success"/> or <see cref="SwapchainStatus.Suboptimal"/> if an image is acquired. Nothing is acquired with the other ones.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The timeout is negative.</exception>
+    /// <exception cref="InvalidOperationException">An image is already acquired.</exception>
+    /// <exception cref="GraphicsException">The swapchain is faulted, or cannot acquire an image.</exception>
+    /// <exception cref="GraphicsDeviceLostException">The device is lost.</exception>
+    /// <exception cref="ObjectDisposedException">The swapchain is disposed.</exception>
+    public SwapchainStatus Acquire(TimeSpan timeout)
+    {
+        ThrowIfNotUsable();
+        if (timeout != System.Threading.Timeout.InfiniteTimeSpan) ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.Zero);
+        if (State is SwapchainState.Acquired or SwapchainState.Submitted) throw new InvalidOperationException($"The acquired image must be given to {nameof(Present)} before the next one.");
+        if (State == SwapchainState.NeedsResize) return SwapchainStatus.OutOfDate;
+
+        SwapchainStatus status;
+        SwapchainAcquisition acquisition;
+        try
         {
+            status = AcquireCore(timeout, out acquisition);
+        }
+        catch (GraphicsDeviceLostException exception)
+        {
+            Fault(exception);
+            throw;
+        }
+        if (status is not (SwapchainStatus.Success or SwapchainStatus.Suboptimal)) return status;
+
+        if ((uint)acquisition.ImageIndex >= (uint)ImageCount)
+        {
+            var exception = new GraphicsException($"{GetType().Name} has acquired the image {acquisition.ImageIndex}, but it has {ImageCount} images.");
+            Fault(exception);
+            throw exception;
+        }
+        _imageIndex = acquisition.ImageIndex;
+        _acquireSemaphore = acquisition.WaitSemaphore;
+        State = SwapchainState.Acquired;
+        return status;
+    }
+
+    /// <summary>
+    /// Presents the acquired image. When no submission has rendered to it, its content is undefined.
+    /// </summary>
+    /// <returns>
+    /// The status. The image is not acquired any more, whatever it is. With <see cref="SwapchainStatus.Suboptimal"/> and <see cref="SwapchainStatus.OutOfDate"/>, call <see cref="Resize"/>.
+    /// </returns>
+    /// <exception cref="InvalidOperationException">No image is acquired.</exception>
+    /// <exception cref="GraphicsException">
+    /// The swapchain is faulted, or the image cannot be presented. When the <see cref="State"/> is still <see cref="SwapchainState.Submitted"/>, this method can be called again.
+    /// </exception>
+    /// <exception cref="GraphicsDeviceLostException">The device is lost.</exception>
+    /// <exception cref="ObjectDisposedException">The swapchain is disposed.</exception>
+    public SwapchainStatus Present()
+    {
+        ThrowIfNotUsable();
+        if (State == SwapchainState.Acquired) Submit(default);
+        if (State != SwapchainState.Submitted) throw new InvalidOperationException($"{nameof(Acquire)} must be called before {nameof(Present)}.");
+
+        SwapchainStatus status;
+        try
+        {
+            status = PresentCore(_imageIndex, LastSubmission);
+        }
+        catch (Exception exception)
+        {
+            // The signal of the frame was exported, and cannot be a second time
+            if (exception is GraphicsDeviceLostException || _presentSemaphore is { Semaphore.IsConsumed: true }) Fault(exception);
+            throw;
+        }
+        State = SwapchainState.Idle;
+        return status;
+    }
+
+    /// <summary>
+    /// Replaces the images by new ones with another size. If an image is acquired, it is abandoned.
+    /// </summary>
+    /// <param name="width">The width that is asked for.</param>
+    /// <param name="height">The height that is asked for. When the size is empty, there is nothing to acquire until the next call.</param>
+    /// <remarks>
+    /// <para>The command buffers that were recorded with the old images cannot be submitted any more.</para>
+    /// <para>When it throws, the swapchain has no image to acquire until another call succeeds.</para>
+    /// </remarks>
+    /// <exception cref="GraphicsException">The swapchain is faulted, or the images cannot be created.</exception>
+    /// <exception cref="GraphicsDeviceLostException">The device is lost.</exception>
+    /// <exception cref="ObjectDisposedException">The swapchain is disposed.</exception>
+    public void Resize(uint width, uint height)
+    {
+        ThrowIfNotUsable();
+        try
+        {
+            CancelFrame();
+            if (width != 0 && height != 0) ResizeCore(width, height);
+        }
+        catch (GraphicsDeviceLostException exception)
+        {
+            Fault(exception);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Gives new images to this class, which disposes them. The previous ones are retired: see <see cref="OnImagesRetired"/>.
+    /// </summary>
+    /// <param name="images">The images, with the same size and the same format. When this method throws, they still belong to the caller.</param>
+    /// <param name="depthFormat">The format of the depth texture shared by the framebuffers, or <c>null</c>.</param>
+    /// <param name="resources">
+    /// What must live as long as the images, or <c>null</c>. It is disposed once, when they are destroyed: released, and used by no command buffer and no pending submission any more. This
+    /// can happen in any thread that uses the device, or in the one that disposes a command buffer.
+    /// </param>
+    /// <returns>The number of these images, for <see cref="ReleaseImages"/>.</returns>
+    /// <remarks>It can be called by the constructor, <see cref="ResizeCore"/> and <see cref="AcquireCore"/>.</remarks>
+    /// <exception cref="ArgumentException">There is no image, or they are not render targets of the device with the same size and format.</exception>
+    /// <exception cref="InvalidOperationException">An image is acquired.</exception>
+    /// <exception cref="GraphicsException">The driver failed.</exception>
+    protected long SetImages(ReadOnlySpan<SwapchainImage> images, PixelFormat? depthFormat, IDisposable? resources)
+    {
+        ThrowIfNotUsable();
+        if (State is SwapchainState.Acquired or SwapchainState.Submitted) throw new InvalidOperationException("The images cannot change while one of them is acquired.");
+        if (images.IsEmpty) throw new ArgumentException("A swapchain needs at least one image.", nameof(images));
+        var first = images[0].Texture;
+        foreach (var image in images)
+        {
+            var texture = image.Texture;
+            if (texture is null || texture.Device != Device || (texture.Usage & TextureUsage.RenderTarget) == 0)
+            {
+                throw new ArgumentException("The image of a swapchain must be a texture of the same device, with TextureUsage.RenderTarget.", nameof(images));
+            }
+            if (texture.Width != first.Width || texture.Height != first.Height || texture.Format != first.Format || texture.SampleCount != first.SampleCount)
+            {
+                throw new ArgumentException("The images of a swapchain must have the same size and format.", nameof(images));
+            }
         }
 
-        /// <summary>
-        /// Gets a <see cref="Framebuffer"/> representing the render targets of this instance.
-        /// </summary>
-        public abstract Framebuffer Framebuffer { get; }
-        /// <summary>
-        /// Resizes the renderable Textures managed by this instance to the given dimensions.
-        /// </summary>
-        /// <param name="width">The new width of the Swapchain.</param>
-        /// <param name="height">The new height of the Swapchain.</param>
-        public abstract void Resize(uint width, uint height);
-        /// <summary>
-        /// Gets or sets whether presentation of this Swapchain will be synchronized to the window system's vertical refresh
-        /// rate.
-        /// </summary>
-        public abstract bool SyncToVerticalBlank { get; set; }
+        var set = new ImageSet(Device, ++_lastGeneration, images, depthFormat, resources);
+        var old = _images;
+        _images = set;
+        State = SwapchainState.Idle;
+        if (old is not null)
+        {
+            _retired.Add(old);
+            OnImagesRetired(old.Generation);
+        }
+        return set.Generation;
+    }
 
-        /// <summary>
-        /// Swaps the buffers of the swapchain and presents the rendered image to the screen.
-        /// </summary>
-        public abstract void SwapBuffers();
+    /// <summary>
+    /// Called when other images replace the ones of a previous <see cref="SetImages"/>. By default, it calls <see cref="ReleaseImages"/>.
+    /// </summary>
+    /// <param name="generation">The number of the retired images.</param>
+    /// <remarks>Override it when the target still uses the old images, for example a display that scans one of them, and call <see cref="ReleaseImages"/> later.</remarks>
+    protected virtual void OnImagesRetired(long generation) => ReleaseImages(generation);
+
+    /// <summary>
+    /// Releases retired images, that the target does not use any more. They are destroyed when the GPU and the command buffers do not use them either.
+    /// </summary>
+    /// <param name="generation">The number of the images, given to <see cref="OnImagesRetired"/>.</param>
+    /// <exception cref="ArgumentException">There are no retired images with this number.</exception>
+    protected void ReleaseImages(long generation)
+    {
+        var index = _retired.FindIndex(set => set.Generation == generation);
+        if (index < 0) throw new ArgumentException($"There are no retired images with the number {generation}.", nameof(generation));
+        var set = _retired[index];
+        _retired.RemoveAt(index);
+        set.ReleaseAll();
+    }
+
+    /// <summary>
+    /// Gets an image of the last <see cref="SetImages"/>.
+    /// </summary>
+    /// <param name="imageIndex">The index of the image.</param>
+    /// <returns>The texture, which belongs to this class.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">There is no image with this index.</exception>
+    protected Texture GetImage(int imageIndex)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(imageIndex);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(imageIndex, ImageCount);
+        return _images!.Images[imageIndex].Texture;
+    }
+
+    /// <summary>
+    /// Makes the swapchain unusable, when its target is in an unknown state or is lost: it can then only be disposed.
+    /// </summary>
+    /// <param name="reason">Why. It is the inner exception of the ones that the next calls throw.</param>
+    protected void Fault(Exception reason)
+    {
+        ArgumentNullException.ThrowIfNull(reason);
+        _faultReason ??= reason;
+        State = SwapchainState.Faulted;
+    }
+
+    /// <summary>
+    /// Waits for an image that the target does not use any more, or for which it gives a semaphore.
+    /// </summary>
+    /// <param name="timeout">The maximum time to wait. <see cref="System.Threading.Timeout.InfiniteTimeSpan"/> to wait without a limit.</param>
+    /// <param name="acquisition">The image, with <see cref="SwapchainStatus.Success"/> and <see cref="SwapchainStatus.Suboptimal"/>.</param>
+    /// <returns>The status, returned by <see cref="Acquire(TimeSpan)"/>. When this method throws, nothing is acquired.</returns>
+    protected abstract SwapchainStatus AcquireCore(TimeSpan timeout, out SwapchainAcquisition acquisition);
+
+    /// <summary>
+    /// Records commands after the ones of the frame, for example a copy of the image to a staging texture. The image must be in no other command buffer of the implementation.
+    /// </summary>
+    /// <param name="commandBuffer">The command buffer, whose recording has begun and is ended by the caller.</param>
+    /// <param name="imageIndex">The index of the image.</param>
+    protected virtual void RecordPresentCore(CommandBuffer commandBuffer, int imageIndex)
+    {
+    }
+
+    /// <summary>
+    /// Gets the semaphore that the submission of the frame signals, for the target.
+    /// </summary>
+    /// <param name="imageIndex">The index of the image.</param>
+    /// <returns>The semaphore, with a value for a timeline one, or <c>null</c>. A binary one must not be signaled: the target has consumed the previous signal.</returns>
+    protected virtual SemaphoreOperation? GetPresentSemaphore(int imageIndex) => null;
+
+    /// <summary>
+    /// Gives an image to the target.
+    /// </summary>
+    /// <param name="imageIndex">The index of the image.</param>
+    /// <param name="submission">The submission of the frame. The GPU may not have completed it: the target waits for the present semaphore, or this method waits for the token.</param>
+    /// <returns>The status, returned by <see cref="Present"/>. The image now belongs to the target, or is free, whatever it is.</returns>
+    /// <remarks>
+    /// When this method throws, the image is still submitted, and <see cref="Present"/> can be called again. If this is not possible, call <see cref="Fault"/> before. The base class does it
+    /// when the sync file of the present semaphore was already exported.
+    /// </remarks>
+    protected abstract SwapchainStatus PresentCore(int imageIndex, SubmissionToken submission);
+
+    /// <summary>
+    /// Takes back an image that was acquired and will not be presented, because of <see cref="Resize"/> or of the disposal.
+    /// </summary>
+    /// <param name="imageIndex">The index of the image.</param>
+    /// <param name="submission">The submission that waits for the semaphore of the acquisition. The semaphore can be used again when it is completed.</param>
+    protected virtual void CancelAcquireCore(int imageIndex, SubmissionToken submission)
+    {
+    }
+
+    /// <summary>
+    /// Creates images with a new size and gives them to <see cref="SetImages"/>. If it does not call it, there is nothing to acquire until the next <see cref="Resize"/>.
+    /// </summary>
+    /// <param name="width">The width that is asked for, not 0.</param>
+    /// <param name="height">The height that is asked for, not 0.</param>
+    protected abstract void ResizeCore(uint width, uint height);
+
+    /// <summary>
+    /// Stops the target: it must not use any image after this call. The base class then releases all the images. It is called once, also when the constructor of the derived class has failed
+    /// and calls <see cref="GraphicsObject.Dispose"/>, when the swapchain is faulted and when the device is lost. It must not throw.
+    /// </summary>
+    protected virtual void DisposeCore()
+    {
+    }
+
+    /// <summary>
+    /// Submits the frame: the description of the caller, with what the image needs.
+    /// </summary>
+    internal SubmissionToken Submit(scoped in SubmitDescription description)
+    {
+        ThrowIfNotUsable();
+        if (State != SwapchainState.Acquired) throw new InvalidOperationException($"{nameof(Acquire)} must be called before the submission, which is the only one with this swapchain in the frame.");
+
+        ref readonly var image = ref _images!.Images[_imageIndex];
+        var isFirstUse = !_images.IsUsed[_imageIndex];
+        try
+        {
+            _presentCommands.Begin(CommandBufferBeginFlags.OneTime);
+            RecordPresentCore(_presentCommands, _imageIndex);
+            _presentCommands.End();
+            _presentSemaphore = GetPresentSemaphore(_imageIndex);
+
+            LastSubmission = Device.Submit(new SubmitDescription
+            {
+                CommandBuffers = Append(ref _commandBuffers, description.CommandBuffers, _presentCommands, hasLast: !_presentCommands.IsEmpty),
+                WaitSemaphores = Append(ref _waits, description.WaitSemaphores, _acquireSemaphore.GetValueOrDefault(), _acquireSemaphore is not null),
+                SignalSemaphores = Append(ref _signals, description.SignalSemaphores, _presentSemaphore.GetValueOrDefault(), _presentSemaphore is not null),
+                AcquiredTextures = Append(ref _acquired, description.AcquiredTextures, new(image.Texture, isFirstUse ? ExternalTextureState.Discarded : image.AcquireState), image.Texture.IsExternal),
+                ReleasedTextures = Append(ref _released, description.ReleasedTextures, new(image.Texture, image.PresentState), image.Texture.IsExternal)
+            });
+            _images.IsUsed[_imageIndex] = true;
+            State = SwapchainState.Submitted;
+            return LastSubmission;
+        }
+        catch (GraphicsDeviceLostException exception)
+        {
+            Fault(exception);
+            throw;
+        }
+        finally
+        {
+            if (_presentCommands.State != CommandBufferState.Ready) _presentCommands.Reset();
+            Array.Clear(_commandBuffers);
+        }
+    }
+
+    private protected override void OnDispose()
+    {
+        try
+        {
+            if (State != SwapchainState.Faulted) CancelFrame();
+        }
+        catch (GraphicsException)
+        {
+            // The device is lost, or has no memory for the submission. What was submitted before is released with the device.
+        }
+        DisposeCore();
+        foreach (var set in _retired) set.ReleaseAll();
+        _retired.Clear();
+        _images?.ReleaseAll();
+        _presentCommands.Dispose();
+    }
+
+    internal sealed override void DestroyNative()
+    {
+    }
+
+    private void CancelFrame()
+    {
+        var hasImage = State is SwapchainState.Acquired or SwapchainState.Submitted;
+
+        // The signal of the acquisition must be consumed
+        if (State == SwapchainState.Acquired) LastSubmission = _acquireSemaphore is { } semaphore ? Device.Submit(new SubmitDescription { WaitSemaphores = [semaphore] }) : Device.Flush();
+        State = SwapchainState.NeedsResize;
+        if (hasImage) CancelAcquireCore(_imageIndex, LastSubmission);
+    }
+
+    private void ThrowIfNotUsable()
+    {
+        ThrowIfDisposed();
+        if (_faultReason is not null) throw new GraphicsException("The swapchain is faulted: it can only be disposed.", _faultReason);
+    }
+
+    private static ReadOnlySpan<T> Append<T>(ref T[] array, ReadOnlySpan<T> values, T last, bool hasLast)
+    {
+        if (!hasLast) return values;
+        Util.EnsureArrayMinimumSize(ref array, values.Length + 1);
+        values.CopyTo(array);
+        array[values.Length] = last;
+        return array.AsSpan(0, values.Length + 1);
+    }
+
+    /// <summary>
+    /// The images of one <see cref="SetImages"/>. Each texture has a reference, so that the resources are disposed after the last texture is destroyed.
+    /// </summary>
+    private sealed class ImageSet : GraphicsObject
+    {
+        private readonly IDisposable? _resources;
+        private readonly Texture? _depth;
+
+        public ImageSet(GraphicsDevice device, long generation, ReadOnlySpan<SwapchainImage> images, PixelFormat? depthFormat, IDisposable? resources)
+        {
+            Generation = generation;
+            Images = images.ToArray();
+            IsUsed = new bool[images.Length];
+            Framebuffers = new Framebuffer[images.Length];
+            try
+            {
+                var first = Images[0].Texture;
+                if (depthFormat is { } format)
+                {
+                    _depth = new Texture(device, TextureDescription.Texture2D(first.Width, first.Height, 1, 1, format, TextureUsage.DepthStencil, first.SampleCount));
+                }
+                for (var i = 0; i < Framebuffers.Length; i++) Framebuffers[i] = new Framebuffer(device, new FramebufferDescription(_depth, Images[i].Texture));
+            }
+            catch
+            {
+                foreach (var framebuffer in Framebuffers) framebuffer?.Dispose();
+                _depth?.Dispose();
+                throw;
+            }
+
+            // Nothing fails from here: the images now belong to the set
+            _resources = resources;
+            foreach (var image in Images)
+            {
+                AddReference();
+                image.Texture.Owner = this;
+            }
+        }
+
+        public long Generation { get; }
+
+        public SwapchainImage[] Images { get; }
+
+        public Framebuffer[] Framebuffers { get; }
+
+        public bool[] IsUsed { get; }
+
+        public void ReleaseAll()
+        {
+            foreach (var framebuffer in Framebuffers) framebuffer.Dispose();
+            _depth?.Dispose();
+            foreach (var image in Images) image.Texture.Dispose();
+            Dispose();
+        }
+
+        internal override void Destroy() => _resources?.Dispose();
     }
 }

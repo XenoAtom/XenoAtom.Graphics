@@ -323,6 +323,28 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
         }
     }
 
+    /// <summary>
+    /// True when the signal of the last submission was taken by an export.
+    /// </summary>
+    internal bool IsConsumed
+    {
+        get
+        {
+            lock (Device.QueueLock) return Kind == SemaphoreKind.Binary && _state.Payload is PayloadKind.Unsignaled or PayloadKind.Faulted;
+        }
+    }
+
+    /// <summary>
+    /// True when no pending submission uses the semaphore.
+    /// </summary>
+    internal bool IsFree
+    {
+        get
+        {
+            lock (Device.QueueLock) return Device.IsCompleted(_state.LastSubmission);
+        }
+    }
+
     private protected override void SetNativeName(string name) => Device.SetNativeName(VK_OBJECT_TYPE_SEMAPHORE, Handle, name);
 
     internal override void DestroyNative() => vkDestroySemaphore(Device.VkDevice, VkSemaphore, null);

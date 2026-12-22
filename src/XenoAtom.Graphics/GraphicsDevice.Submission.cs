@@ -59,6 +59,20 @@ public sealed unsafe partial class GraphicsDevice
     }
 
     /// <summary>
+    /// Submits a command buffer that renders to the acquired image of a swapchain, after the updates made by this device until now.
+    /// </summary>
+    /// <param name="commandBuffer">The command buffer, whose recording is ended.</param>
+    /// <param name="swapchain">The swapchain. It can then present the image.</param>
+    /// <returns>A token to know when the GPU has completed the commands.</returns>
+    /// <inheritdoc cref="Submit(in SubmitDescription)" path="/exception" />
+    public SubmissionToken Submit(CommandBuffer commandBuffer, Swapchain swapchain)
+    {
+        ArgumentNullException.ThrowIfNull(commandBuffer);
+        ArgumentNullException.ThrowIfNull(swapchain);
+        return Submit(new SubmitDescription { CommandBuffers = [commandBuffer], Swapchain = swapchain });
+    }
+
+    /// <summary>
     /// Submits several command buffers to the GPU, after the updates made by this device until now. It costs less than several submissions.
     /// </summary>
     /// <param name="commandBuffers">The command buffers, in their order of execution.</param>
@@ -82,11 +96,17 @@ public sealed unsafe partial class GraphicsDevice
     /// twice, or released without being acquired. A binary semaphore would wait without a signal, or be signaled twice. Or the driver failed.
     /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">The value that signals a timeline semaphore does not increase.</exception>
+    /// <exception cref="InvalidOperationException">The swapchain has no acquired image, or its image is already submitted.</exception>
     /// <exception cref="GraphicsDeviceLostException">The device is lost.</exception>
     /// <exception cref="ObjectDisposedException">The device, a command buffer, a semaphore or a texture is disposed.</exception>
     public SubmissionToken Submit(scoped in SubmitDescription description)
     {
         ThrowIfDisposed();
+        if (description.Swapchain is { } swapchain)
+        {
+            if (swapchain.Device != this) throw new GraphicsException("A swapchain can be used only by the device that created it.");
+            return swapchain.Submit(description);
+        }
 
         // A recording that the GPU has completed can then be submitted again
         Refresh();

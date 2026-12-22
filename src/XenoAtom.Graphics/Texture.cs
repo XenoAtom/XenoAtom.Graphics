@@ -32,6 +32,9 @@ public sealed unsafe partial class Texture : GraphicsDeviceObject, IMappableReso
     // Null for a staging texture
     internal readonly TrackedImage? Tracking;
 
+    // Has a reference that the texture releases when it is destroyed, or null
+    internal GraphicsObject? Owner;
+
     private readonly bool _ownsImage;
     private long _fullView;
 
@@ -89,16 +92,6 @@ public sealed unsafe partial class Texture : GraphicsDeviceObject, IMappableReso
 
         Tracking = CreateTracking(GetRestingLayout(Usage));
         device.InitializeTexture(this);
-    }
-
-    /// <summary>
-    /// Wraps an image owned by a swapchain. It has a single mip level and a single layer. The swapchain calls <see cref="GraphicsDevice.InitializeTexture"/> when it can use it.
-    /// </summary>
-    internal Texture(GraphicsDevice device, VkImage image, VkFormat format, uint width, uint height, VkImageLayout restingLayout)
-        : this(device, TextureDescription.Texture2D(width, height, 1, 1, VkFormats.VkToVdPixelFormat(format), TextureUsage.RenderTarget), format)
-    {
-        VkImage = image;
-        Tracking = CreateTracking(restingLayout);
     }
 
     private Texture(GraphicsDevice device, in TextureDescription description, VkFormat format) : base(device)
@@ -220,6 +213,7 @@ public sealed unsafe partial class Texture : GraphicsDeviceObject, IMappableReso
             vkDestroyImage(Device.VkDevice, VkImage, null);
         }
         Device.MemoryAllocator.Free(Memory);
+        Owner?.ReleaseReference();
     }
 
     private TrackedImage CreateTracking(VkImageLayout restingLayout)

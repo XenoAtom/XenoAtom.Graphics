@@ -1,0 +1,87 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System;
+
+namespace XenoAtom.Graphics.Tests;
+
+/// <summary>
+/// A swapchain that copies each image to a memory of the CPU, as a display server does with a software Vulkan driver.
+/// </summary>
+internal sealed class SoftwareSwapchain : Swapchain
+{
+    private const int FrameCount = 2;
+
+    private readonly Frame[] _frames = new Frame[FrameCount];
+    private int _nextFrame;
+
+    public SoftwareSwapchain(GraphicsDevice device, uint width, uint height, PixelFormat? depthFormat) : base(device)
+    {
+        DepthFormat = depthFormat;
+        try
+        {
+            Resize(width, height);
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
+
+    public PixelFormat? DepthFormat { get; }
+
+    /// <summary>
+    /// The memory of the display, without padding between the rows.
+    /// </summary>
+    public byte[] Display { get; private set; } = [];
+
+    protected override void ResizeCore(uint width, uint height)
+    {
+        var description = TextureDescription.Texture2D(width, height, 1, 1, PixelFormat.B8_G8_R8_A8_UNorm, TextureUsage.RenderTarget);
+        var images = new SwapchainImage[FrameCount];
+        for (var i = 0; i < FrameCount; i++)
+        {
+            _frames[i].Staging?.Dispose();
+            _frames[i] = new Frame { Staging = Device.CreateTexture(description with { Usage = TextureUsage.Staging }) };
+            images[i] = new SwapchainImage(Device.CreateTexture(description));
+        }
+        SetImages(images, DepthFormat, null);
+        Display = new byte[width * height * 4];
+    }
+
+    protected override SwapchainStatus AcquireCore(TimeSpan timeout, out SwapchainAcquisition acquisition)
+    {
+        // PresentCore waits for the GPU: an image is always free
+        acquisition = new SwapchainAcquisition(_nextFrame);
+        _nextFrame = (_nextFrame + 1) % FrameCount;
+        return SwapchainStatus.Success;
+    }
+
+    protected override void RecordPresentCore(CommandBuffer commandBuffer, int imageIndex) => commandBuffer.CopyTexture(GetImage(imageIndex), _frames[imageIndex].Staging!);
+
+    protected override unsafe SwapchainStatus PresentCore(int imageIndex, SubmissionToken submission)
+    {
+        submission.Wait();
+        var staging = _frames[imageIndex].Staging!;
+        var map = Device.Map(staging, MapMode.Read);
+        var rowSize = (int)staging.Width * 4;
+        for (var y = 0; y < staging.Height; y++)
+        {
+            new ReadOnlySpan<byte>((byte*)map.Data + y * map.RowPitch, rowSize).CopyTo(Display.AsSpan(y * rowSize));
+        }
+        Device.Unmap(staging);
+        return SwapchainStatus.Success;
+    }
+
+    protected override void DisposeCore()
+    {
+        foreach (var frame in _frames) frame.Staging?.Dispose();
+    }
+
+    private struct Frame
+    {
+        public Texture? Staging;
+    }
+}

@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Swapchains written outside of the library, with its public API only: this project must never have access to its internals. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MSTest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\XenoAtom.Graphics.Tests\TestUtils.cs" Link="TestUtils.cs" />
+    <Compile Include="..\XenoAtom.Graphics.Tests\NativeHandle.cs" Link="NativeHandle.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\XenoAtom.Graphics.Utilities\XenoAtom.Graphics.Utilities.csproj" />
+    <ProjectReference Include="..\XenoAtom.Graphics\XenoAtom.Graphics.csproj" />
+  </ItemGroup>
+</Project>

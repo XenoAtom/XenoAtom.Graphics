@@ -18,7 +18,7 @@ public class HelloCube
     private readonly Window _window;
     private readonly GraphicsManager _graphicsManager;
     private readonly GraphicsDevice _graphicsDevice;
-    private readonly Swapchain _swapChain;
+    private readonly SurfaceSwapchain _swapChain;
     private readonly CommandBuffer _commandBuffer;
     private readonly DeviceBuffer _vertexBuffer;
     private readonly XenoAtom.Graphics.Shader _vertexShader;
@@ -27,9 +27,7 @@ public class HelloCube
     private readonly Matrix4x4 _view;
     private Matrix4x4 _projection;
     private readonly Stopwatch _time;
-    private readonly DeviceBuffer _matrixBuffer;
     private readonly ResourceLayout _resourceLayout;
-    private readonly ResourceSet _resourceSet;
     private System.Drawing.SizeF _windowClientSize;
 
     public HelloCube(Window window)
@@ -81,12 +79,7 @@ public class HelloCube
             PrimitiveTopology.TriangleList,
             shaderSet,
             _resourceLayout,
-            _swapChain.Framebuffer.OutputDescription);
-
-
-        _matrixBuffer = _graphicsDevice.CreateBuffer(new(64, BufferUsage.UniformBuffer));
-
-        _resourceSet = _graphicsDevice.CreateResourceSet(new(_resourceLayout, _matrixBuffer));
+            _swapChain.OutputDescription);
 
         _pipeline = _graphicsDevice.CreateGraphicsPipeline(pipelineDescription);
         
@@ -101,12 +94,21 @@ public class HelloCube
     {
         if (_window.IsDisposed) return;
 
+        // The images must have the size of the window. A minimized window has none: there is nothing to draw.
         var newWindowClientSize = _window.Dpi.LogicalToPixel(_window.ClientSize);
-        if (newWindowClientSize != _windowClientSize)
+        if (newWindowClientSize != _windowClientSize || _swapChain.State == SwapchainState.NeedsResize)
         {
             _windowClientSize = newWindowClientSize;
             _swapChain.Resize((uint)_windowClientSize.Width, (uint)_windowClientSize.Height);
-            _projection = Matrix4x4.CreatePerspectiveFieldOfView(1.0f, _windowClientSize.Width / (float)_windowClientSize.Height, 0.1f, 100f);
+            if (_swapChain.State == SwapchainState.NeedsResize) return;
+            _projection = Matrix4x4.CreatePerspectiveFieldOfView(1.0f, _swapChain.Width / (float)_swapChain.Height, 0.1f, 100f);
+        }
+
+        // A frame begins with an image of the swapchain...
+        if (_swapChain.Acquire() is not (SwapchainStatus.Success or SwapchainStatus.Suboptimal))
+        {
+            _windowClientSize = default; // Resized at the next frame
+            return;
         }
 
         // Update the cube's model matrix (rotation)
@@ -123,14 +125,14 @@ public class HelloCube
         cb.ClearColorTarget(0, RgbaFloat.Black);
         cb.ClearDepthStencil(1f);
         cb.SetPipeline(_pipeline);
-        cb.SetGraphicsResourceSet(0, _resourceSet);
-        cb.UpdateBuffer(_matrixBuffer, 0, mvp);
+        cb.SetGraphicsResources(0, cb.WriteTransient(mvp)); // The matrix lives as long as this recording
         cb.SetVertexBuffer(0, _vertexBuffer);
         cb.Draw((uint)Vertices.Length);
         cb.End();
-        _graphicsDevice.Submit(cb);
 
-        _swapChain.SwapBuffers();
+        // ...which is rendered by a submission, then presented
+        _graphicsDevice.Submit(cb, _swapChain);
+        if (_swapChain.Present() == SwapchainStatus.OutOfDate) _windowClientSize = default;
     }
     
     public void Dispose()
@@ -143,9 +145,7 @@ public class HelloCube
         _vertexShader.Dispose();
         _fragmentShader.Dispose();
         _pipeline.Dispose();
-        _matrixBuffer.Dispose();
         _resourceLayout.Dispose();
-        _resourceSet.Dispose();
         _swapChain.Dispose();
         _graphicsDevice.Dispose();
         _graphicsManager.Dispose();

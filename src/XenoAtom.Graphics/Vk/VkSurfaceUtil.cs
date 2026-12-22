@@ -30,6 +30,12 @@ namespace XenoAtom.Graphics.Vk
                         throw new GraphicsException($"The required instance extension was not available: {GraphicsManager.Win32SurfaceExtensionName}");
                     }
                     return CreateWin32(manager.VkInstance, win32Source);
+                case HeadlessSwapchainSource:
+                    if (!manager.EnabledInstanceExtensions.Contains(GraphicsManager.HeadlessSurfaceExtensionName))
+                    {
+                        throw new GraphicsException($"The required instance extension was not available: {GraphicsManager.HeadlessSurfaceExtensionName}");
+                    }
+                    return CreateHeadless(manager.VkInstance);
                 default:
                     throw new GraphicsException($"The provided SwapchainSource cannot be used to create a Vulkan surface.");
             }
@@ -43,6 +49,14 @@ namespace XenoAtom.Graphics.Vk
             var vkCreateWin32SurfaceKHR = vkGetInstanceProcAddr<PFN_vkCreateWin32SurfaceKHR>(instance);
             VkResult result = vkCreateWin32SurfaceKHR.Invoke(instance, surfaceCI, null, out VkSurfaceKHR surface);
             result.VkCheck("Unable to create a surface.");
+            return surface;
+        }
+
+        private static VkSurfaceKHR CreateHeadless(VkInstance instance)
+        {
+            var info = new VkHeadlessSurfaceCreateInfoEXT();
+            VkSurfaceKHR surface;
+            vkGetInstanceProcAddr<PFN_vkCreateHeadlessSurfaceEXT>(instance).Invoke(instance, &info, null, &surface).VkCheck("Unable to create a surface.");
             return surface;
         }
 

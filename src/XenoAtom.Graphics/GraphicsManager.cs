@@ -40,6 +40,9 @@ public sealed unsafe class GraphicsManager : GraphicsObject
     internal const string Win32SurfaceExtensionName = "VK_KHR_win32_surface";
     internal const string XlibSurfaceExtensionName = "VK_KHR_xlib_surface";
     internal const string WaylandSurfaceExtensionName = "VK_KHR_wayland_surface";
+    internal const string HeadlessSurfaceExtensionName = "VK_EXT_headless_surface";
+    internal const string SurfaceCapabilitiesExtensionName = "VK_KHR_get_surface_capabilities2";
+    internal const string SurfaceMaintenanceExtensionName = "VK_EXT_surface_maintenance1";
 
     private readonly GCHandle _thisHandle;
     private readonly DebugLogDelegate? _debugLog;
@@ -83,6 +86,7 @@ public sealed unsafe class GraphicsManager : GraphicsObject
             SurfaceExtensionName,
             OperatingSystem.IsWindows() ? Win32SurfaceExtensionName : XlibSurfaceExtensionName,
             WaylandSurfaceExtensionName,
+            HeadlessSurfaceExtensionName,
             PortabilityEnumerationExtensionName
         ];
         foreach (var extension in optionalExtensions)
@@ -91,6 +95,13 @@ public sealed unsafe class GraphicsManager : GraphicsObject
             {
                 _enabledExtensions.Add(extension);
             }
+        }
+
+        // One needs the other
+        if (_enabledExtensions.Contains(SurfaceExtensionName) && availableExtensions.Contains(SurfaceCapabilitiesExtensionName) && availableExtensions.Contains(SurfaceMaintenanceExtensionName))
+        {
+            _enabledExtensions.Add(SurfaceCapabilitiesExtensionName);
+            _enabledExtensions.Add(SurfaceMaintenanceExtensionName);
         }
 
         if (_enabledExtensions.Contains(PortabilityEnumerationExtensionName))
