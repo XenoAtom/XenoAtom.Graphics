@@ -24,7 +24,7 @@ It is a fork of the excellent [Veldrid](https://github.com/veldrid/veldrid) libr
 ```csharp
 using var manager = GraphicsManager.Create();
 using var device = manager.GetBestAdapter().CreateDevice();
-using var swapchain = device.CreateSwapchain(new SwapchainDescription(SwapchainSource.CreateWin32(hwnd, 0), 1280, 720, null, true));
+using var swapchain = device.CreateSwapchain(new SwapchainDescription(SwapchainSource.CreateWin32(hwnd, NativeLibrary.GetMainProgramHandle()), 1280, 720, null, true));
 using var commands = device.CreateCommandBuffer();
 
 swapchain.Acquire();
