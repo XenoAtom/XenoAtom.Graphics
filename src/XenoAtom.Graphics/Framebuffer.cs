@@ -20,14 +20,12 @@ public sealed unsafe class Framebuffer : GraphicsDeviceObject
     private readonly FramebufferAttachment[] _colorTargets;
     private readonly VkImageView[] _views;
 
+    // The targets with a reference: less than all of them only when the constructor fails
+    private readonly int _targetCount;
+
     internal Framebuffer(GraphicsDevice device, in FramebufferDescription description) : base(device)
     {
         var colorTargets = description.ColorTargets ?? [];
-        if (colorTargets.Length == 0 && description.DepthTarget is null)
-        {
-            throw new ArgumentException("At least one color target or depth target must be specified.", nameof(description));
-        }
-
         _colorTargets = new FramebufferAttachment[colorTargets.Length];
         for (var i = 0; i < colorTargets.Length; i++)
         {
@@ -38,27 +36,21 @@ public sealed unsafe class Framebuffer : GraphicsDeviceObject
             DepthTarget = new FramebufferAttachment(depth.Target, depth.ArrayLayer, depth.MipLevel);
         }
 
-        var first = colorTargets.Length > 0 ? _colorTargets[0] : DepthTarget!.Value;
-        Util.GetMipDimensions(first.Target, first.MipLevel, out var width, out var height, out _);
-        Width = width;
-        Height = height;
-        OutputDescription = OutputDescription.CreateFromFramebuffer(this);
-
         _views = new VkImageView[AttachmentCount];
-        var count = 0;
         try
         {
-            for (; count < _views.Length; count++)
-            {
-                var attachment = GetAttachment(count);
-                _views[count] = CreateView(attachment);
-                attachment.Target.AddReference();
-            }
+            for (; _targetCount < _views.Length; _targetCount++) GetAttachment(_targetCount).Target.AddReference();
+
+            var first = GetAttachment(0);
+            Util.GetMipDimensions(first.Target, first.MipLevel, out var width, out var height, out _);
+            Width = width;
+            Height = height;
+            OutputDescription = OutputDescription.CreateFromFramebuffer(this);
+            for (var i = 0; i < _views.Length; i++) _views[i] = CreateView(GetAttachment(i));
         }
         catch
         {
-            if (count < _views.Length && _views[count] != default) vkDestroyImageView(device.VkDevice, _views[count], null);
-            DestroyViews(count);
+            Dispose();
             throw;
         }
     }
@@ -112,15 +104,10 @@ public sealed unsafe class Framebuffer : GraphicsDeviceObject
         }
     }
 
-    internal override void DestroyNative() => DestroyViews(_views.Length);
-
-    private void DestroyViews(int count)
+    internal override void DestroyNative()
     {
-        for (var i = 0; i < count; i++)
-        {
-            vkDestroyImageView(Device.VkDevice, _views[i], null);
-            GetAttachment(i).Target.ReleaseReference();
-        }
+        foreach (var view in _views) vkDestroyImageView(Device.VkDevice, view, null);
+        for (var i = 0; i < _targetCount; i++) GetAttachment(i).Target.ReleaseReference();
     }
 
     private VkImageView CreateView(in FramebufferAttachment attachment)

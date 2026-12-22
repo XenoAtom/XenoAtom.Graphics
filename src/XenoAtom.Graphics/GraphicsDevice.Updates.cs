@@ -4,6 +4,7 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using XenoAtom.Graphics.Vk;
 using XenoAtom.Interop;
 using static XenoAtom.Interop.vulkan;
@@ -30,12 +31,15 @@ public sealed unsafe partial class GraphicsDevice
     /// <param name="mode">The accesses that will be made.</param>
     /// <param name="subresource">The subresource: see <see cref="Texture.CalculateSubresource"/>. It is 0 for a buffer.</param>
     /// <returns>The mapped memory, valid until <see cref="Unmap(IMappableResource, uint)"/>.</returns>
-    /// <exception cref="GraphicsException">The resource cannot be mapped with this mode, or the subresource does not exist.</exception>
+    /// <exception cref="GraphicsException">The resource cannot be mapped with this mode or belongs to another device, or the subresource does not exist.</exception>
+    /// <exception cref="ObjectDisposedException">The resource is disposed.</exception>
     /// <remarks>
-    /// This does not wait for the GPU. Before a read, wait for the submission that writes the resource. Before a write, wait for the submissions that use it.
+    /// <para>This does not wait for the GPU. Before a read, wait for the submission that writes the resource. Before a write, wait for the submissions that use it.</para>
+    /// <para>Each map needs its unmap: until then, the memory stays valid, even when the resource is disposed.</para>
     /// </remarks>
     public MappedResource Map(IMappableResource resource, MapMode mode, uint subresource)
     {
+        ThrowIfCannotUse(resource as GraphicsDeviceObject);
         if (resource is DeviceBuffer buffer)
         {
             if ((buffer.Usage & BufferUsage.Dynamic) != BufferUsage.Dynamic
@@ -66,8 +70,19 @@ public sealed unsafe partial class GraphicsDevice
             }
         }
 
+        var mapped = (GraphicsDeviceObject)resource;
         GetMappedRegion(resource, subresource, out var memory, out var layout);
-        if (mode != MapMode.Write) MemoryAllocator.Invalidate(memory, layout.Offset, layout.Size);
+        mapped.AddReference();
+        try
+        {
+            if (mode != MapMode.Write) MemoryAllocator.Invalidate(memory, layout.Offset, layout.Size);
+        }
+        catch
+        {
+            mapped.ReleaseReference();
+            throw;
+        }
+        Interlocked.Increment(ref mapped.MapCount);
         return new MappedResource(resource, mode, (nint)(memory.MappedPointer + layout.Offset), layout.Size, subresource, layout.RowPitch, layout.DepthPitch);
     }
 
@@ -89,6 +104,7 @@ public sealed unsafe partial class GraphicsDevice
     /// Ends the access to a buffer, or to the first subresource of a texture. The GPU sees what was written.
     /// </summary>
     /// <param name="resource">The mapped resource.</param>
+    /// <inheritdoc cref="Unmap(IMappableResource, uint)" path="/exception" />
     public void Unmap(IMappableResource resource) => Unmap(resource, 0);
 
     /// <summary>
@@ -96,10 +112,29 @@ public sealed unsafe partial class GraphicsDevice
     /// </summary>
     /// <param name="resource">The mapped resource.</param>
     /// <param name="subresource">The mapped subresource.</param>
+    /// <exception cref="GraphicsException">The resource is not mapped.</exception>
     public void Unmap(IMappableResource resource, uint subresource)
     {
-        GetMappedRegion(resource, subresource, out var memory, out var layout);
-        MemoryAllocator.Flush(memory, layout.Offset, layout.Size);
+        ArgumentNullException.ThrowIfNull(resource);
+        var mapped = (GraphicsDeviceObject)resource;
+        var count = Volatile.Read(ref mapped.MapCount);
+        while (true)
+        {
+            if (count == 0 || mapped.Device != this) throw new GraphicsException("The resource is not mapped by this device.");
+            var previous = Interlocked.CompareExchange(ref mapped.MapCount, count - 1, count);
+            if (previous == count) break;
+            count = previous;
+        }
+
+        try
+        {
+            GetMappedRegion(resource, subresource, out var memory, out var layout);
+            MemoryAllocator.Flush(memory, layout.Offset, layout.Size);
+        }
+        finally
+        {
+            mapped.ReleaseReference();
+        }
     }
 
     /// <summary>
@@ -141,7 +176,7 @@ public sealed unsafe partial class GraphicsDevice
     /// <param name="bufferOffsetInBytes">The offset of the first byte to write.</param>
     /// <param name="source">The data.</param>
     /// <param name="sizeInBytes">The size of the data.</param>
-    /// <exception cref="GraphicsException">The data does not fit in the buffer.</exception>
+    /// <exception cref="GraphicsException">The data does not fit in the buffer, or the buffer belongs to another device.</exception>
     /// <exception cref="ObjectDisposedException">The buffer is disposed.</exception>
     /// <remarks>
     /// <para>The data is copied before this method returns. The commands submitted before the call do not see it, those submitted after do.</para>
@@ -149,8 +184,7 @@ public sealed unsafe partial class GraphicsDevice
     /// </remarks>
     public void UpdateBuffer(DeviceBuffer buffer, uint bufferOffsetInBytes, nint source, uint sizeInBytes)
     {
-        ArgumentNullException.ThrowIfNull(buffer);
-        buffer.ThrowIfDisposed();
+        ThrowIfCannotUse(buffer);
         if ((ulong)bufferOffsetInBytes + sizeInBytes > buffer.SizeInBytes)
         {
             throw new GraphicsException(
@@ -160,16 +194,26 @@ public sealed unsafe partial class GraphicsDevice
 
         if (buffer.IsHostVisible)
         {
-            Unsafe.CopyBlockUnaligned(buffer.Memory.MappedPointer + bufferOffsetInBytes, (void*)source, sizeInBytes);
-            MemoryAllocator.Flush(buffer.Memory, bufferOffsetInBytes, sizeInBytes);
+            // Another thread can dispose it meanwhile
+            buffer.AddReference();
+            try
+            {
+                Unsafe.CopyBlockUnaligned(buffer.Memory.MappedPointer + bufferOffsetInBytes, (void*)source, sizeInBytes);
+                MemoryAllocator.Flush(buffer.Memory, bufferOffsetInBytes, sizeInBytes);
+            }
+            finally
+            {
+                buffer.ReleaseReference();
+            }
             return;
         }
 
         lock (_uploadLock)
         {
             GetUploadRecording().UpdateBuffer(buffer, bufferOffsetInBytes, (void*)source, sizeInBytes);
-            SubmitLargeUploads();
+            if (!SubmitLargeUploads()) return;
         }
+        Refresh();
     }
 
     /// <summary>
@@ -213,7 +257,7 @@ public sealed unsafe partial class GraphicsDevice
     /// <param name="depth">The depth of the region.</param>
     /// <param name="mipLevel">The mip level.</param>
     /// <param name="arrayLayer">The array layer. An element of a cube map has 6 of them.</param>
-    /// <exception cref="GraphicsException">The region is not in the texture, the data is too small, or the texture is external.</exception>
+    /// <exception cref="GraphicsException">The region is empty or not in the texture, the data is too small, or the texture is external or belongs to another device.</exception>
     /// <exception cref="ObjectDisposedException">The texture is disposed.</exception>
     /// <remarks>
     /// <para>The data is copied before this method returns. The commands submitted before the call do not see it, those submitted after do.</para>
@@ -221,27 +265,35 @@ public sealed unsafe partial class GraphicsDevice
     /// </remarks>
     public void UpdateTexture(Texture texture, nint source, uint sizeInBytes, uint x, uint y, uint z, uint width, uint height, uint depth, uint mipLevel, uint arrayLayer)
     {
-        ArgumentNullException.ThrowIfNull(texture);
-        texture.ThrowIfDisposed();
+        ThrowIfCannotUse(texture);
         if (texture.IsExternal) throw new GraphicsException($"An external texture can be updated only while it is acquired: use {nameof(CommandBuffer)}.{nameof(CommandBuffer.CopyTexture)} with a staging texture.");
         ValidateUpdateTextureParameters(texture, sizeInBytes, x, y, z, width, height, depth, mipLevel, arrayLayer);
 
         if (texture.IsStaging)
         {
-            var layout = texture.GetStagingLayout(mipLevel, arrayLayer);
-            var rowPitch = FormatHelpers.GetRowPitch(width, texture.Format);
-            Util.CopyTextureRegion((byte*)source, rowPitch, FormatHelpers.GetDepthPitch(rowPitch, height, texture.Format),
-                texture.Memory.MappedPointer + layout.Offset + layout.GetTexelOffset(texture.Format, x, y, z), layout.RowPitch, layout.DepthPitch,
-                rowPitch, FormatHelpers.GetNumRows(height, texture.Format), depth);
-            MemoryAllocator.Flush(texture.Memory, layout.Offset, layout.Size);
+            texture.AddReference();
+            try
+            {
+                var layout = texture.GetStagingLayout(mipLevel, arrayLayer);
+                var rowPitch = FormatHelpers.GetRowPitch(width, texture.Format);
+                Util.CopyTextureRegion((byte*)source, rowPitch, FormatHelpers.GetDepthPitch(rowPitch, height, texture.Format),
+                    texture.Memory.MappedPointer + layout.Offset + layout.GetTexelOffset(texture.Format, x, y, z), layout.RowPitch, layout.DepthPitch,
+                    rowPitch, FormatHelpers.GetNumRows(height, texture.Format), depth);
+                MemoryAllocator.Flush(texture.Memory, layout.Offset, layout.Size);
+            }
+            finally
+            {
+                texture.ReleaseReference();
+            }
             return;
         }
 
         lock (_uploadLock)
         {
             GetUploadRecording().UpdateTexture(texture, (void*)source, x, y, z, width, height, depth, mipLevel, arrayLayer);
-            SubmitLargeUploads();
+            if (!SubmitLargeUploads()) return;
         }
+        Refresh();
     }
 
     /// <summary>
@@ -282,6 +334,8 @@ public sealed unsafe partial class GraphicsDevice
         {
             throw new GraphicsException($"{nameof(arrayLayer)} ({arrayLayer}) must be less than the Texture's effective array layer count ({texture.ActualArrayLayers}).");
         }
+
+        if (width == 0 || height == 0 || depth == 0) throw new GraphicsException("The given region is empty.");
 
         // The size of a compressed mip level does not have to be a multiple of the size of a block, but its data is
         Util.GetMipDimensions(texture, mipLevel, out var mipWidth, out var mipHeight, out var mipDepth);

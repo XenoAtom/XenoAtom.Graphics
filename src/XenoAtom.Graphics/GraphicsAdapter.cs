@@ -32,6 +32,10 @@ public sealed unsafe partial class GraphicsAdapter
     // The family with graphics and compute used by the devices, or uint.MaxValue.
     internal readonly uint QueueFamilyIndex = uint.MaxValue;
 
+    internal readonly bool SupportsTimestamps;
+    internal readonly bool SupportsComputeSubgroupSize;
+    internal readonly uint MaxVertexAttributeDivisor;
+
     internal GraphicsAdapter(GraphicsManager manager, VkPhysicalDevice physicalDevice)
     {
         Manager = manager;
@@ -62,6 +66,7 @@ public sealed unsafe partial class GraphicsAdapter
         SubgroupSize = vulkan11.subgroupSize;
         MinSubgroupSize = vulkan13.minSubgroupSize;
         MaxSubgroupSize = vulkan13.maxSubgroupSize;
+        SupportsComputeSubgroupSize = (vulkan13.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
         MaxMemoryAllocationSize = vulkan11.maxMemoryAllocationSize;
 
         DeviceName = Marshal.PtrToStringUTF8((nint)properties.properties.deviceName)!;
@@ -103,6 +108,14 @@ public sealed unsafe partial class GraphicsAdapter
             if (drm.hasRender) DrmRenderNode = new DrmNode((uint)drm.renderMajor, (uint)drm.renderMinor);
         }
 
+        if (_extensions.Contains(VkFeatureSet.VertexAttributeDivisorExtensionName))
+        {
+            var divisor = new VkPhysicalDeviceVertexAttributeDivisorProperties();
+            properties.pNext = &divisor;
+            vkGetPhysicalDeviceProperties2(physicalDevice, &properties);
+            MaxVertexAttributeDivisor = divisor.maxVertexAttribDivisor;
+        }
+
         if (!hasMinimumVersion) return;
 
         vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, out var familyCount);
@@ -114,6 +127,7 @@ public sealed unsafe partial class GraphicsAdapter
             if ((families[i].queueFlags & requiredFlags) == requiredFlags)
             {
                 QueueFamilyIndex = (uint)i;
+                SupportsTimestamps = families[i].timestampValidBits != 0;
                 break;
             }
         }
@@ -257,7 +271,7 @@ public sealed unsafe partial class GraphicsAdapter
     public override string ToString() => $"{DeviceName} ({Kind}, Vulkan {ApiVersion})";
 
     // VK_KHR_swapchain is only valid with the instance extension it depends on
-    private bool IsExtensionUsable(string name)
+    internal bool IsExtensionUsable(string name)
         => _extensions.Contains(name) && (name != "VK_KHR_swapchain" || Manager.EnabledInstanceExtensions.Contains(GraphicsManager.SurfaceExtensionName));
 
     /// <summary>

@@ -32,7 +32,8 @@ internal sealed unsafe partial class CommandRecording
 
     public void UpdateTexture(Texture destination, void* source, uint x, uint y, uint z, uint width, uint height, uint depth, uint mipLevel, uint arrayLayer)
     {
-        var size = FormatHelpers.GetRegionSize(width, height, depth, destination.Format);
+        // The caller has the data in a span, or gave its size in 32 bits
+        var size = checked((uint)FormatHelpers.GetRegionSize(width, height, depth, destination.Format));
         var data = AllocateUpload(size, TexelAlignment, out var uploadBuffer, out var uploadOffset);
         Unsafe.CopyBlockUnaligned(data, source, size);
 
@@ -78,15 +79,13 @@ internal sealed unsafe partial class CommandRecording
             }
             FlushBarriers();
 
-            // The region was checked with sizes rounded to the blocks, but it must stop where the mip level does
-            Util.GetMipDimensions(source, srcMipLevel, out var srcWidth, out var srcHeight, out _);
             var region = new VkImageCopy
             {
                 srcSubresource = new VkImageSubresourceLayers { aspectMask = srcAspect, mipLevel = srcMipLevel, baseArrayLayer = srcBaseArrayLayer, layerCount = layerCount },
                 srcOffset = new VkOffset3D((int)srcX, (int)srcY, (int)srcZ),
                 dstSubresource = new VkImageSubresourceLayers { aspectMask = dstAspect, mipLevel = dstMipLevel, baseArrayLayer = dstBaseArrayLayer, layerCount = layerCount },
                 dstOffset = new VkOffset3D((int)dstX, (int)dstY, (int)dstZ),
-                extent = new VkExtent3D(Math.Min(width, srcWidth - srcX), Math.Min(height, srcHeight - srcY), depth)
+                extent = new VkExtent3D(width, height, depth)
             };
             vkCmdCopyImage(CommandBuffer, source.VkImage, srcAccess.Layout, destination.VkImage, dstAccess.Layout, 1, &region);
             return;
@@ -108,6 +107,10 @@ internal sealed unsafe partial class CommandRecording
             {
                 var layout = staging.GetStagingLayout(stagingMipLevel, stagingLayer + layer);
                 var offset = layout.Offset + layout.GetTexelOffset(staging.Format, stagingX, stagingY, stagingZ);
+                if (offset % 4 != 0 && (image.Usage & TextureUsage.DepthStencil) != 0)
+                {
+                    throw new GraphicsException($"The copy of a depth texture must begin at a multiple of 4 bytes in the staging texture, but it begins at {offset}.");
+                }
                 regions[layer] = GetBufferImageCopy(image, offset, stagingWidth, stagingHeight, imageX, imageY, imageZ, imageMipLevel, imageLayer + layer, width, height, depth);
             }
 

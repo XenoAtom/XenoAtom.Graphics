@@ -73,7 +73,7 @@ internal sealed unsafe partial class CommandRecording
         var info = new VkCommandBufferBeginInfo();
         if ((flags & CommandBufferBeginFlags.OneTime) != 0) info.flags |= VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         if ((flags & CommandBufferBeginFlags.Simultaneous) != 0) info.flags |= VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT;
-        vkBeginCommandBuffer(CommandBuffer, info).VkCheck("Unable to begin a command buffer.");
+        _device.GetResult(NativeCall.BeginCommandBuffer, vkBeginCommandBuffer(CommandBuffer, info)).VkCheck("Unable to begin a command buffer.");
     }
 
     public void End()
@@ -82,7 +82,7 @@ internal sealed unsafe partial class CommandRecording
         FlushBarriers();
         _uploads.Flush();
         _transients.Flush();
-        vkEndCommandBuffer(CommandBuffer).VkCheck("Unable to end a command buffer.");
+        _device.GetResult(NativeCall.EndCommandBuffer, vkEndCommandBuffer(CommandBuffer)).VkCheck("Unable to end a command buffer.");
     }
 
     public void FlushBarriers()
@@ -192,7 +192,7 @@ internal sealed unsafe partial class CommandRecording
 
             var info = new VkDescriptorSetAllocateInfo { descriptorPool = _descriptorPools[_descriptorPoolIndex], descriptorSetCount = 1, pSetLayouts = &setLayout };
             VkDescriptorSet set;
-            var result = vkAllocateDescriptorSets(_device.VkDevice, info, &set);
+            var result = _device.GetResult(NativeCall.AllocateDescriptorSet, vkAllocateDescriptorSets(_device.VkDevice, info, &set));
             if (result == VK_SUCCESS) return set;
             if (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL) result.VkCheck("Unable to allocate a descriptor set.");
             _descriptorPoolIndex++;
@@ -224,21 +224,28 @@ internal sealed unsafe partial class CommandRecording
     public void CancelSubmission()
     {
         if ((Flags & CommandBufferBeginFlags.OneTime) != 0) _isSubmitted = false;
-        ReleaseSubmission();
-    }
-
-    public void ReleaseSubmission()
-    {
-        Interlocked.Decrement(ref _pendingCount);
+        CompleteSubmission();
         Release();
     }
+
+    /// <summary>
+    /// Says that a submission is completed: the recording can be submitted again. The reference of the submission must then be released.
+    /// </summary>
+    public void CompleteSubmission() => Interlocked.Decrement(ref _pendingCount);
 
     public void Release()
     {
         if (Interlocked.Decrement(ref _referenceCount) > 0) return;
         ReleaseResources();
-        vkResetCommandPool(_device.VkDevice, _pool, 0).VkCheck("Unable to reset a command pool.");
-        _device.ReturnRecording(this);
+        if (_device.GetResult(NativeCall.ResetCommandPool, vkResetCommandPool(_device.VkDevice, _pool, 0)) == VK_SUCCESS)
+        {
+            _device.ReturnRecording(this);
+        }
+        else
+        {
+            // Not usable any more. The caller has nothing to do about it.
+            Destroy();
+        }
     }
 
     public void Destroy()
@@ -257,7 +264,8 @@ internal sealed unsafe partial class CommandRecording
         if (!_hasDescriptorSets) return;
         for (var i = 0; i < _descriptorPools.Count && i <= _descriptorPoolIndex; i++)
         {
-            vkResetDescriptorPool(_device.VkDevice, _descriptorPools[i], default).VkCheck("Unable to reset a descriptor pool.");
+            // It cannot fail
+            vkResetDescriptorPool(_device.VkDevice, _descriptorPools[i], default);
         }
         _descriptorPoolIndex = 0;
         _hasDescriptorSets = false;

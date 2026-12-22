@@ -160,9 +160,12 @@ public enum GraphicsFeatures : ulong
     /// <summary><see cref="ExternalTextureOwner.Foreign"/>: textures shared with something else than Vulkan (<c>VK_EXT_queue_family_foreign</c>).</summary>
     ForeignQueueFamily = 1UL << 43,
 
+    /// <summary><see cref="VertexLayoutDescription.InstanceStepRate"/> above 1 (<c>VK_KHR_vertex_attribute_divisor</c>).</summary>
+    VertexAttributeDivisor = 1UL << 44,
+
     /// <summary>
     /// The features enabled by default when the adapter supports them: all the ones that cost nothing when they are not used, that is, all but
     /// <see cref="RobustBufferAccess"/> and <see cref="RobustImageAccess"/>.
     /// </summary>
-    Default = ((1UL << 44) - 1) & ~(RobustBufferAccess | RobustImageAccess)
+    Default = ((1UL << 45) - 1) & ~(RobustBufferAccess | RobustImageAccess)
 }

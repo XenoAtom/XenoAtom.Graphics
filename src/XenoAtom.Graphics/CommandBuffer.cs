@@ -52,17 +52,22 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// Begins a recording. The previous one is released, once the GPU has completed it.
     /// </summary>
     /// <param name="flags">How the recording will be submitted.</param>
+    /// <exception cref="ArgumentException">The flags are unknown, or are both <see cref="CommandBufferBeginFlags.OneTime"/> and <see cref="CommandBufferBeginFlags.Simultaneous"/>.</exception>
     /// <exception cref="GraphicsException">A recording is not ended, or the driver failed.</exception>
     /// <exception cref="ObjectDisposedException">This command buffer is disposed.</exception>
     public void Begin(CommandBufferBeginFlags flags)
     {
         ThrowIfDisposed();
+        if (flags is not (CommandBufferBeginFlags.None or CommandBufferBeginFlags.OneTime or CommandBufferBeginFlags.Simultaneous))
+        {
+            throw new ArgumentException($"The flags {flags} are not valid: a recording is submitted once, or several times at once, or none of them.", nameof(flags));
+        }
         if (State == CommandBufferState.Recording) throw new GraphicsException($"{nameof(CommandBuffer)}.{nameof(End)} must be called before another {nameof(Begin)}.");
         BeginCore(flags);
     }
 
     /// <summary>
-    /// Ends the recording: it can now be submitted.
+    /// Ends the recording: it can now be submitted. When it fails, the recording is lost, and another one can begin.
     /// </summary>
     /// <exception cref="GraphicsException">No recording has begun, or the driver failed.</exception>
     public void End()
@@ -170,7 +175,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     public void SetIndexBuffer(in TransientBufferRange range, IndexFormat format)
     {
         EnsureRecording();
-        SetIndexBuffer(GetTransientBuffer(range), format, range.Offset);
+        SetIndexBuffer(GetTransientBuffer(range), format, range.Offset, (ulong)range.Offset + range.SizeInBytes);
     }
 
     /// <summary>
@@ -187,16 +192,28 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// <param name="buffer">The buffer.</param>
     /// <param name="format">The format of the indices.</param>
     /// <param name="offset">The offset of the first index, in bytes.</param>
-    /// <exception cref="GraphicsException">No recording has begun, or the buffer does not have <see cref="BufferUsage.IndexBuffer"/>.</exception>
+    /// <exception cref="GraphicsException">
+    /// No recording has begun, the buffer does not have <see cref="BufferUsage.IndexBuffer"/>, or the offset is not in the buffer or not a multiple of the size of an index.
+    /// </exception>
     /// <exception cref="ObjectDisposedException">The buffer is disposed.</exception>
     public void SetIndexBuffer(DeviceBuffer buffer, IndexFormat format, uint offset)
+    {
+        EnsureCanUse(buffer);
+        SetIndexBuffer(buffer, format, offset, buffer.SizeInBytes);
+    }
+
+    private void SetIndexBuffer(DeviceBuffer buffer, IndexFormat format, uint offset, ulong end)
     {
         EnsureCanUse(buffer);
         if ((buffer.Usage & BufferUsage.IndexBuffer) == 0)
         {
             throw new GraphicsException("Buffer cannot be bound as an index buffer because it was not created with BufferUsage.IndexBuffer.");
         }
-        SetIndexBufferCore(buffer, format, offset);
+        if (offset >= buffer.SizeInBytes || offset % GetIndexSize(format) != 0)
+        {
+            throw new GraphicsException($"The offset of the indices ({offset}) must be a multiple of {GetIndexSize(format)} in the buffer of {buffer.SizeInBytes} bytes.");
+        }
+        SetIndexBufferCore(buffer, format, offset, end);
     }
 
     /// <summary>
@@ -489,12 +506,13 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     public void DrawIndexed(uint indexCount, uint instanceCount, uint indexStart, int vertexOffset, uint instanceStart)
     {
         EnsureRecording();
-        var indexBuffer = EnsureIndexBuffer();
-        var bytesNeeded = _indexBufferOffset + ((ulong)indexStart + indexCount) * (_indexFormat == IndexFormat.UInt16 ? 2u : 4u);
-        if (indexBuffer.SizeInBytes < bytesNeeded)
+        EnsureIndexBuffer();
+        var bytesNeeded = ((ulong)indexStart + indexCount) * GetIndexSize(_indexFormat);
+        var availableBytes = _indexBufferEnd - _indexBufferOffset;
+        if (availableBytes < bytesNeeded)
         {
             throw new GraphicsException(
-                $"The active index buffer does not contain enough data to satisfy the given draw command. {bytesNeeded} bytes are needed, but the buffer only contains {indexBuffer.SizeInBytes}.");
+                $"The active index buffer does not contain enough data to satisfy the given draw command. {bytesNeeded} bytes are needed, but there are only {availableBytes}.");
         }
         PrepareDraw(null);
         DrawIndexedCore(indexCount, instanceCount, indexStart, vertexOffset, instanceStart);
@@ -755,7 +773,13 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// <param name="height">The height of the region, in texels.</param>
     /// <param name="depth">The depth of the region, in texels.</param>
     /// <param name="layerCount">The count of array layers.</param>
-    /// <exception cref="GraphicsException">The region is empty or not in both textures, the kinds of the formats are different, or no recording has begun.</exception>
+    /// <remarks>
+    /// The texels are not converted: the formats must have the same size of texel, or of block, and be equal between two depth textures. The regions of compressed textures are made of
+    /// whole blocks, except at the edge of a mip level.
+    /// </remarks>
+    /// <exception cref="GraphicsException">
+    /// The region is empty, not in both textures or cuts a block, the regions overlap, the formats or the counts of samples do not allow the copy, or no recording has begun.
+    /// </exception>
     /// <exception cref="ObjectDisposedException">A texture is disposed.</exception>
     public void CopyTexture(
         Texture source, uint srcX, uint srcY, uint srcZ, uint srcMipLevel, uint srcBaseArrayLayer,
@@ -768,6 +792,18 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
         if (layerCount == 0) throw new GraphicsException($"{nameof(layerCount)} must be greater than 0.");
         ValidateCopyRegion(source, "source", srcX, srcY, srcZ, srcMipLevel, srcBaseArrayLayer, width, height, depth, layerCount);
         ValidateCopyRegion(destination, "destination", dstX, dstY, dstZ, dstMipLevel, dstBaseArrayLayer, width, height, depth, layerCount);
+        ValidateCopyFormats(source, destination);
+        if (source == destination && srcMipLevel == dstMipLevel && Overlap(srcBaseArrayLayer, dstBaseArrayLayer, layerCount)
+            && Overlap(srcX, dstX, width) && Overlap(srcY, dstY, height) && Overlap(srcZ, dstZ, depth))
+        {
+            throw new GraphicsException("The regions of a copy in one texture cannot overlap.");
+        }
+
+        // The sizes were checked after a rounding to the blocks, but a region must stop where the mip levels do
+        ClampToMip(source, srcX, srcY, srcMipLevel, ref width, ref height);
+        ClampToMip(destination, dstX, dstY, dstMipLevel, ref width, ref height);
+        ValidateCopyBlocks(source, "source", srcX, srcY, srcMipLevel, width, height);
+        ValidateCopyBlocks(destination, "destination", dstX, dstY, dstMipLevel, width, height);
 
         EnsureTransfer(source, TextureUsage.TransferSource);
         EnsureTransfer(destination, TextureUsage.TransferDestination);
@@ -804,6 +840,47 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
         {
             throw new GraphicsException($"The given copy region is not valid for the {name} Texture.");
         }
+        if (x % blockSize != 0 || y % blockSize != 0)
+        {
+            throw new GraphicsException($"The copy region must begin at a block of the {name} Texture.");
+        }
+    }
+
+    private static void ValidateCopyFormats(Texture source, Texture destination)
+    {
+        if (source.SampleCount != destination.SampleCount || (source.SampleCount != TextureSampleCount.Count1 && (source.IsStaging || destination.IsStaging)))
+        {
+            throw new GraphicsException($"A Texture with {source.SampleCount} cannot be copied to one with {destination.SampleCount}, and a staging one must have a single sample.");
+        }
+
+        var areDepths = ((source.Usage | destination.Usage) & TextureUsage.DepthStencil) != 0 && !source.IsStaging && !destination.IsStaging;
+        if (FormatHelpers.GetBlockSize(source.Format) != FormatHelpers.GetBlockSize(destination.Format)
+            || FormatHelpers.GetTexelBlockSizeInBytes(source.Format) != FormatHelpers.GetTexelBlockSizeInBytes(destination.Format)
+            || (areDepths && source.VkFormat != destination.VkFormat))
+        {
+            throw new GraphicsException($"A Texture with the format {source.Format} cannot be copied to one with the format {destination.Format}.");
+        }
+    }
+
+    private static bool Overlap(uint first, uint second, uint length) => (first > second ? first - second : second - first) < length;
+
+    private static void ClampToMip(Texture texture, uint x, uint y, uint mipLevel, ref uint width, ref uint height)
+    {
+        // The rows of a staging texture are made of whole blocks
+        if (texture.IsStaging) return;
+        Util.GetMipDimensions(texture, mipLevel, out var mipWidth, out var mipHeight, out _);
+        width = Math.Min(width, mipWidth - x);
+        height = Math.Min(height, mipHeight - y);
+    }
+
+    private static void ValidateCopyBlocks(Texture texture, string name, uint x, uint y, uint mipLevel, uint width, uint height)
+    {
+        Util.GetMipDimensions(texture, mipLevel, out var mipWidth, out var mipHeight, out _);
+        var blockSize = FormatHelpers.GetBlockSize(texture.Format);
+        if ((width % blockSize != 0 && x + width < mipWidth) || (height % blockSize != 0 && y + height < mipHeight))
+        {
+            throw new GraphicsException($"The copy region must end with a block of the {name} Texture.");
+        }
     }
 
     /// <summary>
@@ -835,14 +912,14 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     public void PushDebugGroup(string name, in RgbaFloat color = default)
     {
         EnsureRecording();
-        if (Device.Adapter.Manager.IsDebugEnabled) PushDebugGroup((ReadOnlySpan<byte>)GetUtf8(name), color);
+        if (Device.Adapter.Manager.IsDebugEnabled) PushDebugGroupCore(Encoding.UTF8.GetBytes(name), color);
     }
 
     /// <inheritdoc cref="PushDebugGroup(string, in RgbaFloat)" />
     public void PushDebugGroup(ReadOnlySpanUtf8 name, in RgbaFloat color = default)
     {
         EnsureRecording();
-        PushDebugGroupCore(name, color);
+        PushDebugGroupCore(name.Bytes, color);
     }
 
     /// <summary>
@@ -864,21 +941,14 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     public void InsertDebugMarker(string name, in RgbaFloat color = default)
     {
         EnsureRecording();
-        if (Device.Adapter.Manager.IsDebugEnabled) InsertDebugMarker((ReadOnlySpan<byte>)GetUtf8(name), color);
+        if (Device.Adapter.Manager.IsDebugEnabled) InsertDebugMarkerCore(Encoding.UTF8.GetBytes(name), color);
     }
 
     /// <inheritdoc cref="InsertDebugMarker(string, in RgbaFloat)" />
     public void InsertDebugMarker(ReadOnlySpanUtf8 name, in RgbaFloat color = default)
     {
         EnsureRecording();
-        InsertDebugMarkerCore(name, color);
-    }
-
-    private static byte[] GetUtf8(string name)
-    {
-        var utf8Name = new byte[Encoding.UTF8.GetByteCount(name) + 1];
-        Encoding.UTF8.GetBytes(name, utf8Name);
-        return utf8Name;
+        InsertDebugMarkerCore(name.Bytes, color);
     }
 
     private void EnsureRecording()
@@ -889,8 +959,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     private void EnsureCanUse(GraphicsDeviceObject resource)
     {
         EnsureRecording();
-        ArgumentNullException.ThrowIfNull(resource);
-        resource.ThrowIfDisposed();
+        Device.ThrowIfCannotUse(resource);
     }
 
     private Framebuffer EnsureFramebuffer([CallerMemberName] string? caller = null)
@@ -899,7 +968,12 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
         return _framebuffer ?? throw new GraphicsException($"Cannot use {caller}. There is no Framebuffer bound.");
     }
 
-    private DeviceBuffer EnsureIndexBuffer() => _indexBuffer ?? throw new GraphicsException("An index buffer must be set before an indexed draw.");
+    private void EnsureIndexBuffer()
+    {
+        if (_indexBuffer is null) throw new GraphicsException("An index buffer must be set before an indexed draw.");
+    }
+
+    private static uint GetIndexSize(IndexFormat format) => format == IndexFormat.UInt16 ? 2u : 4u;
 
     private void ThrowNotRecording()
     {

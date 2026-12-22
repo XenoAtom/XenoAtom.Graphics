@@ -127,93 +127,100 @@ public sealed unsafe class GraphicsManager : GraphicsObject
         }
 
         _thisHandle = GCHandle.Alloc(this, GCHandleType.Weak);
-
-        var messengerInfo = new VkDebugUtilsMessengerCreateInfoEXT
+        try
         {
-            messageSeverity = ToVulkan(options.DebugLogLevel),
-            messageType = ToVulkan(options.DebugLogKind),
-            pfnUserCallback = (delegate* unmanaged[Stdcall]<VkDebugUtilsMessageSeverityFlagsEXT, VkDebugUtilsMessageTypeFlagsEXT, VkDebugUtilsMessengerCallbackDataEXT*, void*, VkBool32>)&DebugCallback,
-            pUserData = (void*)GCHandle.ToIntPtr(_thisHandle)
-        };
-        // A messenger without any level or kind is not valid
-        var hasMessenger = IsDebugEnabled && messengerInfo.messageSeverity != 0 && messengerInfo.messageType != 0;
+            var messengerInfo = new VkDebugUtilsMessengerCreateInfoEXT
+            {
+                messageSeverity = ToVulkan(options.DebugLogLevel),
+                messageType = ToVulkan(options.DebugLogKind),
+                pfnUserCallback = (delegate* unmanaged[Stdcall]<VkDebugUtilsMessageSeverityFlagsEXT, VkDebugUtilsMessageTypeFlagsEXT, VkDebugUtilsMessengerCallbackDataEXT*, void*, VkBool32>)&DebugCallback,
+                pUserData = (void*)GCHandle.ToIntPtr(_thisHandle)
+            };
+            // A messenger without any level or kind is not valid
+            var hasMessenger = IsDebugEnabled && messengerInfo.messageSeverity != 0 && messengerInfo.messageType != 0;
 
-        using var nativeExtensions = new NativeStringArray(_enabledExtensions);
-        using var nativeLayers = new NativeStringArray(layers);
-        using var names = new NativeStringArray([options.ApplicationName ?? "XenoAtom.Graphics", options.EngineName ?? "XenoAtom.Graphics"]);
+            using var nativeExtensions = new NativeStringArray(_enabledExtensions);
+            using var nativeLayers = new NativeStringArray(layers);
+            using var names = new NativeStringArray([options.ApplicationName ?? "XenoAtom.Graphics", options.EngineName ?? "XenoAtom.Graphics"]);
 
-        fixed (byte* pLayerName = "VK_LAYER_KHRONOS_validation"u8)
-        fixed (byte* pSettingName = "validate_sync"u8)
-        {
-            VkBool32 enabled = VK_TRUE;
-            var setting = new VkLayerSettingEXT
+            fixed (byte* pLayerName = "VK_LAYER_KHRONOS_validation"u8)
+            fixed (byte* pSettingName = "validate_sync"u8)
             {
-                pLayerName = pLayerName,
-                pSettingName = pSettingName,
-                type = VK_LAYER_SETTING_TYPE_BOOL32_EXT,
-                valueCount = 1,
-                pValues = &enabled
-            };
-            var settings = new VkLayerSettingsCreateInfoEXT { settingCount = 1, pSettings = &setting };
-            var applicationInfo = new VkApplicationInfo
+                VkBool32 enabled = VK_TRUE;
+                var setting = new VkLayerSettingEXT
+                {
+                    pLayerName = pLayerName,
+                    pSettingName = pSettingName,
+                    type = VK_LAYER_SETTING_TYPE_BOOL32_EXT,
+                    valueCount = 1,
+                    pValues = &enabled
+                };
+                var settings = new VkLayerSettingsCreateInfoEXT { settingCount = 1, pSettings = &setting };
+                var applicationInfo = new VkApplicationInfo
+                {
+                    apiVersion = VkApiVersion,
+                    applicationVersion = new VkVersion(1, 0, 0),
+                    engineVersion = new VkVersion(1, 0, 0),
+                    pApplicationName = names.Pointer[0],
+                    pEngineName = names.Pointer[1]
+                };
+                var instanceInfo = new VkInstanceCreateInfo
+                {
+                    flags = flags,
+                    pApplicationInfo = &applicationInfo,
+                    enabledExtensionCount = nativeExtensions.Count,
+                    ppEnabledExtensionNames = nativeExtensions.Pointer,
+                    enabledLayerCount = nativeLayers.Count,
+                    ppEnabledLayerNames = nativeLayers.Pointer
+                };
+
+                if (hasMessenger)
+                {
+                    instanceInfo.pNext = &messengerInfo;
+                }
+                if (enableSynchronizationValidation)
+                {
+                    settings.pNext = instanceInfo.pNext;
+                    instanceInfo.pNext = &settings;
+                }
+
+                vkCreateInstance(instanceInfo, null, out VkInstance)
+                    .VkCheck("Unable to create a Vulkan instance.");
+            }
+
+            if (IsDebugEnabled)
             {
-                apiVersion = VkApiVersion,
-                applicationVersion = new VkVersion(1, 0, 0),
-                engineVersion = new VkVersion(1, 0, 0),
-                pApplicationName = names.Pointer[0],
-                pEngineName = names.Pointer[1]
-            };
-            var instanceInfo = new VkInstanceCreateInfo
-            {
-                flags = flags,
-                pApplicationInfo = &applicationInfo,
-                enabledExtensionCount = nativeExtensions.Count,
-                ppEnabledExtensionNames = nativeExtensions.Pointer,
-                enabledLayerCount = nativeLayers.Count,
-                ppEnabledLayerNames = nativeLayers.Pointer
-            };
+                vkSetDebugUtilsObjectNameEXT = vkGetInstanceProcAddr<PFN_vkSetDebugUtilsObjectNameEXT>(VkInstance);
+                vkCmdBeginDebugUtilsLabelEXT = vkGetInstanceProcAddr<PFN_vkCmdBeginDebugUtilsLabelEXT>(VkInstance);
+                vkCmdEndDebugUtilsLabelEXT = vkGetInstanceProcAddr<PFN_vkCmdEndDebugUtilsLabelEXT>(VkInstance);
+                vkCmdInsertDebugUtilsLabelEXT = vkGetInstanceProcAddr<PFN_vkCmdInsertDebugUtilsLabelEXT>(VkInstance);
+            }
 
             if (hasMessenger)
             {
-                instanceInfo.pNext = &messengerInfo;
+                // Without this pNext the messages of vkCreateInstance and vkDestroyInstance only go to the messenger chained above
+                VkDebugUtilsMessengerEXT messenger;
+                vkGetInstanceProcAddr<PFN_vkCreateDebugUtilsMessengerEXT>(VkInstance).Invoke(VkInstance, &messengerInfo, null, &messenger)
+                    .VkCheck("Unable to create the debug messenger.");
+                _debugMessenger = messenger;
             }
-            if (enableSynchronizationValidation)
+
+            vkEnumeratePhysicalDevices(VkInstance, out var deviceCount)
+                .VkCheck("Unable to enumerate the Vulkan devices.");
+            var physicalDevices = new VkPhysicalDevice[deviceCount];
+            vkEnumeratePhysicalDevices(VkInstance, physicalDevices)
+                .VkCheck("Unable to enumerate the Vulkan devices.");
+
+            _adapters = new GraphicsAdapter[physicalDevices.Length];
+            for (var i = 0; i < _adapters.Length; i++)
             {
-                settings.pNext = instanceInfo.pNext;
-                instanceInfo.pNext = &settings;
+                _adapters[i] = new GraphicsAdapter(this, physicalDevices[i]);
             }
-
-            vkCreateInstance(instanceInfo, null, out VkInstance)
-                .VkCheck("Unable to create a Vulkan instance.");
         }
-
-        if (IsDebugEnabled)
+        catch
         {
-            vkSetDebugUtilsObjectNameEXT = vkGetInstanceProcAddr<PFN_vkSetDebugUtilsObjectNameEXT>(VkInstance);
-            vkCmdBeginDebugUtilsLabelEXT = vkGetInstanceProcAddr<PFN_vkCmdBeginDebugUtilsLabelEXT>(VkInstance);
-            vkCmdEndDebugUtilsLabelEXT = vkGetInstanceProcAddr<PFN_vkCmdEndDebugUtilsLabelEXT>(VkInstance);
-            vkCmdInsertDebugUtilsLabelEXT = vkGetInstanceProcAddr<PFN_vkCmdInsertDebugUtilsLabelEXT>(VkInstance);
-        }
-
-        if (hasMessenger)
-        {
-            // Without this pNext the messages of vkCreateInstance and vkDestroyInstance only go to the messenger chained above
-            VkDebugUtilsMessengerEXT messenger;
-            vkGetInstanceProcAddr<PFN_vkCreateDebugUtilsMessengerEXT>(VkInstance).Invoke(VkInstance, &messengerInfo, null, &messenger)
-                .VkCheck("Unable to create the debug messenger.");
-            _debugMessenger = messenger;
-        }
-
-        vkEnumeratePhysicalDevices(VkInstance, out var deviceCount)
-            .VkCheck("Unable to enumerate the Vulkan devices.");
-        var physicalDevices = new VkPhysicalDevice[deviceCount];
-        vkEnumeratePhysicalDevices(VkInstance, physicalDevices)
-            .VkCheck("Unable to enumerate the Vulkan devices.");
-
-        _adapters = new GraphicsAdapter[physicalDevices.Length];
-        for (var i = 0; i < _adapters.Length; i++)
-        {
-            _adapters[i] = new GraphicsAdapter(this, physicalDevices[i]);
+            Dispose();
+            throw;
         }
     }
 
@@ -319,7 +326,8 @@ public sealed unsafe class GraphicsManager : GraphicsObject
             vkGetInstanceProcAddr<PFN_vkDestroyDebugUtilsMessengerEXT>(VkInstance).Invoke(VkInstance, _debugMessenger, null);
         }
 
-        vkDestroyInstance(VkInstance, null);
+        // Null when the constructor fails
+        if (VkInstance != default) vkDestroyInstance(VkInstance, null);
         _thisHandle.Free();
     }
 

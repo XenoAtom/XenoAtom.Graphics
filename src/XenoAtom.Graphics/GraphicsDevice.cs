@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Text;
 using XenoAtom.Graphics.Vk;
@@ -44,24 +45,32 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
         IsClipSpaceYInverted = !options.PreferStandardClipSpaceYDirection;
         _onResourceCreated = options.OnResourceCreated;
 
-        VkDevice = CreateVkDevice(adapter, options, out var features, out _enabledExtensions);
-        Features = features;
-        vkGetDeviceQueue(VkDevice, QueueFamilyIndex, 0, out VkQueue);
-        ExternalFunctions = new ExternalFunctions(VkDevice, features);
         adapter.Manager.AddReference();
-
-        MemoryAllocator = new VkMemoryAllocator(VkDevice, adapter, _enabledExtensions.Contains(MemoryBudgetExtensionName));
-        UploadChunks = new UploadChunkPool(this, isTransient: false);
-        TransientChunks = new UploadChunkPool(this, isTransient: true);
-        _timeline = CreateTimeline();
-        VkPipelineCache = CreatePipelineCache(options.PipelineCacheData.Span);
-        VulkanInfo = new VulkanDeviceInfo(this);
-
-        PointSampler = CreateSampler(SamplerDescription.Point);
-        LinearSampler = CreateSampler(SamplerDescription.Linear);
-        if ((features & GraphicsFeatures.SamplerAnisotropy) != 0)
+        try
         {
-            AnisotropicSampler4x = CreateSampler(SamplerDescription.Aniso4x);
+            VkDevice = CreateVkDevice(adapter, options, out var features, out _enabledExtensions);
+            Features = features;
+            vkGetDeviceQueue(VkDevice, QueueFamilyIndex, 0, out VkQueue);
+            ExternalFunctions = new ExternalFunctions(VkDevice, features);
+
+            MemoryAllocator = new VkMemoryAllocator(VkDevice, adapter, _enabledExtensions.Contains(MemoryBudgetExtensionName));
+            UploadChunks = new UploadChunkPool(this, isTransient: false);
+            TransientChunks = new UploadChunkPool(this, isTransient: true);
+            _timeline = CreateTimeline();
+            VkPipelineCache = CreatePipelineCache(options.PipelineCacheData.Span);
+            VulkanInfo = new VulkanDeviceInfo(this);
+
+            PointSampler = CreateSampler(SamplerDescription.Point);
+            LinearSampler = CreateSampler(SamplerDescription.Linear);
+            if ((features & GraphicsFeatures.SamplerAnisotropy) != 0)
+            {
+                AnisotropicSampler4x = CreateSampler(SamplerDescription.Aniso4x);
+            }
+        }
+        catch
+        {
+            Dispose();
+            throw;
         }
     }
 
@@ -246,16 +255,31 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
 
     internal override void Destroy()
     {
-        PointSampler.Dispose();
-        LinearSampler.Dispose();
-        AnisotropicSampler4x?.Dispose();
-        DestroySubmissions();
-        UploadChunks.Destroy();
-        TransientChunks.Destroy();
-        MemoryAllocator.Dispose();
-        vkDestroyPipelineCache(VkDevice, VkPipelineCache, null);
-        vkDestroyDevice(VkDevice, null);
+        // A part of the fields is not set when the constructor fails
+        if (VkDevice != default)
+        {
+            WaitBeforeDestroy();
+            PointSampler?.Dispose();
+            LinearSampler?.Dispose();
+            AnisotropicSampler4x?.Dispose();
+            DestroySubmissions();
+            UploadChunks?.Destroy();
+            TransientChunks?.Destroy();
+            MemoryAllocator?.Dispose();
+            vkDestroyPipelineCache(VkDevice, VkPipelineCache, null);
+            vkDestroyDevice(VkDevice, null);
+        }
         Adapter.Manager.ReleaseReference();
+    }
+
+    /// <summary>
+    /// Checks that a resource can be used by this device.
+    /// </summary>
+    internal void ThrowIfCannotUse([NotNull] GraphicsDeviceObject? resource)
+    {
+        ArgumentNullException.ThrowIfNull(resource);
+        if (resource.Device != this) throw new GraphicsException($"A {resource.GetType().Name} can be used only by the device that created it.");
+        resource.ThrowIfDisposed();
     }
 
     private VkPipelineCache CreatePipelineCache(ReadOnlySpan<byte> data)
@@ -289,7 +313,7 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
         }
 
         var requiredExtensions = options.RequiredExtensions ?? [];
-        var missingExtensions = Array.FindAll(requiredExtensions, name => !adapter.SupportedExtensions.Contains(name));
+        var missingExtensions = Array.FindAll(requiredExtensions, name => !adapter.IsExtensionUsable(name));
         if (missingExtensions.Length > 0)
         {
             throw new GraphicsException($"The adapter `{adapter.DeviceName}` does not support the required extensions: {string.Join(", ", missingExtensions)}");
@@ -300,7 +324,7 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
         ReadOnlySpan<string> optionalExtensions = [.. options.OptionalExtensions ?? [], MemoryBudgetExtensionName, "VK_KHR_portability_subset"];
         foreach (var extension in optionalExtensions)
         {
-            if (adapter.SupportedExtensions.Contains(extension))
+            if (adapter.IsExtensionUsable(extension))
             {
                 extensions.Add(extension);
             }
@@ -322,6 +346,7 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
 
         var featureSet = new VkFeatureSet();
         featureSet.Enable(features);
+        featureSet.EnablePromoted(extensions);
         presentFenceFeature.pNext = VkFeatureSet.Chain(&featureSet, features);
         using var nativeExtensions = new NativeStringArray(extensions);
         var createInfo = new VkDeviceCreateInfo

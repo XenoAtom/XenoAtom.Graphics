@@ -63,20 +63,28 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     {
         Kind = description.Kind;
         _exportType = description.ExportType;
-        if (_exportType is { } exportType)
+        try
         {
-            ThrowIfNotSupported(exportType);
-            if (!device.Adapter.GetExternalSemaphoreProperties(Kind, exportType).IsExportable)
+            if (_exportType is { } exportType)
             {
-                throw new GraphicsException($"The device cannot export a {Kind} semaphore as {exportType}.");
+                ThrowIfNotSupported(exportType);
+                if (!device.Adapter.GetExternalSemaphoreProperties(Kind, exportType).IsExportable)
+                {
+                    throw new GraphicsException($"The device cannot export a {Kind} semaphore as {exportType}.");
+                }
             }
-        }
 
-        var type = new VkSemaphoreTypeCreateInfo { semaphoreType = Kind == SemaphoreKind.Timeline ? VK_SEMAPHORE_TYPE_TIMELINE : VK_SEMAPHORE_TYPE_BINARY, initialValue = Kind == SemaphoreKind.Timeline ? description.InitialValue : 0 };
-        var export = new VkExportSemaphoreCreateInfo { pNext = &type };
-        if (_exportType is not null) export.handleTypes = GraphicsAdapter.ToVulkan(_exportType.Value);
-        var info = new VkSemaphoreCreateInfo { pNext = _exportType is null ? &type : &export };
-        device.CheckDeviceResult(vkCreateSemaphore(device.VkDevice, info, null, out VkSemaphore), "Unable to create a semaphore.");
+            var type = new VkSemaphoreTypeCreateInfo { semaphoreType = Kind == SemaphoreKind.Timeline ? VK_SEMAPHORE_TYPE_TIMELINE : VK_SEMAPHORE_TYPE_BINARY, initialValue = Kind == SemaphoreKind.Timeline ? description.InitialValue : 0 };
+            var export = new VkExportSemaphoreCreateInfo { pNext = &type };
+            if (_exportType is not null) export.handleTypes = GraphicsAdapter.ToVulkan(_exportType.Value);
+            var info = new VkSemaphoreCreateInfo { pNext = _exportType is null ? &type : &export };
+            device.CheckDeviceResult(vkCreateSemaphore(device.VkDevice, info, null, out VkSemaphore), "Unable to create a semaphore.");
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
     }
 
     /// <summary>

@@ -101,10 +101,14 @@ public sealed unsafe partial class CommandBuffer
     private readonly BindPoint _graphics = new(VK_PIPELINE_BIND_POINT_GRAPHICS);
     private readonly BindPoint _compute = new(VK_PIPELINE_BIND_POINT_COMPUTE);
 
+    // Where the uses of transient resources are collected, before a slot takes them
+    private ResourceUse[] _collectedUses = [];
+
     private VertexBufferSlot[] _vertexBuffers = new VertexBufferSlot[4];
     private DeviceBuffer? _indexBuffer;
     private IndexFormat _indexFormat;
     private uint _indexBufferOffset;
+    private ulong _indexBufferEnd;
     private bool _areInputsDirty;
     private uint _inputsCheckedVersion;
 
@@ -149,6 +153,7 @@ public sealed unsafe partial class CommandBuffer
         _graphics.Clear();
         _compute.Clear();
         Array.Clear(_vertexBuffers);
+        Array.Clear(_collectedUses);
         _indexBuffer = null;
         _framebuffer = null;
         _isRendering = false;
@@ -166,9 +171,18 @@ public sealed unsafe partial class CommandBuffer
 
     private void EndCore()
     {
-        EndPass();
-        _recording!.End();
-        State = CommandBufferState.Recorded;
+        try
+        {
+            EndPass();
+            _recording!.End();
+            State = CommandBufferState.Recorded;
+        }
+        catch
+        {
+            // Vulkan can only reset it
+            ReleaseRecording();
+            throw;
+        }
     }
 
     private void SetPipelineCore(Pipeline pipeline)
@@ -245,13 +259,16 @@ public sealed unsafe partial class CommandBuffer
         recording.Resources.Retain(layout);
         foreach (ref readonly var resource in resources) recording.Resources.Retain(resource.Resource!);
 
-        ref var slot = ref point.Slots[index];
-        if (slot.TransientUses.Length < resources.Length) slot.TransientUses = new ResourceUse[resources.Length];
+        if (_collectedUses.Length < resources.Length) _collectedUses = new ResourceUse[resources.Length];
         var data = stackalloc DescriptorData[resources.Length];
-        ResourceUse.Collect(layout, resources, data, slot.TransientUses, out var readCount, out var useCount);
+        ResourceUse.Collect(layout, resources, data, _collectedUses, out var readCount, out var useCount);
 
         var descriptorSet = recording.AllocateDescriptorSet(layout);
         layout.UpdateSet(descriptorSet, data);
+
+        // The slot keeps its previous resources when something fails before
+        ref var slot = ref point.Slots[index];
+        (slot.TransientUses, _collectedUses) = (_collectedUses, slot.TransientUses);
         slot.Bind(layout, descriptorSet, new ResourceUses(slot.TransientUses, readCount, useCount), null);
         slot.IsDirty = true;
 
@@ -294,11 +311,18 @@ public sealed unsafe partial class CommandBuffer
         {
             if (!layout.IsDynamic(i)) continue;
             var alignment = layout.Elements[i].Kind == ResourceKind.UniformBuffer ? Device.UniformBufferMinOffsetAlignment : Device.StructuredBufferMinOffsetAlignment;
-            var offset = (ulong)set.GetOffset(i) + dynamicOffsets[next++];
+            var resource = set.GetResource(i);
+            var offset = (ulong)resource.Offset + dynamicOffsets[next++];
             if (offset % alignment != 0)
             {
                 throw new GraphicsException(
                     $"The effective offset of the buffer in slot {i} does not meet the alignment requirements of this device. The offset must be a multiple of {alignment}, but it is {offset}");
+            }
+
+            var buffer = (DeviceBuffer)resource.Resource!;
+            if (offset + resource.SizeInBytes > buffer.SizeInBytes)
+            {
+                throw new GraphicsException($"The {resource.SizeInBytes} bytes bound to the slot {i}, at the effective offset {offset}, are not in their buffer of {buffer.SizeInBytes} bytes.");
             }
         }
     }
@@ -317,8 +341,9 @@ public sealed unsafe partial class CommandBuffer
         vkCmdBindVertexBuffers(_cb, index, 1, &vkBuffer, &vkOffset);
     }
 
-    private void SetIndexBufferCore(DeviceBuffer buffer, IndexFormat format, uint offset)
+    private void SetIndexBufferCore(DeviceBuffer buffer, IndexFormat format, uint offset, ulong end)
     {
+        _indexBufferEnd = end;
         if (_indexBuffer == buffer && _indexFormat == format && _indexBufferOffset == offset) return;
 
         _recording!.Resources.Retain(buffer);
@@ -347,6 +372,9 @@ public sealed unsafe partial class CommandBuffer
         _viewportCount = (Device.Features & GraphicsFeatures.MultipleViewports) != 0 ? Math.Clamp(framebuffer.ColorTargets.Length, 1, MaxViewports) : 1;
         var viewport = new Viewport(0, 0, framebuffer.Width, framebuffer.Height, 0, 1);
         for (var i = 0u; i < _viewportCount; i++) SetViewportCore(i, viewport);
+
+        // Their count is the same
+        _areScissorsDirty = true;
     }
 
     private void SetViewportCore(uint index, in Viewport viewport)
@@ -689,12 +717,15 @@ public sealed unsafe partial class CommandBuffer
         fixed (byte* pData = data) vkCmdPushConstants(_cb, pipeline.VkPipelineLayout, VkFormats.VdToVkShaderStages(stages), offset, (uint)data.Length, pData);
     }
 
-    private void PushDebugGroupCore(ReadOnlySpanUtf8 name, in RgbaFloat color)
+    private void PushDebugGroupCore(ReadOnlySpan<byte> name, in RgbaFloat color)
     {
         var begin = Device.Adapter.Manager.vkCmdBeginDebugUtilsLabelEXT;
         if (begin == default) return;
-        var label = GetLabel(name, color);
-        begin.Invoke(_cb, &label);
+        fixed (byte* pName = Terminate(name, stackalloc byte[MaxStackName]))
+        {
+            var label = GetLabel(pName, color);
+            begin.Invoke(_cb, &label);
+        }
     }
 
     private void PopDebugGroupCore()
@@ -703,17 +734,31 @@ public sealed unsafe partial class CommandBuffer
         if (end != default) end.Invoke(_cb);
     }
 
-    private void InsertDebugMarkerCore(ReadOnlySpanUtf8 name, in RgbaFloat color)
+    private void InsertDebugMarkerCore(ReadOnlySpan<byte> name, in RgbaFloat color)
     {
         var insert = Device.Adapter.Manager.vkCmdInsertDebugUtilsLabelEXT;
         if (insert == default) return;
-        var label = GetLabel(name, color);
-        insert.Invoke(_cb, &label);
+        fixed (byte* pName = Terminate(name, stackalloc byte[MaxStackName]))
+        {
+            var label = GetLabel(pName, color);
+            insert.Invoke(_cb, &label);
+        }
     }
 
-    private static VkDebugUtilsLabelEXT GetLabel(ReadOnlySpanUtf8 name, in RgbaFloat color)
+    private const int MaxStackName = 256;
+
+    // Copies a name with a zero after it
+    private static ReadOnlySpan<byte> Terminate(ReadOnlySpan<byte> name, Span<byte> buffer)
     {
-        var label = new VkDebugUtilsLabelEXT { pLabelName = (byte*)name };
+        if (name.Length >= buffer.Length) buffer = new byte[name.Length + 1];
+        name.CopyTo(buffer);
+        buffer[name.Length] = 0;
+        return buffer;
+    }
+
+    private static VkDebugUtilsLabelEXT GetLabel(byte* name, in RgbaFloat color)
+    {
+        var label = new VkDebugUtilsLabelEXT { pLabelName = name };
         label.color[0] = color.R;
         label.color[1] = color.G;
         label.color[2] = color.B;

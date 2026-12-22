@@ -104,35 +104,11 @@ namespace XenoAtom.Graphics
                 || format == PixelFormat.ETC2_R8_G8_B8_A8_UNorm;
         }
 
-        internal static uint GetRowPitch(uint width, PixelFormat format)
-        {
-            switch (format)
-            {
-                case PixelFormat.BC1_Rgb_UNorm:
-                case PixelFormat.BC1_Rgb_UNorm_SRgb:
-                case PixelFormat.BC1_Rgba_UNorm:
-                case PixelFormat.BC1_Rgba_UNorm_SRgb:
-                case PixelFormat.BC2_UNorm:
-                case PixelFormat.BC2_UNorm_SRgb:
-                case PixelFormat.BC3_UNorm:
-                case PixelFormat.BC3_UNorm_SRgb:
-                case PixelFormat.BC4_UNorm:
-                case PixelFormat.BC4_SNorm:
-                case PixelFormat.BC5_UNorm:
-                case PixelFormat.BC5_SNorm:
-                case PixelFormat.BC7_UNorm:
-                case PixelFormat.BC7_UNorm_SRgb:
-                case PixelFormat.ETC2_R8_G8_B8_UNorm:
-                case PixelFormat.ETC2_R8_G8_B8_A1_UNorm:
-                case PixelFormat.ETC2_R8_G8_B8_A8_UNorm:
-                    var blocksPerRow = (width + 3) / 4;
-                    var blockSizeInBytes = GetBlockSizeInBytes(format);
-                    return blocksPerRow * blockSizeInBytes;
-
-                default:
-                    return width * FormatSizeHelpers.GetSizeInBytes(format);
-            }
-        }
+        /// <summary>
+        /// Gets the size of a row of texels, or of blocks of texels, without padding.
+        /// </summary>
+        /// <exception cref="OverflowException">The size does not fit in 32 bits.</exception>
+        internal static uint GetRowPitch(uint width, PixelFormat format) => checked((uint)GetRegionSize(width, 1, 1, format));
 
         public static uint GetBlockSizeInBytes(PixelFormat format)
         {
@@ -188,39 +164,21 @@ namespace XenoAtom.Graphics
 
         internal static uint GetNumRows(uint height, PixelFormat format)
         {
-            switch (format)
-            {
-                case PixelFormat.BC1_Rgb_UNorm:
-                case PixelFormat.BC1_Rgb_UNorm_SRgb:
-                case PixelFormat.BC1_Rgba_UNorm:
-                case PixelFormat.BC1_Rgba_UNorm_SRgb:
-                case PixelFormat.BC2_UNorm:
-                case PixelFormat.BC2_UNorm_SRgb:
-                case PixelFormat.BC3_UNorm:
-                case PixelFormat.BC3_UNorm_SRgb:
-                case PixelFormat.BC4_UNorm:
-                case PixelFormat.BC4_SNorm:
-                case PixelFormat.BC5_UNorm:
-                case PixelFormat.BC5_SNorm:
-                case PixelFormat.BC7_UNorm:
-                case PixelFormat.BC7_UNorm_SRgb:
-                case PixelFormat.ETC2_R8_G8_B8_UNorm:
-                case PixelFormat.ETC2_R8_G8_B8_A1_UNorm:
-                case PixelFormat.ETC2_R8_G8_B8_A8_UNorm:
-                    return (height + 3) / 4;
-
-                default:
-                    return height;
-            }
+            var blockSize = GetBlockSize(format);
+            return (uint)(((ulong)height + blockSize - 1) / blockSize);
         }
 
-        internal static uint GetDepthPitch(uint rowPitch, uint height, PixelFormat format)
+        internal static uint GetDepthPitch(uint rowPitch, uint height, PixelFormat format) => checked(rowPitch * GetNumRows(height, format));
+
+        /// <summary>
+        /// Gets the size of a region without padding.
+        /// </summary>
+        /// <exception cref="OverflowException">The size does not fit in 64 bits.</exception>
+        internal static ulong GetRegionSize(uint width, uint height, uint depth, PixelFormat format)
         {
-            return rowPitch * GetNumRows(height, format);
+            var blockSize = GetBlockSize(format);
+            return checked(((ulong)width + blockSize - 1) / blockSize * GetTexelBlockSizeInBytes(format) * GetNumRows(height, format) * depth);
         }
-
-        internal static uint GetRegionSize(uint width, uint height, uint depth, PixelFormat format)
-            => GetDepthPitch(GetRowPitch(width, format), height, format) * depth;
 
         /// <summary>
         /// Gets the width and the height of a block of texels: 1 when the format is not compressed.
@@ -228,9 +186,10 @@ namespace XenoAtom.Graphics
         internal static uint GetBlockSize(PixelFormat format) => IsCompressedFormat(format) ? 4u : 1u;
 
         /// <summary>
-        /// Gets the size of a texel, or of a block of texels when the format is compressed.
+        /// Gets the size of a texel, or of a block of texels when the format is compressed, in the memory that the CPU gives or gets. It does not have the stencil.
         /// </summary>
-        internal static uint GetTexelBlockSizeInBytes(PixelFormat format) => IsCompressedFormat(format) ? GetBlockSizeInBytes(format) : FormatSizeHelpers.GetSizeInBytes(format);
+        internal static uint GetTexelBlockSizeInBytes(PixelFormat format)
+            => IsCompressedFormat(format) ? GetBlockSizeInBytes(format) : IsStencilFormat(format) ? 4 : FormatSizeHelpers.GetSizeInBytes(format);
 
         internal static TextureSampleCount GetSampleCount(uint samples)
         {

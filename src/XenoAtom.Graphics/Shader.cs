@@ -2,6 +2,9 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using XenoAtom.Graphics.Vk;
 using XenoAtom.Interop;
 using static XenoAtom.Interop.vulkan;
@@ -13,16 +16,31 @@ namespace XenoAtom.Graphics;
 /// </summary>
 public sealed unsafe class Shader : GraphicsDeviceObject
 {
+    // Pinned, and ended by a zero
+    private readonly byte[] _entryPoint;
+
     internal readonly VkShaderModule VkShaderModule;
 
     internal Shader(GraphicsDevice device, in ShaderDescription description) : base(device)
     {
         Stage = description.Stage;
-        EntryPoint = description.EntryPoint;
-        fixed (byte* code = description.ShaderBytes)
+
+        // The caller's bytes may move or go away
+        var name = description.EntryPoint.Bytes;
+        _entryPoint = GC.AllocateArray<byte>(name.Length + 1, pinned: true);
+        name.CopyTo(_entryPoint);
+        try
         {
-            var info = new VkShaderModuleCreateInfo { codeSize = (nuint)description.ShaderBytes.Length, pCode = (uint*)code };
-            vkCreateShaderModule(device.VkDevice, info, null, out VkShaderModule).VkCheck("Unable to create a shader module.");
+            fixed (byte* code = description.ShaderBytes)
+            {
+                var info = new VkShaderModuleCreateInfo { codeSize = (nuint)description.ShaderBytes.Length, pCode = (uint*)code };
+                vkCreateShaderModule(device.VkDevice, info, null, out VkShaderModule).VkCheck("Unable to create a shader module.");
+            }
+        }
+        catch
+        {
+            Dispose();
+            throw;
         }
     }
 
@@ -34,7 +52,10 @@ public sealed unsafe class Shader : GraphicsDeviceObject
     /// <summary>
     /// Gets the name of the entry point of the shader.
     /// </summary>
-    public ReadOnlyMemoryUtf8 EntryPoint { get; }
+    public ReadOnlySpanUtf8 EntryPoint => new(_entryPoint.AsSpan(0, _entryPoint.Length - 1));
+
+    // Valid as long as the shader
+    internal byte* NativeEntryPoint => (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(_entryPoint));
 
     private protected override void SetNativeName(string name) => Device.SetNativeName(VK_OBJECT_TYPE_SHADER_MODULE, VkShaderModule.Value.Handle, name);
 

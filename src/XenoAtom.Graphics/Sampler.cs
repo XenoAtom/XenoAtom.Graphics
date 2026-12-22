@@ -35,7 +35,9 @@ public sealed unsafe class Sampler : GraphicsDeviceObject
             mipLodBias = description.LodBias,
             borderColor = VkFormats.VdToVkSamplerBorderColor(description.BorderColor)
         };
-        vkCreateSampler(device.VkDevice, info, null, out VkSampler).VkCheck("Unable to create a sampler.");
+        var result = vkCreateSampler(device.VkDevice, info, null, out VkSampler);
+        if (result != VK_SUCCESS) Dispose();
+        result.VkCheck("Unable to create a sampler.");
     }
 
     private protected override void SetNativeName(string name) => Device.SetNativeName(VK_OBJECT_TYPE_SAMPLER, VkSampler.Value.Handle, name);

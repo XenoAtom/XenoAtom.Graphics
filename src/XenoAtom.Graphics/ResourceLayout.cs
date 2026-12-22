@@ -60,7 +60,9 @@ public sealed unsafe class ResourceLayout : GraphicsDeviceObject
         }
 
         var layoutInfo = new VkDescriptorSetLayoutCreateInfo { bindingCount = (uint)count, pBindings = bindings };
-        vkCreateDescriptorSetLayout(device.VkDevice, layoutInfo, null, out VkDescriptorSetLayout).VkCheck("Unable to create the layout of a descriptor set.");
+        var result = vkCreateDescriptorSetLayout(device.VkDevice, layoutInfo, null, out VkDescriptorSetLayout);
+        if (result != VK_SUCCESS) Dispose();
+        result.VkCheck("Unable to create the layout of a descriptor set.");
 
         // A template must have an entry
         if (count == 0) return;
@@ -72,8 +74,8 @@ public sealed unsafe class ResourceLayout : GraphicsDeviceObject
             templateType = VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_DESCRIPTOR_SET,
             descriptorSetLayout = VkDescriptorSetLayout
         };
-        var result = vkCreateDescriptorUpdateTemplate(device.VkDevice, templateInfo, null, out _updateTemplate);
-        if (result != VK_SUCCESS) vkDestroyDescriptorSetLayout(device.VkDevice, VkDescriptorSetLayout, null);
+        result = vkCreateDescriptorUpdateTemplate(device.VkDevice, templateInfo, null, out _updateTemplate);
+        if (result != VK_SUCCESS) Dispose();
         result.VkCheck("Unable to create the update template of a descriptor set.");
     }
 

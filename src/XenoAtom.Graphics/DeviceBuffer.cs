@@ -32,14 +32,14 @@ public sealed unsafe class DeviceBuffer : GraphicsDeviceObject, IMappableResourc
         if ((Usage & BufferUsage.IndirectBuffer) != 0) usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
 
         var info = new VkBufferCreateInfo { size = SizeInBytes, usage = usage };
-        vkCreateBuffer(device.VkDevice, info, null, out VkBuffer).VkCheck("Unable to create a buffer.");
         try
         {
+            vkCreateBuffer(device.VkDevice, info, null, out VkBuffer).VkCheck("Unable to create a buffer.");
             Memory = device.MemoryAllocator.AllocateFor(VkBuffer, IsStaging ? VkMemoryKind.Staging : (Usage & BufferUsage.Dynamic) != 0 ? VkMemoryKind.Dynamic : VkMemoryKind.Device);
         }
         catch
         {
-            vkDestroyBuffer(device.VkDevice, VkBuffer, null);
+            Dispose();
             throw;
         }
     }

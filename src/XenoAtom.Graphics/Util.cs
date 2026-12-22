@@ -41,15 +41,18 @@ internal static unsafe class Util
     internal static uint GetDimension(uint largestLevelDimension, uint mipLevel) => Math.Max(1, largestLevelDimension >> (int)mipLevel);
 
     /// <summary>
-    /// Gets the offset of a mip level in a layer of a staging texture.
+    /// Gets the offset of a mip level in a layer of a staging texture. The subresources do not share an atom of non-coherent memory, because they can be mapped apart.
     /// </summary>
-    internal static uint ComputeMipOffset(Texture texture, uint mipLevel)
+    /// <exception cref="OverflowException">The size does not fit in 64 bits.</exception>
+    internal static ulong ComputeMipOffset(Texture texture, uint mipLevel)
     {
-        var offset = 0u;
+        // Enough for the texels of all the formats, and for the copies of the depth formats
+        var alignment = Math.Max(16, texture.Device.Adapter.Limits.nonCoherentAtomSize);
+        var offset = 0UL;
         for (var level = 0u; level < mipLevel; level++)
         {
             GetMipDimensions(texture, level, out var width, out var height, out var depth);
-            offset += FormatHelpers.GetRegionSize(width, height, depth, texture.Format);
+            offset = checked(offset + FormatHelpers.GetRegionSize(width, height, depth, texture.Format) + alignment - 1) & ~(alignment - 1);
         }
         return offset;
     }
@@ -57,7 +60,8 @@ internal static unsafe class Util
     /// <summary>
     /// Gets the size of a layer of a staging texture, with all its mip levels.
     /// </summary>
-    internal static uint ComputeArrayLayerSize(Texture texture) => ComputeMipOffset(texture, texture.MipLevels);
+    /// <exception cref="OverflowException">The size does not fit in 64 bits.</exception>
+    internal static ulong ComputeArrayLayerSize(Texture texture) => ComputeMipOffset(texture, texture.MipLevels);
 
     /// <summary>
     /// Copies rows of texels, or of blocks of texels, between two memories with different pitches.

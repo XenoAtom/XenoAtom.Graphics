@@ -27,22 +27,22 @@ public sealed unsafe partial class Texture
     internal Texture(GraphicsDevice device, in TextureDescription description, in TextureExportDescription export) : this(device, description, export.HandleType)
     {
         _exportType = export.HandleType;
-        if (export.DrmFormatModifiers is not null && export.HandleType != ExternalMemoryHandleType.DmaBuf)
-        {
-            throw new GraphicsException($"DRM format modifiers can be used only with {nameof(ExternalMemoryHandleType)}.{nameof(ExternalMemoryHandleType.DmaBuf)}.");
-        }
-
-        var modifiers = GetExportableModifiers(description, export);
-        VkTiling = GraphicsAdapter.GetTiling(export.HandleType, modifiers?[0]);
-        fixed (ulong* pModifiers = modifiers)
-        {
-            var modifierInfo = new VkImageDrmFormatModifierListCreateInfoEXT { drmFormatModifierCount = (uint)(modifiers?.Length ?? 0), pDrmFormatModifiers = pModifiers };
-            VkImage = CreateExternalImage(export.HandleType, modifiers is null ? null : &modifierInfo);
-        }
-        _ownsImage = true;
-
         try
         {
+            if (export.DrmFormatModifiers is not null && export.HandleType != ExternalMemoryHandleType.DmaBuf)
+            {
+                throw new GraphicsException($"DRM format modifiers can be used only with {nameof(ExternalMemoryHandleType)}.{nameof(ExternalMemoryHandleType.DmaBuf)}.");
+            }
+
+            var modifiers = GetExportableModifiers(description, export);
+            VkTiling = GraphicsAdapter.GetTiling(export.HandleType, modifiers?[0]);
+            fixed (ulong* pModifiers = modifiers)
+            {
+                var modifierInfo = new VkImageDrmFormatModifierListCreateInfoEXT { drmFormatModifierCount = (uint)(modifiers?.Length ?? 0), pDrmFormatModifiers = pModifiers };
+                VkImage = CreateExternalImage(export.HandleType, modifiers is null ? null : &modifierInfo);
+            }
+            _ownsImage = true;
+
             vkGetImageMemoryRequirements(device.VkDevice, VkImage, out var requirements);
             var exportInfo = new VkExportMemoryAllocateInfo { handleTypes = GraphicsAdapter.ToVulkan(export.HandleType) };
             Memory = device.MemoryAllocator.AllocateExternal(VkImage, requirements.size, requirements.memoryTypeBits, &exportInfo);
@@ -54,13 +54,13 @@ public sealed unsafe partial class Texture
                 DrmFormatModifier = properties.drmFormatModifier;
             }
             PlaneCount = GetPlaneCount(export.HandleType);
+            Tracking = CreateTracking(GetRestingLayout(Usage));
         }
         catch
         {
-            DestroyNative();
+            Dispose();
             throw;
         }
-        Tracking = CreateTracking(GetRestingLayout(Usage));
     }
 
     /// <summary>
@@ -68,33 +68,33 @@ public sealed unsafe partial class Texture
     /// </summary>
     internal Texture(GraphicsDevice device, in TextureDescription description, in TextureImportDescription import) : this(device, description, import.HandleType)
     {
-        var handleType = import.HandleType;
-        DrmFormatModifier = import.DrmFormatModifier;
-        if (DrmFormatModifier is null && handleType == ExternalMemoryHandleType.DmaBuf && IsImportable(description, handleType, LinearModifier))
-        {
-            // The modifier lets the producer choose the offset and the pitch
-            DrmFormatModifier = LinearModifier;
-        }
-        if (!device.Adapter.TryGetExternalTextureProperties(description, handleType, DrmFormatModifier, out var properties) || !properties.IsImportable)
-        {
-            throw new GraphicsException($"The device cannot import a {handleType} with this description{(DrmFormatModifier is null ? "" : $" and the DRM format modifier 0x{DrmFormatModifier:x}")}.");
-        }
-
-        var planes = import.Planes ?? [];
-        VkTiling = GraphicsAdapter.GetTiling(handleType, DrmFormatModifier);
-        PlaneCount = GetPlaneCount(handleType);
-        if (planes.Length != PlaneCount) throw new GraphicsException($"The image has {PlaneCount} memory planes, but {planes.Length} are described.");
-        var layouts = stackalloc VkSubresourceLayout[Math.Max(planes.Length, 1)];
-        for (var i = 0; i < planes.Length; i++) layouts[i] = new VkSubresourceLayout { offset = planes[i].Offset, rowPitch = planes[i].RowPitch };
-        var modifierInfo = new VkImageDrmFormatModifierExplicitCreateInfoEXT
-        {
-            drmFormatModifier = DrmFormatModifier.GetValueOrDefault(), drmFormatModifierPlaneCount = (uint)planes.Length, pPlaneLayouts = layouts
-        };
-        VkImage = CreateExternalImage(handleType, DrmFormatModifier is null ? null : &modifierInfo);
-        _ownsImage = true;
-
         try
         {
+            var handleType = import.HandleType;
+            DrmFormatModifier = import.DrmFormatModifier;
+            if (DrmFormatModifier is null && handleType == ExternalMemoryHandleType.DmaBuf && IsImportable(description, handleType, LinearModifier))
+            {
+                // The modifier lets the producer choose the offset and the pitch
+                DrmFormatModifier = LinearModifier;
+            }
+            if (!device.Adapter.TryGetExternalTextureProperties(description, handleType, DrmFormatModifier, out var properties) || !properties.IsImportable)
+            {
+                throw new GraphicsException($"The device cannot import a {handleType} with this description{(DrmFormatModifier is null ? "" : $" and the DRM format modifier 0x{DrmFormatModifier:x}")}.");
+            }
+
+            var planes = import.Planes ?? [];
+            VkTiling = GraphicsAdapter.GetTiling(handleType, DrmFormatModifier);
+            PlaneCount = GetPlaneCount(handleType);
+            if (planes.Length != PlaneCount) throw new GraphicsException($"The image has {PlaneCount} memory planes, but {planes.Length} are described.");
+            var layouts = stackalloc VkSubresourceLayout[Math.Max(planes.Length, 1)];
+            for (var i = 0; i < planes.Length; i++) layouts[i] = new VkSubresourceLayout { offset = planes[i].Offset, rowPitch = planes[i].RowPitch };
+            var modifierInfo = new VkImageDrmFormatModifierExplicitCreateInfoEXT
+            {
+                drmFormatModifier = DrmFormatModifier.GetValueOrDefault(), drmFormatModifierPlaneCount = (uint)planes.Length, pPlaneLayouts = layouts
+            };
+            VkImage = CreateExternalImage(handleType, DrmFormatModifier is null ? null : &modifierInfo);
+            _ownsImage = true;
+
             if (handleType == ExternalMemoryHandleType.DmaBuf && DrmFormatModifier is null && GetPlaneLayout(0) is var layout && layout != planes[0])
             {
                 throw new GraphicsException($"The device lays out this linear image with {layout}, but the memory has {planes[0]}.");
@@ -102,13 +102,13 @@ public sealed unsafe partial class Texture
             vkGetImageMemoryRequirements(device.VkDevice, VkImage, out var requirements);
             Memory = ImportMemory(import, requirements, properties.IsDedicatedOnly);
             BindExternalMemory();
+            Tracking = CreateTracking(GetRestingLayout(Usage));
         }
         catch
         {
-            DestroyNative();
+            Dispose();
             throw;
         }
-        Tracking = CreateTracking(GetRestingLayout(Usage));
     }
 
     /// <summary>
@@ -116,7 +116,6 @@ public sealed unsafe partial class Texture
     /// </summary>
     internal Texture(GraphicsDevice device, in TextureDescription description, nint image) : this(device, description, (ExternalMemoryHandleType?)null)
     {
-        if (image == 0) throw new ArgumentException("The image is null.", nameof(image));
         VkImage = new VkImage(new(image));
         Tracking = CreateTracking(GetRestingLayout(Usage));
     }

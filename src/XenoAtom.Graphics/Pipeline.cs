@@ -18,6 +18,9 @@ namespace XenoAtom.Graphics;
 /// </remarks>
 public sealed unsafe class Pipeline : GraphicsDeviceObject
 {
+    // The layouts with a reference: less than all of them only when the constructor fails
+    private readonly int _layoutCount;
+
     internal readonly vulkan.VkPipeline VkPipeline;
     internal readonly VkPipelineLayout VkPipelineLayout;
     internal readonly ResourceLayout[] ResourceLayouts;
@@ -32,6 +35,19 @@ public sealed unsafe class Pipeline : GraphicsDeviceObject
         Outputs = description.Outputs;
         ScissorTestEnabled = description.RasterizerState.ScissorTestEnabled;
         VertexBufferCount = description.ShaderSet.VertexLayouts.Length;
+        VkPipeline = CreateWithShaders(description.ShaderSet.Shaders, description, static (Pipeline pipeline, in GraphicsPipelineDescription description) => pipeline.Create(description));
+    }
+
+    internal Pipeline(GraphicsDevice device, in ComputePipelineDescription description)
+        : this(device, description.ResourceLayouts, description.PushConstantRanges)
+    {
+        IsComputePipeline = true;
+        VkPipeline = CreateWithShaders([description.ComputeShader], description, static (Pipeline pipeline, in ComputePipelineDescription description) => pipeline.Create(description));
+    }
+
+    private vulkan.VkPipeline Create(in GraphicsPipelineDescription description)
+    {
+        var device = Device;
 
         // Blending
         var blendAttachments = description.BlendState.AttachmentStates;
@@ -95,6 +111,8 @@ public sealed unsafe class Pipeline : GraphicsDeviceObject
         foreach (var vertexLayout in vertexLayouts) attributeCount += vertexLayout.Elements.Length;
         var bindings = stackalloc VkVertexInputBindingDescription[vertexLayouts.Length];
         var attributes = stackalloc VkVertexInputAttributeDescription[attributeCount];
+        var divisors = stackalloc VkVertexInputBindingDivisorDescription[vertexLayouts.Length];
+        var divisorCount = 0u;
         var location = 0u;
         for (var binding = 0u; binding < vertexLayouts.Length; binding++)
         {
@@ -105,6 +123,7 @@ public sealed unsafe class Pipeline : GraphicsDeviceObject
                 inputRate = vertexLayout.InstanceStepRate != 0 ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX,
                 stride = vertexLayout.Stride
             };
+            if (vertexLayout.InstanceStepRate > 1) divisors[divisorCount++] = new VkVertexInputBindingDivisorDescription { binding = binding, divisor = vertexLayout.InstanceStepRate };
 
             var offset = 0u;
             foreach (var element in vertexLayout.Elements)
@@ -120,8 +139,10 @@ public sealed unsafe class Pipeline : GraphicsDeviceObject
                 location++;
             }
         }
+        var divisorState = new VkPipelineVertexInputDivisorStateCreateInfo { vertexBindingDivisorCount = divisorCount, pVertexBindingDivisors = divisors };
         var vertexInputState = new VkPipelineVertexInputStateCreateInfo
         {
+            pNext = divisorCount > 0 ? &divisorState : null,
             vertexBindingDescriptionCount = (uint)vertexLayouts.Length,
             pVertexBindingDescriptions = bindings,
             vertexAttributeDescriptionCount = (uint)attributeCount,
@@ -167,15 +188,13 @@ public sealed unsafe class Pipeline : GraphicsDeviceObject
             layout = VkPipelineLayout
         };
         vulkan.VkPipeline pipeline;
-        CheckCreated(vkCreateGraphicsPipelines(device.VkDevice, device.VkPipelineCache, 1, &info, null, &pipeline));
-        VkPipeline = pipeline;
+        vkCreateGraphicsPipelines(device.VkDevice, device.VkPipelineCache, 1, &info, null, &pipeline).VkCheck("Unable to create a pipeline.");
+        return pipeline;
     }
 
-    internal Pipeline(GraphicsDevice device, in ComputePipelineDescription description)
-        : this(device, description.ResourceLayouts, description.PushConstantRanges)
+    private vulkan.VkPipeline Create(in ComputePipelineDescription description)
     {
-        IsComputePipeline = true;
-
+        var device = Device;
         var constants = description.Specializations ?? [];
         var constantData = stackalloc ulong[constants.Length];
         var constantEntries = stackalloc VkSpecializationMapEntry[constants.Length];
@@ -186,8 +205,8 @@ public sealed unsafe class Pipeline : GraphicsDeviceObject
         if (description.RequestedSubgroupSize != 0) info.stage.pNext = &subgroupSize;
 
         vulkan.VkPipeline pipeline;
-        CheckCreated(vkCreateComputePipelines(device.VkDevice, device.VkPipelineCache, 1, &info, null, &pipeline));
-        VkPipeline = pipeline;
+        vkCreateComputePipelines(device.VkDevice, device.VkPipelineCache, 1, &info, null, &pipeline).VkCheck("Unable to create a pipeline.");
+        return pipeline;
     }
 
     private Pipeline(GraphicsDevice device, ResourceLayout[] resourceLayouts, PushConstantRangeDescription[]? pushConstantRanges) : base(device)
@@ -195,23 +214,32 @@ public sealed unsafe class Pipeline : GraphicsDeviceObject
         ResourceLayouts = [.. resourceLayouts];
         PushConstantRanges = [.. pushConstantRanges ?? []];
 
-        var setLayouts = stackalloc VkDescriptorSetLayout[ResourceLayouts.Length];
-        for (var i = 0; i < ResourceLayouts.Length; i++) setLayouts[i] = ResourceLayouts[i].VkDescriptorSetLayout;
-        var ranges = stackalloc VkPushConstantRange[PushConstantRanges.Length];
-        for (var i = 0; i < PushConstantRanges.Length; i++)
+        try
         {
-            var range = PushConstantRanges[i];
-            ranges[i] = new VkPushConstantRange { stageFlags = VkFormats.VdToVkShaderStages(range.ShaderStage), offset = range.Offset, size = range.Size };
+            for (; _layoutCount < ResourceLayouts.Length; _layoutCount++) ResourceLayouts[_layoutCount].AddReference();
+
+            var setLayouts = stackalloc VkDescriptorSetLayout[ResourceLayouts.Length];
+            for (var i = 0; i < ResourceLayouts.Length; i++) setLayouts[i] = ResourceLayouts[i].VkDescriptorSetLayout;
+            var ranges = stackalloc VkPushConstantRange[PushConstantRanges.Length];
+            for (var i = 0; i < PushConstantRanges.Length; i++)
+            {
+                var range = PushConstantRanges[i];
+                ranges[i] = new VkPushConstantRange { stageFlags = VkFormats.VdToVkShaderStages(range.ShaderStage), offset = range.Offset, size = range.Size };
+            }
+            var info = new VkPipelineLayoutCreateInfo
+            {
+                setLayoutCount = (uint)ResourceLayouts.Length,
+                pSetLayouts = setLayouts,
+                pushConstantRangeCount = (uint)PushConstantRanges.Length,
+                pPushConstantRanges = ranges
+            };
+            vkCreatePipelineLayout(device.VkDevice, info, null, out VkPipelineLayout).VkCheck("Unable to create the layout of a pipeline.");
         }
-        var info = new VkPipelineLayoutCreateInfo
+        catch
         {
-            setLayoutCount = (uint)ResourceLayouts.Length,
-            pSetLayouts = setLayouts,
-            pushConstantRangeCount = (uint)PushConstantRanges.Length,
-            pPushConstantRanges = ranges
-        };
-        vkCreatePipelineLayout(device.VkDevice, info, null, out VkPipelineLayout).VkCheck("Unable to create the layout of a pipeline.");
-        foreach (var layout in ResourceLayouts) layout.AddReference();
+            Dispose();
+            throw;
+        }
     }
 
     /// <summary>
@@ -232,23 +260,38 @@ public sealed unsafe class Pipeline : GraphicsDeviceObject
 
     internal override void DestroyNative()
     {
-        if (VkPipeline != default) vkDestroyPipeline(Device.VkDevice, VkPipeline, null);
+        vkDestroyPipeline(Device.VkDevice, VkPipeline, null);
         vkDestroyPipelineLayout(Device.VkDevice, VkPipelineLayout, null);
-        foreach (var layout in ResourceLayouts) layout.ReleaseReference();
+        for (var i = 0; i < _layoutCount; i++) ResourceLayouts[i].ReleaseReference();
     }
 
-    private void CheckCreated(VkResult result)
+    private delegate vulkan.VkPipeline CreateDelegate<T>(Pipeline pipeline, in T description);
+
+    // The shaders are needed only during the creation: another thread can dispose them meanwhile
+    private vulkan.VkPipeline CreateWithShaders<T>(ReadOnlySpan<Shader> shaders, in T description, CreateDelegate<T> create)
     {
-        if (result == VK_SUCCESS) return;
-        Dispose();
-        result.VkCheck("Unable to create a pipeline.");
+        var retainedCount = 0;
+        try
+        {
+            for (; retainedCount < shaders.Length; retainedCount++) shaders[retainedCount].AddReference();
+            return create(this, description);
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+        finally
+        {
+            for (var i = 0; i < retainedCount; i++) shaders[i].ReleaseReference();
+        }
     }
 
     private static VkPipelineShaderStageCreateInfo GetStage(Shader shader, VkSpecializationInfo* specialization) => new()
     {
         module = shader.VkShaderModule,
         stage = VkFormats.VdToVkShaderStages(shader.Stage),
-        pName = (byte*)shader.EntryPoint,
+        pName = shader.NativeEntryPoint,
         pSpecializationInfo = specialization->mapEntryCount > 0 ? specialization : null
     };
 

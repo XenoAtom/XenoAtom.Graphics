@@ -41,57 +41,42 @@ public sealed unsafe partial class Texture : GraphicsDeviceObject, IMappableReso
     internal Texture(GraphicsDevice device, in TextureDescription description) : this(device, description,
         VkFormats.VdToVkPixelFormat(description.Format, (description.Usage & TextureUsage.DepthStencil) != 0))
     {
-        if (IsStaging)
-        {
-            var bufferInfo = new VkBufferCreateInfo
-            {
-                usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                
-                // vkCmdFillBuffer clears a multiple of 4 bytes
-                size = Util.AlignUp(checked(Util.ComputeArrayLayerSize(this) * ArrayLayers), 4)
-            };
-            vkCreateBuffer(device.VkDevice, bufferInfo, null, out VkStagingBuffer).VkCheck("Unable to create the buffer of a staging texture.");
-            try
-            {
-                Memory = device.MemoryAllocator.AllocateFor(VkStagingBuffer, VkMemoryKind.Staging);
-            }
-            catch
-            {
-                vkDestroyBuffer(device.VkDevice, VkStagingBuffer, null);
-                throw;
-            }
-            return;
-        }
-
-        var info = new VkImageCreateInfo
-        {
-            mipLevels = MipLevels,
-            arrayLayers = ActualArrayLayers,
-            imageType = VkFormats.VdToVkTextureType(Kind),
-            initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-            usage = VkUsage,
-            tiling = VK_IMAGE_TILING_OPTIMAL,
-            format = VkFormat,
-            extent = new(Width, Height, Depth),
-            samples = VkFormats.VdToVkSampleCount(SampleCount)
-        };
-        if ((Usage & TextureUsage.MutableFormat) != 0) info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
-        if ((Usage & TextureUsage.Cubemap) != 0) info.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
-
-        vkCreateImage(device.VkDevice, info, null, out VkImage).VkCheck("Unable to create an image.");
-        _ownsImage = true;
         try
         {
+            if (IsStaging)
+            {
+                var bufferInfo = new VkBufferCreateInfo { usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, size = GetStagingSize() };
+                vkCreateBuffer(device.VkDevice, bufferInfo, null, out VkStagingBuffer).VkCheck("Unable to create the buffer of a staging texture.");
+                Memory = device.MemoryAllocator.AllocateFor(VkStagingBuffer, VkMemoryKind.Staging);
+                return;
+            }
+
+            var info = new VkImageCreateInfo
+            {
+                mipLevels = MipLevels,
+                arrayLayers = ActualArrayLayers,
+                imageType = VkFormats.VdToVkTextureType(Kind),
+                initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                usage = VkUsage,
+                tiling = VK_IMAGE_TILING_OPTIMAL,
+                format = VkFormat,
+                extent = new(Width, Height, Depth),
+                samples = VkFormats.VdToVkSampleCount(SampleCount)
+            };
+            if ((Usage & TextureUsage.MutableFormat) != 0) info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+            if ((Usage & TextureUsage.Cubemap) != 0) info.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+
+            vkCreateImage(device.VkDevice, info, null, out VkImage).VkCheck("Unable to create an image.");
+            _ownsImage = true;
             Memory = device.MemoryAllocator.AllocateFor(VkImage, VkMemoryKind.Device);
+            Tracking = CreateTracking(GetRestingLayout(Usage));
+            device.InitializeTexture(this);
         }
         catch
         {
-            vkDestroyImage(device.VkDevice, VkImage, null);
+            Dispose();
             throw;
         }
-
-        Tracking = CreateTracking(GetRestingLayout(Usage));
-        device.InitializeTexture(this);
     }
 
     private Texture(GraphicsDevice device, in TextureDescription description, VkFormat format) : base(device)
@@ -179,7 +164,20 @@ public sealed unsafe partial class Texture : GraphicsDeviceObject, IMappableReso
         Util.GetMipDimensions(this, mipLevel, out var width, out var height, out var depth);
         var rowPitch = FormatHelpers.GetRowPitch(width, Format);
         var depthPitch = FormatHelpers.GetDepthPitch(rowPitch, height, Format);
-        return new StagingLayout(Util.ComputeArrayLayerSize(this) * arrayLayer + Util.ComputeMipOffset(this, mipLevel), rowPitch, depthPitch, depthPitch * depth);
+        return new StagingLayout((uint)(Util.ComputeArrayLayerSize(this) * arrayLayer + Util.ComputeMipOffset(this, mipLevel)), rowPitch, depthPitch, depthPitch * depth);
+    }
+
+    // The offsets in the texture have 32 bits
+    private uint GetStagingSize()
+    {
+        try
+        {
+            return checked((uint)(Util.ComputeArrayLayerSize(this) * ArrayLayers));
+        }
+        catch (OverflowException exception)
+        {
+            throw new GraphicsException("A staging texture cannot be larger than 4 GB.", exception);
+        }
     }
 
     /// <summary>

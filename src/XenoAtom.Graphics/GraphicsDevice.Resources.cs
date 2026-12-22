@@ -23,7 +23,8 @@ public sealed unsafe partial class GraphicsDevice
     /// </summary>
     /// <param name="description">The description of the pipeline.</param>
     /// <returns>A new pipeline, to be disposed by the caller.</returns>
-    /// <exception cref="GraphicsException">The description is not valid or needs a feature that is not enabled, or the driver failed.</exception>
+    /// <exception cref="GraphicsException">The description is not valid or needs a feature that is not enabled, a shader or a layout belongs to another device, or the driver failed.</exception>
+    /// <exception cref="ObjectDisposedException">A shader or a layout is disposed.</exception>
     public Pipeline CreateGraphicsPipeline(in GraphicsPipelineDescription description)
     {
         if (!description.RasterizerState.DepthClipEnabled && (Features & GraphicsFeatures.DepthClamp) == 0)
@@ -56,8 +57,22 @@ public sealed unsafe partial class GraphicsDevice
                 }
             }
         }
+        foreach (var shader in description.ShaderSet.Shaders) ThrowIfCannotUse(shader);
+        foreach (var layout in description.ResourceLayouts) ThrowIfCannotUse(layout);
         foreach (VertexLayoutDescription layoutDesc in description.ShaderSet.VertexLayouts)
         {
+            if (layoutDesc.InstanceStepRate > 1)
+            {
+                if ((Features & GraphicsFeatures.VertexAttributeDivisor) == 0)
+                {
+                    throw new GraphicsException($"{nameof(VertexLayoutDescription.InstanceStepRate)} above 1 requires {nameof(GraphicsFeatures)}.{nameof(GraphicsFeatures.VertexAttributeDivisor)}.");
+                }
+                if (layoutDesc.InstanceStepRate > Adapter.MaxVertexAttributeDivisor)
+                {
+                    throw new GraphicsException($"{nameof(VertexLayoutDescription.InstanceStepRate)} ({layoutDesc.InstanceStepRate}) is above the maximum of the adapter ({Adapter.MaxVertexAttributeDivisor}).");
+                }
+            }
+
             bool hasExplicitLayout = false;
             uint minOffset = 0;
             foreach (VertexElementDescription elementDesc in layoutDesc.Elements)
@@ -93,13 +108,22 @@ public sealed unsafe partial class GraphicsDevice
     /// </summary>
     /// <param name="description">The description of the pipeline.</param>
     /// <returns>A new pipeline, to be disposed by the caller.</returns>
-    /// <exception cref="ArgumentException">The requested size of the subgroups is not a power of two.</exception>
-    /// <exception cref="GraphicsException">The driver failed.</exception>
+    /// <exception cref="ArgumentException">
+    /// The requested size of the subgroups is not a power of two between <see cref="GraphicsAdapter.MinSubgroupSize"/> and <see cref="GraphicsAdapter.MaxSubgroupSize"/>.
+    /// </exception>
+    /// <exception cref="GraphicsException">The shader or a layout belongs to another device, the adapter cannot choose the size of the subgroups, or the driver failed.</exception>
+    /// <exception cref="ObjectDisposedException">The shader or a layout is disposed.</exception>
     public Pipeline CreateComputePipeline(in ComputePipelineDescription description)
     {
-        if (description.RequestedSubgroupSize != 0 && !uint.IsPow2(description.RequestedSubgroupSize))
+        ThrowIfCannotUse(description.ComputeShader);
+        foreach (var layout in description.ResourceLayouts) ThrowIfCannotUse(layout);
+        if (description.RequestedSubgroupSize is not 0 and var subgroupSize)
         {
-            throw new ArgumentException($"Invalid subgroup size {description.RequestedSubgroupSize}. The subgroup size must be a power of 2.", nameof(description));
+            if (!uint.IsPow2(subgroupSize) || subgroupSize < Adapter.MinSubgroupSize || subgroupSize > Adapter.MaxSubgroupSize)
+            {
+                throw new ArgumentException($"Invalid subgroup size {subgroupSize}. The subgroup size must be a power of 2 between {Adapter.MinSubgroupSize} and {Adapter.MaxSubgroupSize}.", nameof(description));
+            }
+            if (!Adapter.SupportsComputeSubgroupSize) throw new GraphicsException("The adapter cannot choose the subgroup size of a compute shader.");
         }
 
         return OnCreated(new Pipeline(this, description));
@@ -111,15 +135,22 @@ public sealed unsafe partial class GraphicsDevice
     /// <param name="description">The description of the framebuffer.</param>
     /// <returns>A new framebuffer, to be disposed by the caller.</returns>
     /// <exception cref="ArgumentException">The description has no target.</exception>
-    /// <exception cref="GraphicsException">A texture is not a target, or the driver failed.</exception>
+    /// <exception cref="GraphicsException">A texture is not a target or belongs to another device, or the driver failed.</exception>
+    /// <exception cref="ObjectDisposedException">A texture is disposed.</exception>
     public Framebuffer CreateFramebuffer(in FramebufferDescription description)
     {
+        if (description.DepthTarget is null && (description.ColorTargets is null || description.ColorTargets.Length == 0))
+        {
+            throw new ArgumentException("A framebuffer must have at least one color or depth target.", nameof(description));
+        }
+        if (description.DepthTarget is { } depthTarget) ThrowIfCannotUse(depthTarget.Target);
         if (description.DepthTarget is { } depth && (depth.Target.Usage & TextureUsage.DepthStencil) == 0)
         {
             throw new GraphicsException($"The depth target of a framebuffer must have {nameof(TextureUsage)}.{nameof(TextureUsage.DepthStencil)}.");
         }
         foreach (var color in description.ColorTargets ?? [])
         {
+            ThrowIfCannotUse(color.Target);
             if ((color.Target.Usage & TextureUsage.RenderTarget) == 0)
             {
                 throw new GraphicsException($"A color target of a framebuffer must have {nameof(TextureUsage)}.{nameof(TextureUsage.RenderTarget)}.");
@@ -193,7 +224,11 @@ public sealed unsafe partial class GraphicsDevice
     /// <returns>A new external texture, to be disposed by the caller. It must be acquired before it is used: see <see cref="Texture.IsExternal"/>.</returns>
     /// <exception cref="ArgumentException">The image is null.</exception>
     /// <exception cref="GraphicsException">The description is not valid.</exception>
-    public Texture WrapTexture(in TextureDescription description, nint vkImage) => OnCreated(new Texture(this, description, vkImage));
+    public Texture WrapTexture(in TextureDescription description, nint vkImage)
+    {
+        if (vkImage == 0) throw new ArgumentException("The image is null.", nameof(vkImage));
+        return OnCreated(new Texture(this, description, vkImage));
+    }
 
     /// <summary>
     /// Creates a semaphore, to order the submissions of this device with the outside.
@@ -208,7 +243,8 @@ public sealed unsafe partial class GraphicsDevice
     /// </summary>
     /// <param name="target">The texture.</param>
     /// <returns>A new view, to be disposed by the caller.</returns>
-    /// <exception cref="GraphicsException">The texture is not visible by the shaders, or the driver failed.</exception>
+    /// <exception cref="GraphicsException">The texture is not visible by the shaders or belongs to another device, or the driver failed.</exception>
+    /// <exception cref="ObjectDisposedException">The texture is disposed.</exception>
     public TextureView CreateTextureView(Texture target) => CreateTextureView(new TextureViewDescription(target));
 
     /// <summary>
@@ -216,9 +252,11 @@ public sealed unsafe partial class GraphicsDevice
     /// </summary>
     /// <param name="description">The description of the view.</param>
     /// <returns>A new view, to be disposed by the caller.</returns>
-    /// <exception cref="GraphicsException">The description is not valid, or the driver failed.</exception>
+    /// <exception cref="GraphicsException">The description is not valid, the texture belongs to another device, or the driver failed.</exception>
+    /// <exception cref="ObjectDisposedException">The texture is disposed.</exception>
     public TextureView CreateTextureView(in TextureViewDescription description)
     {
+        ThrowIfCannotUse(description.Target);
         if (description.MipLevels == 0 || description.ArrayLayers == 0
             || (description.BaseMipLevel + description.MipLevels) > description.Target.MipLevels
             || (description.BaseArrayLayer + description.ArrayLayers) > description.Target.ArrayLayers)
@@ -321,18 +359,29 @@ public sealed unsafe partial class GraphicsDevice
     /// </summary>
     /// <param name="description">The description of the layout.</param>
     /// <returns>A new layout, to be disposed by the caller.</returns>
-    /// <exception cref="GraphicsException">The driver failed.</exception>
-    public ResourceLayout CreateResourceLayout(in ResourceLayoutDescription description) => OnCreated(new ResourceLayout(this, description));
+    /// <exception cref="GraphicsException">An element that is not a buffer has <see cref="ResourceLayoutElementOptions.DynamicBinding"/>, or the driver failed.</exception>
+    public ResourceLayout CreateResourceLayout(in ResourceLayoutDescription description)
+    {
+        foreach (var element in description.Elements)
+        {
+            if ((element.Options & ResourceLayoutElementOptions.DynamicBinding) != 0 && !ValidationHelpers.IsBuffer(element.Kind))
+            {
+                throw new GraphicsException($"The element \"{element.Name}\" is a {element.Kind}: only the buffers can have {nameof(ResourceLayoutElementOptions)}.{nameof(ResourceLayoutElementOptions.DynamicBinding)}.");
+            }
+        }
+        return OnCreated(new ResourceLayout(this, description));
+    }
 
     /// <summary>
     /// Creates a resource set.
     /// </summary>
     /// <param name="description">The description of the set.</param>
     /// <returns>A new set, to be disposed by the caller.</returns>
-    /// <exception cref="GraphicsException">The resources do not match the layout, or the driver failed.</exception>
+    /// <exception cref="GraphicsException">The resources do not match the layout or belong to another device, a range is not in its buffer or is too large, or the driver failed.</exception>
     /// <exception cref="ObjectDisposedException">The layout or a resource is disposed.</exception>
     public ResourceSet CreateResourceSet(in ResourceSetDescription description)
     {
+        ThrowIfCannotUse(description.Layout);
         ValidationHelpers.ValidateResources(this, description.Layout, description.BoundResources, 0);
         return OnCreated(new ResourceSet(this, description));
     }
@@ -343,8 +392,13 @@ public sealed unsafe partial class GraphicsDevice
     /// <param name="queryCount">The count of queries.</param>
     /// <returns>A new pool, to be disposed by the caller.</returns>
     /// <exception cref="ArgumentOutOfRangeException">The count is zero.</exception>
-    /// <exception cref="GraphicsException">The driver failed.</exception>
-    public TimestampQueryPool CreateTimestampQueryPool(uint queryCount) => OnCreated(new TimestampQueryPool(this, queryCount));
+    /// <exception cref="GraphicsException">The adapter has no timestamp, or the driver failed.</exception>
+    public TimestampQueryPool CreateTimestampQueryPool(uint queryCount)
+    {
+        ArgumentOutOfRangeException.ThrowIfZero(queryCount);
+        if (!Adapter.SupportsTimestamps) throw new GraphicsException("The adapter does not support the timestamps.");
+        return OnCreated(new TimestampQueryPool(this, queryCount));
+    }
 
     /// <summary>
     /// Creates a swapchain for a window.
@@ -360,7 +414,16 @@ public sealed unsafe partial class GraphicsDevice
 
     private T OnCreated<T>(T resource) where T : GraphicsObject
     {
-        _onResourceCreated?.Invoke(resource);
-        return resource;
+        try
+        {
+            _onResourceCreated?.Invoke(resource);
+            return resource;
+        }
+        catch
+        {
+            // The caller will never have it
+            resource.Dispose();
+            throw;
+        }
     }
 }

@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 using XenoAtom.Interop;
 using static XenoAtom.Interop.vulkan;
@@ -14,10 +15,13 @@ namespace XenoAtom.Graphics.Vk;
 /// </summary>
 internal unsafe struct VkFeatureSet
 {
+    public const string VertexAttributeDivisorExtensionName = "VK_KHR_vertex_attribute_divisor";
+
     private VkPhysicalDeviceFeatures2 _core;
     private VkPhysicalDeviceVulkan11Features _vulkan11;
     private VkPhysicalDeviceVulkan12Features _vulkan12;
     private VkPhysicalDeviceVulkan13Features _vulkan13;
+    private VkPhysicalDeviceVertexAttributeDivisorFeatures _attributeDivisor;
     private VkPhysicalDeviceShaderSubgroupRotateFeaturesKHR _subgroupRotate;
     private VkPhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR _workgroupLayout;
 
@@ -27,6 +31,7 @@ internal unsafe struct VkFeatureSet
         _vulkan11 = new();
         _vulkan12 = new();
         _vulkan13 = new();
+        _attributeDivisor = new();
         _subgroupRotate = new();
         _workgroupLayout = new();
     }
@@ -76,6 +81,19 @@ internal unsafe struct VkFeatureSet
     }
 
     /// <summary>
+    /// Sets the bits of the extensions that are a part of Vulkan 1.3: it does not allow to enable one of them without its features.
+    /// </summary>
+    public void EnablePromoted(HashSet<string> extensions)
+    {
+        if (extensions.Contains("VK_KHR_draw_indirect_count")) _vulkan12.drawIndirectCount = true;
+        if (extensions.Contains("VK_KHR_sampler_mirror_clamp_to_edge")) _vulkan12.samplerMirrorClampToEdge = true;
+        if (extensions.Contains("VK_EXT_descriptor_indexing")) _vulkan12.descriptorIndexing = true;
+        if (extensions.Contains("VK_EXT_sampler_filter_minmax")) _vulkan12.samplerFilterMinmax = true;
+        if (extensions.Contains("VK_EXT_shader_viewport_index_layer")) _vulkan12.shaderOutputViewportIndex = _vulkan12.shaderOutputLayer = true;
+        if (extensions.Contains("VK_KHR_shader_draw_parameters")) _vulkan11.shaderDrawParameters = true;
+    }
+
+    /// <summary>
     /// Links the structures needed by the given features. The set must not move while the result is used.
     /// </summary>
     public static VkPhysicalDeviceFeatures2* Chain(VkFeatureSet* set, GraphicsFeatures features)
@@ -90,6 +108,11 @@ internal unsafe struct VkFeatureSet
         {
             set->_workgroupLayout.pNext = next;
             next = &set->_workgroupLayout;
+        }
+        if ((features & GraphicsFeatures.VertexAttributeDivisor) != 0)
+        {
+            set->_attributeDivisor.pNext = next;
+            next = &set->_attributeDivisor;
         }
         set->_vulkan13.pNext = next;
         set->_vulkan12.pNext = &set->_vulkan13;
@@ -113,6 +136,7 @@ internal unsafe struct VkFeatureSet
         GraphicsFeatures.ExternalSemaphoreFd => ["VK_KHR_external_semaphore_fd"],
         GraphicsFeatures.ExternalSemaphoreWin32 => ["VK_KHR_external_semaphore_win32"],
         GraphicsFeatures.ForeignQueueFamily => ["VK_EXT_queue_family_foreign"],
+        GraphicsFeatures.VertexAttributeDivisor => [VertexAttributeDivisorExtensionName],
         _ => []
     };
 
@@ -188,6 +212,7 @@ internal unsafe struct VkFeatureSet
                                                               & Bit(ref _workgroupLayout.workgroupMemoryExplicitLayout16BitAccess, enable),
             GraphicsFeatures.RobustBufferAccess => Bit(ref core.robustBufferAccess, enable),
             GraphicsFeatures.RobustImageAccess => Bit(ref _vulkan13.robustImageAccess, enable),
+            GraphicsFeatures.VertexAttributeDivisor => Bit(ref _attributeDivisor.vertexAttributeInstanceRateDivisor, enable),
             // The extensions are enough
             GraphicsFeatures.Presentation
                 or GraphicsFeatures.ExternalMemoryFd or GraphicsFeatures.ExternalMemoryDmaBuf or GraphicsFeatures.ExternalMemoryWin32 or GraphicsFeatures.DrmFormatModifier

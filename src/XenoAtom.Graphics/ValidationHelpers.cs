@@ -26,14 +26,13 @@ namespace XenoAtom.Graphics
                 ref readonly var element = ref elements[i];
                 ref readonly var range = ref resources[i];
                 ValidateResourceKind(element.Kind, range, (uint)i);
+                gd.ThrowIfCannotUse(range.Resource);
                 if (range.Generation != 0 && range.Generation != generation)
                 {
                     throw new GraphicsException($"The {nameof(TransientBufferRange)} in slot {i} can be used only by the recording that allocated it, and not in a {nameof(ResourceSet)}.");
                 }
 
-                if (element.Kind == ResourceKind.UniformBuffer
-                    || element.Kind == ResourceKind.StructuredBufferReadOnly
-                    || element.Kind == ResourceKind.StructuredBufferReadWrite)
+                if (IsBuffer(element.Kind))
                 {
                     uint alignment = element.Kind == ResourceKind.UniformBuffer
                        ? gd.UniformBufferMinOffsetAlignment
@@ -44,9 +43,24 @@ namespace XenoAtom.Graphics
                        throw new GraphicsException($"The {nameof(DeviceBufferRange)} in slot {i} has an invalid offset: {range.Offset}. " +
                            $"The offset for this buffer must be a multiple of {alignment}.");
                     }
+
+                    var buffer = (DeviceBuffer)range.Resource;
+                    if (range.SizeInBytes == 0 || (ulong)range.Offset + range.SizeInBytes > buffer.SizeInBytes)
+                    {
+                        throw new GraphicsException($"The {nameof(DeviceBufferRange)} in slot {i}, of {range.SizeInBytes} bytes at the offset {range.Offset}, is empty or not in its buffer of {buffer.SizeInBytes} bytes.");
+                    }
+
+                    var maxSize = element.Kind == ResourceKind.UniformBuffer ? gd.Adapter.Limits.maxUniformBufferRange : gd.Adapter.Limits.maxStorageBufferRange;
+                    if (range.SizeInBytes > maxSize)
+                    {
+                        throw new GraphicsException($"The buffer in slot {i} has {range.SizeInBytes} bytes, but this device can bind only {maxSize} of them for a {element.Kind}: use a {nameof(DeviceBufferRange)}.");
+                    }
                 }
             }
         }
+
+        internal static bool IsBuffer(ResourceKind kind)
+            => kind is ResourceKind.UniformBuffer or ResourceKind.StructuredBufferReadOnly or ResourceKind.StructuredBufferReadWrite;
 
         private static void ValidateResourceKind(ResourceKind kind, in BindableResource resource, uint slot)
         {

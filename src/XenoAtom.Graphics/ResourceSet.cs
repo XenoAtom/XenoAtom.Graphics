@@ -20,6 +20,10 @@ public sealed unsafe class ResourceSet : GraphicsDeviceObject
 {
     private readonly BindableResource[] _resources;
 
+    // What has a reference: less than everything only when the constructor fails
+    private readonly bool _hasLayout;
+    private readonly int _retainedCount;
+
     internal readonly ResourceLayout Layout;
     internal readonly VkDescriptorSet VkDescriptorSet;
 
@@ -33,42 +37,40 @@ public sealed unsafe class ResourceSet : GraphicsDeviceObject
         Layout = description.Layout;
         _resources = [.. description.BoundResources];
 
-        var data = stackalloc DescriptorData[_resources.Length];
         var maximumUseCount = 0;
         foreach (var element in Layout.Elements)
         {
             if (element.Kind != ResourceKind.Sampler) maximumUseCount++;
         }
         var uses = maximumUseCount == 0 ? [] : new ResourceUse[maximumUseCount];
-        ResourceUse.Collect(Layout, _resources, data, uses, out var readCount, out var useCount);
-        Uses = new ResourceUses(uses, readCount, useCount);
-
-        // From here, only what destroys the set can fail
-        Layout.AddReference();
-        var retained = 0;
+        var data = stackalloc DescriptorData[_resources.Length];
         try
         {
-            for (; retained < _resources.Length; retained++) _resources[retained].Resource!.AddReference();
+            Layout.AddReference();
+            _hasLayout = true;
+            for (; _retainedCount < _resources.Length; _retainedCount++) _resources[_retainedCount].Resource!.AddReference();
+
+            ResourceUse.Collect(Layout, _resources, data, uses, out var readCount, out var useCount);
+            Uses = new ResourceUses(uses, readCount, useCount);
             VkDescriptorSet = Layout.AllocateSet();
         }
         catch
         {
-            for (var i = 0; i < retained; i++) _resources[i].Resource!.ReleaseReference();
-            Layout.ReleaseReference();
+            Dispose();
             throw;
         }
         Layout.UpdateSet(VkDescriptorSet, data);
     }
 
-    internal uint GetOffset(int element) => _resources[element].Offset;
+    internal BindableResource GetResource(int element) => _resources[element];
 
     private protected override void SetNativeName(string name) => Device.SetNativeName(VK_OBJECT_TYPE_DESCRIPTOR_SET, VkDescriptorSet.Value.Handle, name);
 
     internal override void DestroyNative()
     {
-        Layout.FreeSet(VkDescriptorSet);
-        foreach (var resource in _resources) resource.Resource!.ReleaseReference();
-        Layout.ReleaseReference();
+        if (VkDescriptorSet != default) Layout.FreeSet(VkDescriptorSet);
+        for (var i = 0; i < _retainedCount; i++) _resources[i].Resource!.ReleaseReference();
+        if (_hasLayout) Layout.ReleaseReference();
     }
 }
 

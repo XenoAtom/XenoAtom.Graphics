@@ -19,7 +19,7 @@ namespace XenoAtom.Graphics
         /// A value controlling how often data for instances is advanced for this layout. For per-vertex elements, this value
         /// should be 0.
         /// For example, an InstanceStepRate of 3 indicates that 3 instances will be drawn with the same value for this layout. The
-        /// next 3 instances will be drawn with the next value, and so on.
+        /// next 3 instances will be drawn with the next value, and so on. A value above 1 requires <see cref="GraphicsFeatures.VertexAttributeDivisor"/>.
         /// </summary>
         public uint InstanceStepRate;
 

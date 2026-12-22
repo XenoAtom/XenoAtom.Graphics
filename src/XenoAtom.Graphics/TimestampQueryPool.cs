@@ -18,10 +18,11 @@ public sealed unsafe class TimestampQueryPool : GraphicsDeviceObject
 
     internal TimestampQueryPool(GraphicsDevice device, uint queryCount) : base(device)
     {
-        ArgumentOutOfRangeException.ThrowIfZero(queryCount);
         QueryCount = queryCount;
         var info = new VkQueryPoolCreateInfo { queryType = VK_QUERY_TYPE_TIMESTAMP, queryCount = queryCount };
-        vkCreateQueryPool(device.VkDevice, info, null, out VkQueryPool).VkCheck("Unable to create a query pool.");
+        var result = vkCreateQueryPool(device.VkDevice, info, null, out VkQueryPool);
+        if (result != VK_SUCCESS) Dispose();
+        result.VkCheck("Unable to create a query pool.");
 
         // A query must be reset before its first use
         vkResetQueryPool(device.VkDevice, VkQueryPool, 0, queryCount);
@@ -40,10 +41,15 @@ public sealed unsafe class TimestampQueryPool : GraphicsDeviceObject
     /// <summary>
     /// Tries to get the time written by a query. It does not wait.
     /// </summary>
+    /// <remarks>
+    /// The time is the one of the last submission that the GPU has executed. When a query is written again, wait for the token of the new submission first: until then, this can still
+    /// give the time of the previous one.
+    /// </remarks>
     /// <param name="index">The index of the query.</param>
     /// <param name="time">The time, from an origin that is not specified: only the difference of two times has a meaning.</param>
     /// <returns><c>true</c> if the GPU has written the time, <c>false</c> otherwise.</returns>
     /// <exception cref="ArgumentOutOfRangeException">The index is not below <see cref="QueryCount"/>.</exception>
+    /// <exception cref="GraphicsDeviceLostException">The device is lost.</exception>
     public bool TryGetTimestamp(uint index, out TimeSpan time)
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, QueryCount);
@@ -55,7 +61,7 @@ public sealed unsafe class TimestampQueryPool : GraphicsDeviceObject
             return false;
         }
 
-        result.VkCheck("Unable to get the result of a query.");
+        Device.CheckDeviceResult(result, "Unable to get the result of a query.");
         time = TimeSpan.FromTicks((long)(ticks * (double)Device.Adapter.Limits.timestampPeriod / TimeSpan.NanosecondsPerTick));
         return true;
     }

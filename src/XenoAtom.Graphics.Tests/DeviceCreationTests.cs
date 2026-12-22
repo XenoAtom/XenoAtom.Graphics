@@ -97,6 +97,28 @@ public class DeviceCreationTests
     }
 
     [TestMethod]
+    [DataRow("VK_KHR_draw_indirect_count")]
+    [DataRow("VK_KHR_sampler_mirror_clamp_to_edge")]
+    [DataRow("VK_EXT_descriptor_indexing")]
+    [DataRow("VK_EXT_sampler_filter_minmax")]
+    [DataRow("VK_EXT_shader_viewport_index_layer")]
+    [DataRow("VK_KHR_shader_draw_parameters")]
+    [DataRow("VK_KHR_swapchain")]
+    public void CreateDevice_EnablesTheFeaturesOfAnExtension(string extension)
+    {
+        using var manager = CreateManager(out var log);
+        var adapter = manager.GetBestAdapter();
+        if (!adapter.SupportedExtensions.Contains(extension)) Assert.Inconclusive($"{extension} is not supported.");
+
+        // The validation layers want the features of the extensions that became a part of Vulkan
+        using (var device = adapter.CreateDevice(new GraphicsDeviceOptions { OptionalFeatures = GraphicsFeatures.None, RequiredExtensions = [extension] }))
+        {
+            Assert.IsTrue(device.EnabledExtensions.Contains(extension));
+        }
+        Assert.AreEqual(string.Empty, log.ToString());
+    }
+
+    [TestMethod]
     public void CreateDevice_ThrowsWithNamesOfMissingItems()
     {
         using var manager = GraphicsManager.Create();

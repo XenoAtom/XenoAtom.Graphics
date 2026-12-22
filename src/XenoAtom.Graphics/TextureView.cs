@@ -16,6 +16,8 @@ namespace XenoAtom.Graphics;
 /// </remarks>
 public sealed unsafe class TextureView : GraphicsDeviceObject
 {
+    private readonly bool _hasTarget;
+
     internal readonly VkImageView VkImageView;
 
     internal TextureView(GraphicsDevice device, in TextureViewDescription description) : base(device)
@@ -26,8 +28,17 @@ public sealed unsafe class TextureView : GraphicsDeviceObject
         BaseArrayLayer = description.BaseArrayLayer;
         ArrayLayers = description.ArrayLayers;
         Format = description.Format ?? Target.Format;
-        VkImageView = CreateNativeView(Target, description);
-        Target.AddReference();
+        try
+        {
+            Target.AddReference();
+            _hasTarget = true;
+            VkImageView = CreateNativeView(Target, description);
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
     }
 
     /// <summary>
@@ -93,7 +104,7 @@ public sealed unsafe class TextureView : GraphicsDeviceObject
     internal override void DestroyNative()
     {
         vkDestroyImageView(Device.VkDevice, VkImageView, null);
-        Target.ReleaseReference();
+        if (_hasTarget) Target.ReleaseReference();
     }
 
     // The layers of a view count in elements for a cube map, and in faces for Vulkan

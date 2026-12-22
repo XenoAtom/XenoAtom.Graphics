@@ -37,6 +37,10 @@ public struct GraphicsDeviceOptions
     /// The names of the Vulkan device extensions that the device must have, besides the ones of the features. The creation of the device throws when
     /// the adapter does not support one of them.
     /// </summary>
+    /// <remarks>
+    /// Prefer <see cref="RequiredFeatures"/> for what a feature covers. The features of an extension that is a part of Vulkan 1.3 are enabled with it. The other extensions are only
+    /// enabled: the caller also names the extensions that they depend on.
+    /// </remarks>
     public string[] RequiredExtensions;
 
     /// <summary>

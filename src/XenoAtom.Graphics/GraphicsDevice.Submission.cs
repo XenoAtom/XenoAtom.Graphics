@@ -38,6 +38,7 @@ public sealed unsafe partial class GraphicsDevice
     private readonly List<CommandRecording> _endedUploads = new();
     private readonly List<CommandRecording> _submitting = new();
     private CommandRecording? _upload;
+    private Exception? _uploadError;
 
     private readonly Lock _recordingLock = new();
     private readonly Stack<CommandRecording> _recordings = new();
@@ -172,6 +173,21 @@ public sealed unsafe partial class GraphicsDevice
         result.VkCheck(message);
     }
 
+    /// <summary>
+    /// The next native call that must fail, for the tests.
+    /// </summary>
+    internal NativeCall FailingCall { get; set; }
+
+    /// <summary>
+    /// Replaces the result of the call that a test wants to fail.
+    /// </summary>
+    internal VkResult GetResult(NativeCall call, VkResult result)
+    {
+        if (FailingCall != call) return result;
+        FailingCall = NativeCall.None;
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+
     internal CommandRecording RentRecording(CommandBufferBeginFlags flags)
     {
         CommandRecording? recording;
@@ -180,8 +196,16 @@ public sealed unsafe partial class GraphicsDevice
             _recordings.TryPop(out recording);
         }
         recording ??= new CommandRecording(this);
-        recording.Begin(flags);
-        return recording;
+        try
+        {
+            recording.Begin(flags);
+            return recording;
+        }
+        catch
+        {
+            recording.Destroy();
+            throw;
+        }
     }
 
     internal ulong GetNextGeneration() => Interlocked.Increment(ref _generation);
@@ -197,15 +221,17 @@ public sealed unsafe partial class GraphicsDevice
     // Gets the recording of the updates. The caller has the lock of the uploads until it has recorded its commands.
     private CommandRecording GetUploadRecording()
     {
-        if (_isLost) throw new GraphicsDeviceLostException();
+        ThrowIfUnusable();
         return _upload ??= RentRecording(CommandBufferBeginFlags.OneTime);
     }
 
-    private void SubmitLargeUploads()
+    // When it returns true, the caller releases what is completed, once it does not have the lock any more
+    private bool SubmitLargeUploads()
     {
-        if (_upload is null || _upload.UploadedSize < MaxPendingUploadSize) return;
+        if (_upload is null || _upload.UploadedSize < MaxPendingUploadSize) return false;
         EndUploads();
         SubmitUnderUploadLock(default);
+        return true;
     }
 
     private void EndUploads()
@@ -216,8 +242,10 @@ public sealed unsafe partial class GraphicsDevice
         {
             upload.End();
         }
-        catch
+        catch (Exception exception)
         {
+            // The first layouts of the new textures are lost with the updates: no command can use these textures as it expects
+            _uploadError = exception;
             upload.Release();
             throw;
         }
@@ -226,8 +254,7 @@ public sealed unsafe partial class GraphicsDevice
 
     private SubmissionToken SubmitUnderUploadLock(scoped in SubmitDescription description)
     {
-        if (_isLost) throw new GraphicsDeviceLostException();
-
+        ThrowIfUnusable();
         CommandRecording? acquire = null;
         CommandRecording? release = null;
         try
@@ -253,6 +280,12 @@ public sealed unsafe partial class GraphicsDevice
             acquire?.Release();
             release?.Release();
         }
+    }
+
+    private void ThrowIfUnusable()
+    {
+        if (_isLost) throw new GraphicsDeviceLostException();
+        if (_uploadError is not null) throw new GraphicsException("The device cannot be used any more, because an earlier update of its resources has failed.", _uploadError);
     }
 
     private CommandRecording RecordTransfers(ReadOnlySpan<ExternalTextureTransfer> transfers, bool isAcquire)
@@ -447,8 +480,11 @@ public sealed unsafe partial class GraphicsDevice
             {
                 if (!_pending.TryPeek(out pending) || pending.Value > completedValue) return;
                 _pending.Dequeue();
+
+                // Another thread that sees the queue without the submission can submit the recording again
+                pending.Recording?.CompleteSubmission();
             }
-            pending.Recording?.ReleaseSubmission();
+            pending.Recording?.Release();
             pending.Semaphore?.ReleaseReference();
         }
     }
@@ -461,10 +497,15 @@ public sealed unsafe partial class GraphicsDevice
         return semaphore;
     }
 
+    // It also ends when the device is lost. With another error, nothing says that the GPU does not use the resources any more.
+    private void WaitBeforeDestroy()
+    {
+        var result = vkDeviceWaitIdle(VkDevice);
+        if (result != VK_ERROR_DEVICE_LOST) result.VkCheck("Unable to wait for the end of the commands: the device is not destroyed.");
+    }
+
     private void DestroySubmissions()
     {
-        // It also ends when the device is lost
-        vkDeviceWaitIdle(VkDevice);
         ReleaseCompleted(ulong.MaxValue);
 
         // What was updated and never submitted
