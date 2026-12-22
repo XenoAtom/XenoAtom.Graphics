@@ -76,6 +76,9 @@ namespace XenoAtom.Graphics
                 && Util.ArrayEqualsEquatable(Specializations, other.Specializations);
         }
 
+        /// <inheritdoc />
+        public override bool Equals(object? obj) => obj is ShaderSetDescription other && Equals(other);
+
         /// <summary>
         /// Returns the hash code for this instance.
         /// </summary>

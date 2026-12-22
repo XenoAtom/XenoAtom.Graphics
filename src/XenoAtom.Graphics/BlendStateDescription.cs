@@ -89,6 +89,9 @@ namespace XenoAtom.Graphics
                 && Util.ArrayEqualsEquatable(AttachmentStates, other.AttachmentStates);
         }
 
+        /// <inheritdoc />
+        public override bool Equals(object? obj) => obj is BlendStateDescription other && Equals(other);
+
         /// <summary>
         /// Returns the hash code for this instance.
         /// </summary>

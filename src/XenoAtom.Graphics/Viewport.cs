@@ -63,6 +63,9 @@ namespace XenoAtom.Graphics
                 && MinDepth.Equals(other.MinDepth) && MaxDepth.Equals(other.MaxDepth);
         }
 
+        /// <inheritdoc />
+        public override bool Equals(object? obj) => obj is Viewport other && Equals(other);
+
         /// <summary>
         /// Returns the hash code for this instance.
         /// </summary>

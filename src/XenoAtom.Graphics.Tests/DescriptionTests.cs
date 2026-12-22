@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using XenoAtom.Graphics.Vk;
@@ -85,6 +86,43 @@ public class DescriptionTests : GraphicsDeviceTestBase
     }
 
     [TestMethod]
+    public void Structs_WithEquality_CompareTheContentOfObjects()
+    {
+        // ValueType.Equals(object) compares the references of the arrays and needs reflection
+        var structs = typeof(GraphicsDevice).Assembly.GetExportedTypes().Where(type => type is { IsValueType: true, IsEnum: false, IsByRefLike: false, IsGenericType: false }).ToArray();
+        foreach (var type in structs)
+        {
+            var isEquatable = typeof(IEquatable<>).MakeGenericType(type).IsAssignableFrom(type);
+            Assert.IsTrue(isEquatable || !type.Name.EndsWith("Description", StringComparison.Ordinal), type.Name);
+            if (!isEquatable) continue;
+            Assert.AreEqual(type, type.GetMethod(nameof(Equals), [typeof(object)])!.DeclaringType, type.Name);
+            Assert.AreEqual(type, type.GetMethod(nameof(GetHashCode), [])!.DeclaringType, type.Name);
+
+            var value = Activator.CreateInstance(type)!;
+            Assert.IsTrue(value.Equals(Activator.CreateInstance(type)), type.Name);
+            Assert.IsFalse(value.Equals(null), type.Name);
+            Assert.IsFalse(value.Equals("other"), type.Name);
+        }
+        CollectionAssert.IsSubsetOf(new[] { typeof(TextureDescription), typeof(SamplerDescription), typeof(ComputePipelineDescription), typeof(Viewport) }, structs);
+
+        AssertContent(new BlendStateDescription(default, BlendAttachmentDescription.OverrideBlend), new BlendStateDescription(default, BlendAttachmentDescription.OverrideBlend), new BlendStateDescription(default, BlendAttachmentDescription.AlphaBlend));
+        AssertContent(Layout(ShaderStages.Vertex), Layout(ShaderStages.Vertex), Layout(ShaderStages.Fragment));
+        AssertContent(Compute(16), Compute(16), Compute(32));
+        AssertContent(Compute(16), Compute(16), Compute(16) with { RequestedSubgroupSize = 8 });
+
+        static ResourceLayoutDescription Layout(ShaderStages stages) => new(new ResourceLayoutElementDescription("Texture", ResourceKind.TextureReadOnly, stages));
+
+        static ComputePipelineDescription Compute(uint size) => new() { PushConstantRanges = [new(ShaderStages.Compute, 0, size)], Specializations = [new SpecializationConstant(1, size)] };
+
+        static void AssertContent(object value, object same, object other)
+        {
+            Assert.IsTrue(value.Equals(same));
+            Assert.AreEqual(value.GetHashCode(), same.GetHashCode());
+            Assert.IsFalse(value.Equals(other));
+        }
+    }
+
+    [TestMethod]
     public void Descriptions_OfNullTextures_AreRefused()
     {
         Assert.Throws<ArgumentNullException>(() => new TextureViewDescription(null!));
@@ -117,6 +155,7 @@ public class DescriptionTests : GraphicsDeviceTestBase
         Compare<SamplerDescription>();
         Compare<TextureDescription>();
         Compare<GraphicsPipelineDescription>();
+        Compare<ComputePipelineDescription>();
 
         static void Compare<T>() where T : struct, IEquatable<T>
         {

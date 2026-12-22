@@ -110,6 +110,9 @@ namespace XenoAtom.Graphics
             return ID.Equals(other.ID) && Type == other.Type && Data.Equals(other.Data);
         }
 
+        /// <inheritdoc />
+        public override bool Equals(object? obj) => obj is SpecializationConstant other && Equals(other);
+
         /// <summary>
         /// Returns the hash code for this instance.
         /// </summary>

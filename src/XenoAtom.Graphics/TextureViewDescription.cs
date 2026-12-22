@@ -135,6 +135,9 @@ namespace XenoAtom.Graphics
                 && Format == other.Format;
         }
 
+        /// <inheritdoc />
+        public override bool Equals(object? obj) => obj is TextureViewDescription other && Equals(other);
+
         /// <summary>
         /// Returns the hash code for this instance.
         /// </summary>

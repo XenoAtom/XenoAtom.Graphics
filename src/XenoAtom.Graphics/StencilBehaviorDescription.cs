@@ -53,6 +53,9 @@ namespace XenoAtom.Graphics
             return Fail == other.Fail && Pass == other.Pass && DepthFail == other.DepthFail && Comparison == other.Comparison;
         }
 
+        /// <inheritdoc />
+        public override bool Equals(object? obj) => obj is StencilBehaviorDescription other && Equals(other);
+
         /// <summary>
         /// Returns the hash code for this instance.
         /// </summary>

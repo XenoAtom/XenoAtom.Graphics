@@ -5,7 +5,7 @@ namespace XenoAtom.Graphics;
 /// <summary>
 /// Describes a compute <see cref="Pipeline"/>, for creation using a <see cref="GraphicsDevice"/>.
 /// </summary>
-public readonly struct ComputePipelineDescription
+public readonly struct ComputePipelineDescription : IEquatable<ComputePipelineDescription>
 {
     /// <summary>
     /// The compute <see cref="Shader"/> to be used in the Pipeline. This must be a Shader with
@@ -85,5 +85,36 @@ public readonly struct ComputePipelineDescription
         ResourceLayouts = new[] { resourceLayout };
         Specializations = specializations;
         PushConstantRanges = [];
+    }
+
+    /// <summary>
+    /// Element-wise equality.
+    /// </summary>
+    /// <param name="other">The instance to compare to.</param>
+    /// <returns>True if all elements and all array elements are equal; false otherwise.</returns>
+    public bool Equals(ComputePipelineDescription other)
+    {
+        return ReferenceEquals(ComputeShader, other.ComputeShader)
+            && Util.ArrayEquals(ResourceLayouts, other.ResourceLayouts)
+            && Util.ArrayEqualsEquatable(Specializations, other.Specializations)
+            && Util.ArrayEqualsEquatable(PushConstantRanges, other.PushConstantRanges)
+            && RequestedSubgroupSize == other.RequestedSubgroupSize;
+    }
+
+    /// <inheritdoc />
+    public override bool Equals(object? obj) => obj is ComputePipelineDescription other && Equals(other);
+
+    /// <summary>
+    /// Returns the hash code for this instance.
+    /// </summary>
+    /// <returns>A 32-bit signed integer that is the hash code for this instance.</returns>
+    public override int GetHashCode()
+    {
+        return HashHelper.Combine(
+            ComputeShader?.GetHashCode() ?? 0,
+            HashHelper.Array(ResourceLayouts),
+            HashHelper.Array(Specializations),
+            HashHelper.Array(PushConstantRanges),
+            (int)RequestedSubgroupSize);
     }
 }

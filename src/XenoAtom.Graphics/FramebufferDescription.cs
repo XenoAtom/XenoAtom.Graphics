@@ -69,6 +69,9 @@ namespace XenoAtom.Graphics
             return Util.NullableEquals(DepthTarget, other.DepthTarget) && Util.ArrayEqualsEquatable(ColorTargets, other.ColorTargets);
         }
 
+        /// <inheritdoc />
+        public override bool Equals(object? obj) => obj is FramebufferDescription other && Equals(other);
+
         /// <summary>
         /// Returns the hash code for this instance.
         /// </summary>

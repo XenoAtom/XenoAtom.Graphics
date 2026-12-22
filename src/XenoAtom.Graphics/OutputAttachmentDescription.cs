@@ -31,6 +31,9 @@ namespace XenoAtom.Graphics
             return Format == other.Format;
         }
 
+        /// <inheritdoc />
+        public override bool Equals(object? obj) => obj is OutputAttachmentDescription other && Equals(other);
+
         /// <summary>
         /// Returns the hash code for this instance.
         /// </summary>

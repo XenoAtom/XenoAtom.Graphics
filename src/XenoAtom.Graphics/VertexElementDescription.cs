@@ -62,6 +62,9 @@ namespace XenoAtom.Graphics
                 && Offset == other.Offset;
         }
 
+        /// <inheritdoc />
+        public override bool Equals(object? obj) => obj is VertexElementDescription other && Equals(other);
+
         /// <summary>
         /// Returns the hash code for this instance.
         /// </summary>

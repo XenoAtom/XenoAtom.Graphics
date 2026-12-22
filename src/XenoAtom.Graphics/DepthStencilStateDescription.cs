@@ -194,6 +194,9 @@ namespace XenoAtom.Graphics
                 && StencilReference.Equals(other.StencilReference);
         }
 
+        /// <inheritdoc />
+        public override bool Equals(object? obj) => obj is DepthStencilStateDescription other && Equals(other);
+
         /// <summary>
         /// Returns the hash code for this instance.
         /// </summary>

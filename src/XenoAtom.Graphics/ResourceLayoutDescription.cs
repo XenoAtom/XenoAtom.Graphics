@@ -33,6 +33,9 @@ namespace XenoAtom.Graphics
             return Util.ArrayEqualsEquatable(Elements, other.Elements);
         }
 
+        /// <inheritdoc />
+        public override bool Equals(object? obj) => obj is ResourceLayoutDescription other && Equals(other);
+
         /// <summary>
         /// Returns the hash code for this instance.
         /// </summary>

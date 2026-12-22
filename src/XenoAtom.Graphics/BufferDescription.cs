@@ -39,6 +39,9 @@ namespace XenoAtom.Graphics
                 && Usage == other.Usage;
         }
 
+        /// <inheritdoc />
+        public override bool Equals(object? obj) => obj is BufferDescription other && Equals(other);
+
         /// <summary>
         /// Returns the hash code for this instance.
         /// </summary>

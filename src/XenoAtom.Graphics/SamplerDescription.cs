@@ -179,6 +179,9 @@ namespace XenoAtom.Graphics
                 && BorderColor == other.BorderColor;
         }
 
+        /// <inheritdoc />
+        public override bool Equals(object? obj) => obj is SamplerDescription other && Equals(other);
+
         /// <summary>
         /// Returns the hash code for this instance.
         /// </summary>

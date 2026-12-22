@@ -67,6 +67,9 @@ namespace XenoAtom.Graphics
             return Name == other.Name && Kind == other.Kind && Stages == other.Stages && Options == other.Options;
         }
 
+        /// <inheritdoc />
+        public override bool Equals(object? obj) => obj is ResourceLayoutElementDescription other && Equals(other);
+
         /// <summary>
         /// Returns the hash code for this instance.
         /// </summary>

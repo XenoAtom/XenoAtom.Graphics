@@ -45,6 +45,9 @@ namespace XenoAtom.Graphics
             return Buffer == other.Buffer && Offset.Equals(other.Offset) && SizeInBytes.Equals(other.SizeInBytes);
         }
 
+        /// <inheritdoc />
+        public override bool Equals(object? obj) => obj is DeviceBufferRange other && Equals(other);
+
         /// <summary>
         /// Returns the hash code for this instance.
         /// </summary>

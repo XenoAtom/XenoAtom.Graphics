@@ -125,6 +125,9 @@ namespace XenoAtom.Graphics
                 && Outputs.Equals(other.Outputs);
         }
 
+        /// <inheritdoc />
+        public override bool Equals(object? obj) => obj is GraphicsPipelineDescription other && Equals(other);
+
         /// <summary>
         /// Returns the hash code for this instance.
         /// </summary>

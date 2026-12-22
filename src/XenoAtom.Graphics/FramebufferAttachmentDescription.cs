@@ -84,6 +84,9 @@ namespace XenoAtom.Graphics
             return ReferenceEquals(Target, other.Target) && ArrayLayer.Equals(other.ArrayLayer) && MipLevel.Equals(other.MipLevel);
         }
 
+        /// <inheritdoc />
+        public override bool Equals(object? obj) => obj is FramebufferAttachmentDescription other && Equals(other);
+
         /// <summary>
         /// Returns the hash code for this instance.
         /// </summary>

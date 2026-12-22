@@ -96,6 +96,9 @@ namespace XenoAtom.Graphics
                 && InstanceStepRate.Equals(other.InstanceStepRate);
         }
 
+        /// <inheritdoc />
+        public override bool Equals(object? obj) => obj is VertexLayoutDescription other && Equals(other);
+
         /// <summary>
         /// Returns the hash code for this instance.
         /// </summary>

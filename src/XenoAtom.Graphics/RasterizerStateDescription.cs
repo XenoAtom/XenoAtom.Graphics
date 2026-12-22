@@ -117,6 +117,9 @@ namespace XenoAtom.Graphics
                 && DepthBiasClamp.Equals(other.DepthBiasClamp);
         }
 
+        /// <inheritdoc />
+        public override bool Equals(object? obj) => obj is RasterizerStateDescription other && Equals(other);
+
         /// <summary>
         /// Returns the hash code for this instance.
         /// </summary>

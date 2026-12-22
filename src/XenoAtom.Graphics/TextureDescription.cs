@@ -278,6 +278,9 @@ namespace XenoAtom.Graphics
                 && SampleCount == other.SampleCount;
         }
 
+        /// <inheritdoc />
+        public override bool Equals(object? obj) => obj is TextureDescription other && Equals(other);
+
         /// <summary>
         /// Returns the hash code for this instance.
         /// </summary>
