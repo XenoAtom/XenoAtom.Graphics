@@ -557,10 +557,10 @@ public sealed unsafe partial class CommandBuffer
         if (_compute.Pipeline is null) throw new GraphicsException($"A compute {nameof(Pipeline)} must be set in order to issue dispatch commands.");
         if (!_compute.IsComplete) FindBindings(_compute);
 
-        // The shader may use a texture that is still to be cleared
-        EndPass();
         try
         {
+            // The shader may use a texture that is still to be cleared
+            EndPass();
             UseBindings(_compute, isIndexed: false, indirectBuffer);
         }
         catch

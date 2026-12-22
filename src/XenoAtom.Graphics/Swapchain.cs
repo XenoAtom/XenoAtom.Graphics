@@ -313,7 +313,7 @@ public abstract class Swapchain : GraphicsDeviceObject
     /// <summary>
     /// Gets the command buffer submitted after the ones of the frame, for the implementation of <see cref="RecordPresentCore"/>. A frame that does not call this method submits nothing more.
     /// </summary>
-    /// <returns>The command buffer, whose recording has begun and is ended by the base class. All that is recorded is submitted, commands of other Vulkan code included.</returns>
+    /// <returns>The command buffer, whose recording has begun and is ended by the base class. It belongs to the base class: do not dispose it. All that is recorded is submitted, commands of other Vulkan code included.</returns>
     /// <exception cref="InvalidOperationException">The caller is not in <see cref="RecordPresentCore"/>.</exception>
     protected CommandBuffer GetPresentCommandBuffer()
     {

@@ -28,6 +28,12 @@ public class MappedResourceTests : GraphicsDeviceTestBase
         // 0x4000_0000 * 4 is 0 in 32 bits
         Assert.Throws<IndexOutOfRangeException>(() => _ = view[0x4000_0000]);
         Assert.Throws<IndexOutOfRangeException>(() => _ = view[0x4000_0000u, 0u]);
+
+        // A buffer has a single row
+        Assert.AreEqual(5u, view[3, 0, 0]);
+        Assert.Throws<IndexOutOfRangeException>(() => _ = view[0, 5]);
+        Assert.Throws<IndexOutOfRangeException>(() => _ = view[0, -1]);
+        Assert.Throws<IndexOutOfRangeException>(() => _ = view[0u, 0u, 1u]);
         GD.Unmap(buffer);
     }
 

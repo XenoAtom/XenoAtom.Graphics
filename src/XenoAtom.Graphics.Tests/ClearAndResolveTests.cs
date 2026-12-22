@@ -85,6 +85,7 @@ public class ClearAndResolveTests : GraphicsDeviceTestBase
         AssertRefused(source, GD.CreateTexture(description with { ArrayLayers = 2 }));
         AssertRefused(source, GD.CreateTexture(description with { Format = PixelFormat.B8_G8_R8_A8_UNorm }));
         AssertRefused(source, GD.CreateTexture(description with { Usage = TextureUsage.Staging }));
+        AssertRefused(source, GD.CreateTexture(TextureDescription.Texture3D(8, 8, 2, 1, format, TextureUsage.Sampled)));
         var depth = TextureDescription.Texture2D(8, 8, 1, 1, PixelFormat.D32_Float_S8_UInt, TextureUsage.DepthStencil);
         AssertRefused(GD.CreateTexture(depth with { SampleCount = TextureSampleCount.Count4 }), GD.CreateTexture(depth));
         cb.ResolveTexture(source, destination);

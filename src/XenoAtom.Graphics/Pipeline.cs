@@ -54,16 +54,16 @@ public sealed unsafe class Pipeline : GraphicsDeviceObject
     {
         var end = (ulong)offset + size;
         var foundStages = ShaderStages.None;
+        var isValid = stages != ShaderStages.None && size != 0 && size % 4 == 0 && offset % 4 == 0;
         foreach (ref readonly var range in PushConstantRanges.AsSpan())
         {
             var rangeEnd = (ulong)range.Offset + range.Size;
             if (offset >= rangeEnd || end <= range.Offset) continue;
 
-            var isValid = (range.ShaderStage & ~stages) == 0 && ((range.ShaderStage & stages) == 0 || (offset >= range.Offset && end <= rangeEnd));
-            if (!isValid) break;
+            isValid &= (range.ShaderStage & ~stages) == 0 && offset >= range.Offset && end <= rangeEnd;
             foundStages |= range.ShaderStage;
         }
-        if (size == 0 || size % 4 != 0 || offset % 4 != 0 || foundStages != stages)
+        if (!isValid || foundStages != stages)
         {
             throw new GraphicsException($"The {size} bytes of push constants at the offset {offset} for {stages} must be aligned to 4 bytes, and in the ranges of the {nameof(Pipeline)} with these stages.");
         }

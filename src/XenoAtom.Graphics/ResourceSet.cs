@@ -95,7 +95,7 @@ internal readonly record struct ResourceUse(GraphicsDeviceObject Resource, Track
     /// <param name="layout">The layout of the set.</param>
     /// <param name="resources">The resources, which match the layout.</param>
     /// <param name="data">Receives the data of the descriptors.</param>
-    /// <param name="uses">Receives the uses, the reads first. A resource bound several times has a single one, except for the different parts of an image.</param>
+    /// <param name="uses">Receives the uses, the reads first. A resource bound several times has one for the reads and one for the writes, except for the different parts of an image.</param>
     /// <param name="readCount">The count of the resources that are only read.</param>
     /// <param name="useCount">The count of all the uses.</param>
     public static unsafe void Collect(ResourceLayout layout, ReadOnlySpan<BindableResource> resources, DescriptorData* data, Span<ResourceUse> uses, out int readCount, out int useCount)
@@ -154,12 +154,13 @@ internal readonly record struct ResourceUse(GraphicsDeviceObject Resource, Track
     }
 
     // A buffer bound several times is used once, in all these ways. So is a part of an image: the other parts keep their own use, and the ones between them have none.
+    // A read stays apart from a write: the tracker must see the read, to order it after a write of an earlier draw.
     private static void Add(Span<ResourceUse> uses, ref int count, in ResourceUse use)
     {
         for (var i = 0; i < count; i++)
         {
             ref var other = ref uses[i];
-            if (other.Resource != use.Resource) continue;
+            if (other.Resource != use.Resource || other.Access.IsWrite != use.Access.IsWrite) continue;
 
             var range = other.Range;
             if (range != use.Range && (other.Access != use.Access || !range.TryUnion(use.Range, out range))) continue;
@@ -170,8 +171,7 @@ internal readonly record struct ResourceUse(GraphicsDeviceObject Resource, Track
                 Access = other.Access with
                 {
                     Stages = other.Access.Stages | use.Access.Stages,
-                    Access = other.Access.Access | use.Access.Access,
-                    PassUse = other.Access.PassUse > use.Access.PassUse ? other.Access.PassUse : use.Access.PassUse
+                    Access = other.Access.Access | use.Access.Access
                 }
             };
             return;

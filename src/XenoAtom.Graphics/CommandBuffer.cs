@@ -486,6 +486,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// </summary>
     /// <param name="vertexCount">The count of vertices.</param>
     /// <inheritdoc cref="Draw(uint, uint, uint, uint)" path="/exception" />
+    /// <inheritdoc cref="Draw(uint, uint, uint, uint)" path="/remarks" />
     public void Draw(uint vertexCount) => Draw(vertexCount, 1, 0, 0);
 
     /// <summary>
@@ -512,6 +513,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// </summary>
     /// <param name="indexCount">The count of indices.</param>
     /// <inheritdoc cref="Draw(uint, uint, uint, uint)" path="/exception" />
+    /// <inheritdoc cref="Draw(uint, uint, uint, uint)" path="/remarks" />
     public void DrawIndexed(uint indexCount) => DrawIndexed(indexCount, 1, 0, 0, 0);
 
     /// <summary>
@@ -594,6 +596,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// <param name="groupCountX">The count of groups along X.</param>
     /// <param name="groupCountY">The count of groups along Y.</param>
     /// <param name="groupCountZ">The count of groups along Z.</param>
+    /// <remarks>If another thread has disposed a resource, the recording is lost: another one must begin.</remarks>
     /// <exception cref="GraphicsException">No recording has begun, or something that the pipeline needs is not set.</exception>
     public void Dispatch(uint groupCountX, uint groupCountY, uint groupCountZ)
     {
@@ -607,6 +610,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// </summary>
     /// <param name="indirectBuffer">The buffer that contains the arguments: an <see cref="IndirectDispatchArguments"/>.</param>
     /// <param name="offset">The offset of the arguments, in bytes. It is a multiple of 4.</param>
+    /// <inheritdoc cref="Dispatch(uint, uint, uint)" path="/remarks" />
     /// <exception cref="GraphicsException">An argument is not valid or not in the buffer, no recording has begun, or something that the pipeline needs is not set.</exception>
     /// <exception cref="ObjectDisposedException">The buffer is disposed.</exception>
     public void DispatchIndirect(DeviceBuffer indirectBuffer, uint offset)
@@ -643,7 +647,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
         {
             throw new GraphicsException($"A depth or a staging texture cannot be used with {nameof(ResolveTexture)}.");
         }
-        if (source.Width != destination.Width || source.Height != destination.Height || source.ActualArrayLayers != destination.ActualArrayLayers || source.VkFormat != destination.VkFormat)
+        if (source.Width != destination.Width || source.Height != destination.Height || source.Depth != destination.Depth || source.ActualArrayLayers != destination.ActualArrayLayers || source.VkFormat != destination.VkFormat)
         {
             throw new GraphicsException($"The textures of {nameof(ResolveTexture)} must have the same size, format and count of array layers.");
         }
@@ -805,7 +809,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// <param name="layerCount">The count of array layers.</param>
     /// <remarks>
     /// The texels are not converted: the formats must have the same size of texel, or of block, and be equal between two depth textures. The regions of compressed textures are made of
-    /// whole blocks, except at the edge of a mip level. The stencil of a depth texture is not copied, and a 1D texture cannot be copied to a 2D or 3D one, nor the opposite, without a staging one.
+    /// whole blocks, except at the edge of a mip level. The stencil of a depth texture is copied only when no texture is a staging one, and a 1D texture cannot be copied to a 2D or 3D one, nor the opposite, without a staging one.
     /// </remarks>
     /// <exception cref="GraphicsException">
     /// The region is empty, not in both textures or cuts a block, the regions overlap, the formats or the counts of samples do not allow the copy, or no recording has begun.

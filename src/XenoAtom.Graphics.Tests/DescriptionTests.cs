@@ -233,7 +233,45 @@ public class DescriptionTests : GraphicsDeviceTestBase
 
     [TestMethod]
     public void PushConstantRanges_HaveDifferentStages()
-        => Assert.Throws<GraphicsException>(() => CreatePushConstantPipeline(new PushConstantRangeDescription(ShaderStages.Compute, 0, 8), new PushConstantRangeDescription(ShaderStages.Compute | ShaderStages.Vertex, 8, 8)));
+        => Assert.Throws<GraphicsException>(() => CreatePushConstantGraphicsPipeline(new PushConstantRangeDescription(ShaderStages.Vertex, 0, 8), new PushConstantRangeDescription(ShaderStages.Fragment | ShaderStages.Vertex, 8, 8)));
+
+    [TestMethod]
+    public void PushConstantRanges_HaveTheStagesOfTheirPipeline()
+    {
+        Assert.Throws<GraphicsException>(() => CreatePushConstantPipeline(new PushConstantRangeDescription(ShaderStages.Vertex, 0, 16)));
+        Assert.Throws<GraphicsException>(() => CreatePushConstantPipeline(new PushConstantRangeDescription(ShaderStages.Compute | ShaderStages.Vertex, 0, 16)));
+        Assert.Throws<GraphicsException>(() => CreatePushConstantGraphicsPipeline(new PushConstantRangeDescription(ShaderStages.Compute, 0, 16)));
+        Assert.Throws<GraphicsException>(() => CreatePushConstantGraphicsPipeline(new PushConstantRangeDescription(ShaderStages.Compute | ShaderStages.Vertex, 0, 16)));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void PushConstants_HaveAllTheStagesOfTheirBytes(bool isFragmentFirst)
+    {
+        var vertex = new PushConstantRangeDescription(ShaderStages.Vertex, 0, 16);
+        var fragment = new PushConstantRangeDescription(ShaderStages.Fragment, 8, 16);
+        using var cb = GD.CreateCommandBuffer();
+        cb.Begin();
+        cb.SetPipeline(isFragmentFirst ? CreatePushConstantGraphicsPipeline(fragment, vertex) : CreatePushConstantGraphicsPipeline(vertex, fragment));
+
+        // The bytes from 8 to 16 are the ones of both stages
+        cb.PushConstant(ShaderStages.Vertex, new byte[8]);
+        cb.PushConstant(ShaderStages.Vertex | ShaderStages.Fragment, new byte[8], 8);
+        cb.PushConstant(ShaderStages.Fragment, new byte[8], 16);
+        AssertRefused(ShaderStages.Vertex, 0, 16);
+        AssertRefused(ShaderStages.Vertex, 8, 8);
+        AssertRefused(ShaderStages.Fragment, 8, 16);
+        AssertRefused(ShaderStages.Vertex | ShaderStages.Fragment, 0, 16);
+        AssertRefused(ShaderStages.Vertex | ShaderStages.Fragment, 0, 24);
+
+        // No range has these ones
+        AssertRefused(ShaderStages.None, 0, 8);
+        AssertRefused(ShaderStages.None, 64, 8);
+        cb.End();
+
+        void AssertRefused(ShaderStages stages, uint offset, int size) => Assert.Throws<GraphicsException>(() => cb.PushConstant(stages, new byte[size], offset), $"{stages} {offset} {size}");
+    }
 
     [TestMethod]
     public void Timestamp_OfADisabledStage_IsRefused()
@@ -366,6 +404,12 @@ public class DescriptionTests : GraphicsDeviceTestBase
             BlendStateDescription.SingleOverrideBlend, DepthStencilStateDescription.Disabled, RasterizerStateDescription.CullNone, PrimitiveTopology.PointList,
             new ShaderSetDescription([vertexLayout], TestShaders.LoadVertexFragment(GD, "UIntVertexAttribs")), layout, new OutputDescription(null, new OutputAttachmentDescription(Color))));
     }
+
+    private Pipeline CreatePushConstantGraphicsPipeline(params PushConstantRangeDescription[] ranges)
+        => GD.CreateGraphicsPipeline(new GraphicsPipelineDescription(
+            BlendStateDescription.SingleOverrideBlend, DepthStencilStateDescription.Disabled, RasterizerStateDescription.CullNone, PrimitiveTopology.TriangleList,
+            new ShaderSetDescription([], TestShaders.LoadVertexFragment(GD, "FullScreenUInt")), Array.Empty<ResourceLayout>(), new OutputDescription(null, new OutputAttachmentDescription(PixelFormat.R32_G32_B32_A32_UInt)))
+        { PushConstantRanges = ranges });
 
     private ResourceLayout CreateOutputLayout()
         => GD.CreateResourceLayout(new ResourceLayoutDescription(new ResourceLayoutElementDescription("Output", ResourceKind.StructuredBufferReadWrite, ShaderStages.Compute)));

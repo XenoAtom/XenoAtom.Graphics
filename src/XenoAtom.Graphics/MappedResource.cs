@@ -167,6 +167,9 @@ namespace XenoAtom.Graphics
 
         private ref T GetElement(uint x, uint y, uint z)
         {
+            // Without a pitch, the only row or slice is the first one: a buffer has a single row
+            if ((y != 0 && MappedResource.RowPitch == 0) || (z != 0 && MappedResource.DepthPitch == 0)) ThrowOutOfRange(x, y, z);
+
             // One product fits in 64 bits, but not always the sum of the three
             var offset = (ulong)z * MappedResource.DepthPitch;
             if (offset <= SizeInBytes) offset += (ulong)y * MappedResource.RowPitch;

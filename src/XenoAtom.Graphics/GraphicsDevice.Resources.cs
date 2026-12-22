@@ -75,7 +75,7 @@ public sealed unsafe partial class GraphicsDevice
             stages |= shader.Stage;
         }
         if ((stages & ShaderStages.Vertex) == 0) throw new GraphicsException("A graphics pipeline must have a vertex shader.");
-        ThrowIfInvalidLayout(description.ResourceLayouts, description.PushConstantRanges);
+        ThrowIfInvalidLayout(description.ResourceLayouts, description.PushConstantRanges, isCompute: false);
 
         foreach (VertexLayoutDescription layoutDesc in description.ShaderSet.VertexLayouts)
         {
@@ -121,7 +121,7 @@ public sealed unsafe partial class GraphicsDevice
         ThrowIfDisposed();
         ThrowIfCannotUse(description.ComputeShader);
         if (description.ComputeShader.Stage != ShaderStages.Compute) throw new GraphicsException($"The shader of a compute pipeline cannot be a {description.ComputeShader.Stage} one.");
-        ThrowIfInvalidLayout(description.ResourceLayouts, description.PushConstantRanges);
+        ThrowIfInvalidLayout(description.ResourceLayouts, description.PushConstantRanges, isCompute: true);
         if (description.RequestedSubgroupSize is not 0 and var subgroupSize)
         {
             if (!uint.IsPow2(subgroupSize) || subgroupSize < Adapter.MinSubgroupSize || subgroupSize > Adapter.MaxSubgroupSize)
@@ -135,7 +135,7 @@ public sealed unsafe partial class GraphicsDevice
     }
 
     // Checks what the draws and the dispatches give to the shaders
-    private void ThrowIfInvalidLayout(ResourceLayout[]? resourceLayouts, PushConstantRangeDescription[]? pushConstantRanges)
+    private void ThrowIfInvalidLayout(ResourceLayout[]? resourceLayouts, PushConstantRangeDescription[]? pushConstantRanges, bool isCompute)
     {
         foreach (var layout in resourceLayouts ?? []) ThrowIfCannotUse(layout);
 
@@ -148,6 +148,10 @@ public sealed unsafe partial class GraphicsDevice
                 throw new GraphicsException($"The push constants at the offset {range.Offset} with a size of {range.Size} bytes must be aligned to 4 bytes, not be empty, and end before {maxSize} bytes.");
             }
             if (VkFormats.VdToVkPipelineStages(range.ShaderStage, Features) == 0) throw new GraphicsException($"The push constants must be visible by a shader stage that is enabled on the device: they have {nameof(ShaderStages)}.{range.ShaderStage}.");
+            if (isCompute ? range.ShaderStage != ShaderStages.Compute : (range.ShaderStage & ShaderStages.Compute) != 0)
+            {
+                throw new GraphicsException($"The push constants of a {(isCompute ? "compute" : "graphics")} pipeline cannot be visible by {nameof(ShaderStages)}.{range.ShaderStage}.");
+            }
             if ((stages & range.ShaderStage) != 0) throw new GraphicsException($"A shader stage can have a single range of push constants: {stages & range.ShaderStage} has several of them.");
             stages |= range.ShaderStage;
         }

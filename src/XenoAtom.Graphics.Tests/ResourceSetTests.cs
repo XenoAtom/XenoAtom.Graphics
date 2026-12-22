@@ -1,3 +1,4 @@
+using System;
 using System.Numerics;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -231,6 +232,22 @@ namespace XenoAtom.Graphics.Tests
             var diagonal = GD.CreateTextureView(new TextureViewDescription(texture, 1, 1, 1, 1));
             Assert.AreEqual(1, GD.CreateResourceSet(new ResourceSetDescription(layout, first, nextMipLevel)).Uses.Reads.Length);
             Assert.AreEqual(2, GD.CreateResourceSet(new ResourceSetDescription(layout, first, diagonal)).Uses.Reads.Length);
+        }
+
+        [TestMethod]
+        public void ResourceSet_KeepsTheReadsOfWhatItWrites()
+        {
+            // As two sets do: without its read, the next draw would not wait for the write of the previous one
+            var buffer = GD.CreateBuffer(new BufferDescription(16, BufferUsage.StructuredBufferReadOnly | BufferUsage.StructuredBufferReadWrite));
+            var texture = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Sampled | TextureUsage.Storage));
+            var layout = GD.CreateResourceLayout(new ResourceLayoutDescription(
+                new ResourceLayoutElementDescription("WrittenBuffer", ResourceKind.StructuredBufferReadWrite, ShaderStages.Compute),
+                new ResourceLayoutElementDescription("ReadBuffer", ResourceKind.StructuredBufferReadOnly, ShaderStages.Compute),
+                new ResourceLayoutElementDescription("ReadTexture", ResourceKind.TextureReadOnly, ShaderStages.Compute),
+                new ResourceLayoutElementDescription("WrittenTexture", ResourceKind.TextureReadWrite, ShaderStages.Compute)));
+            var uses = GD.CreateResourceSet(new ResourceSetDescription(layout, buffer, buffer, texture, texture)).Uses;
+            CollectionAssert.AreEquivalent(new GraphicsDeviceObject[] { buffer, texture }, Array.ConvertAll(uses.Reads.ToArray(), use => use.Resource));
+            CollectionAssert.AreEquivalent(new GraphicsDeviceObject[] { buffer, texture }, Array.ConvertAll(uses.Writes.ToArray(), use => use.Resource));
         }
     }
 }
