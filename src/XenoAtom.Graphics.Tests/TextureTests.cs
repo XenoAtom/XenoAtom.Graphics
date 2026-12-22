@@ -81,6 +81,8 @@ namespace XenoAtom.Graphics.Tests
                     Assert.AreEqual(index, mappedFloatPtr[index]);
                 }
             }
+
+            GD.Unmap(texture, 0);
         }
 
         [TestMethod]
@@ -117,6 +119,8 @@ namespace XenoAtom.Graphics.Tests
                     Assert.AreEqual(value, mappedUShortPtr[mapIndex]);
                 }
             }
+
+            GD.Unmap(texture, 2);
         }
 
         [TestMethod]
@@ -155,6 +159,8 @@ namespace XenoAtom.Graphics.Tests
                     Assert.AreEqual(value, mappedFloatPtr[mapIndex]);
                 }
             }
+
+            GD.Unmap(dst, 2);
         }
 
 
@@ -1237,6 +1243,8 @@ namespace XenoAtom.Graphics.Tests
                 {
                     Assert.AreEqual(new RgbaByte((byte)x, (byte)y, 0, 1), readView[x + 50, y + 70]);
                 }
+
+            GD.Unmap(tex2D);
         }
 
         [TestMethod]

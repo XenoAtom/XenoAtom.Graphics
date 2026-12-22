@@ -50,6 +50,8 @@ namespace XenoAtom.Graphics.Tests
             {
                 Assert.AreEqual(i * 2, view[i]);
             }
+
+            GD.Unmap(buffer);
         }
 
         [TestMethod]
@@ -71,6 +73,8 @@ namespace XenoAtom.Graphics.Tests
             {
                 Assert.AreEqual((byte)i, dataPtr[i]);
             }
+
+            GD.Unmap(buffer);
         }
 
         [TestMethod]
@@ -103,6 +107,8 @@ namespace XenoAtom.Graphics.Tests
             MappedResourceView<byte> view = GD.Map<byte>(buffer, MapMode.ReadWrite);
             Assert.Throws<IndexOutOfRangeException>(() => _ = view[1024]);
             Assert.Throws<IndexOutOfRangeException>(() => _ = view[-1]);
+
+            GD.Unmap(buffer);
         }
 
         [TestMethod]
@@ -139,6 +145,8 @@ namespace XenoAtom.Graphics.Tests
             {
                 Assert.AreEqual(i * 2, view[i]);
             }
+
+            GD.Unmap(dst);
         }
 
         [TestMethod]
@@ -221,6 +229,8 @@ namespace XenoAtom.Graphics.Tests
             {
                 Assert.AreEqual((byte)(i * 150), ((byte*)readMap.Data)[i]);
             }
+
+            GD.Unmap(dst);
         }
 
         [TestMethod]
@@ -262,6 +272,8 @@ namespace XenoAtom.Graphics.Tests
             {
                 Assert.AreEqual((byte)255, readView[i]);
             }
+
+            GD.Unmap(dst);
         }
 
         [TestMethod]
@@ -294,6 +306,8 @@ namespace XenoAtom.Graphics.Tests
             {
                 Assert.AreEqual((byte)i, readView[i]);
             }
+
+            GD.Unmap(staging);
         }
 
         [TestMethod]

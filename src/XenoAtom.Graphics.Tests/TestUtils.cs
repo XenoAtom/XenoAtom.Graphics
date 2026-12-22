@@ -51,9 +51,12 @@ namespace XenoAtom.Graphics.Tests
             {
                 return;
             }
-            _hasWarningOrErrorLogs = true;
-            TestContext?.WriteLine($"[{debugLogLevel}] {kind} - {message}");
-            _logBuilder.AppendLine($"[{debugLogLevel}] {kind} - {message}");
+            lock (_logBuilder)
+            {
+                _hasWarningOrErrorLogs = true;
+                TestContext?.WriteLine($"[{debugLogLevel}] {kind} - {message}");
+                _logBuilder.AppendLine($"[{debugLogLevel}] {kind} - {message}");
+            }
         }
 
         protected DeviceBuffer GetReadback(DeviceBuffer buffer)
