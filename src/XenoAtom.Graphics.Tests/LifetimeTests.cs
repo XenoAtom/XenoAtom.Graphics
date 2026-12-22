@@ -329,7 +329,7 @@ public class LifetimeTests : GraphicsDeviceTestBase
     [TestMethod]
     [DataRow(1)]
     [DataRow(2)]
-    public void FailedCreationOfADevice_ReleasesEverything(int failingSampler)
+    public void FailedCreationOfADevice_WaitsAndReleasesEverything(int failingSampler)
     {
         // The validation layers report what is still alive when the instance is destroyed
         var log = new StringBuilder();
@@ -346,9 +346,18 @@ public class LifetimeTests : GraphicsDeviceTestBase
         {
             OnResourceCreated = resource =>
             {
-                // Nobody would have the device to dispose it again
-                ((GraphicsDeviceObject)resource).Device.FailingCall = NativeCall.WaitDeviceIdle;
-                if (++count == failingSampler) throw new InvalidOperationException("Test");
+                if (resource is not Sampler sampler || ++count != failingSampler) return;
+
+                // The device can already be used: its GPU has work when the constructor fails
+                var device = sampler.Device;
+                using var source = device.CreateBuffer(new BufferDescription(64 << 20, BufferUsage.VertexBuffer));
+                using var destination = device.CreateBuffer(new BufferDescription(64 << 20, BufferUsage.VertexBuffer));
+                using var cb = device.CreateCommandBuffer();
+                cb.Begin();
+                cb.CopyBuffer(source, 0, destination, 0, source.SizeInBytes);
+                cb.End();
+                device.Submit(cb);
+                throw new InvalidOperationException("Test");
             }
         }));
         Assert.Throws<GraphicsException>(() => manager.GetBestAdapter().CreateDevice(new GraphicsDeviceOptions { RequiredExtensions = ["VK_NOT_an_extension"] }));

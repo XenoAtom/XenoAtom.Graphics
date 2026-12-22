@@ -80,7 +80,7 @@ To start faster, store `GraphicsDevice.GetPipelineCacheData` when the applicatio
 
 A `GraphicsDevice` creates all the objects: buffers, textures, views, samplers, shaders, layouts, resource sets, framebuffers, pipelines, command buffers, semaphores and swapchains.
 
-**Disposal.** Dispose an object as soon as *your* code does not need it any more, without waiting for the GPU. A command buffer, a pending submission or another object that uses it keeps the native resource alive. Dispose the device last, then the manager.
+**Disposal.** Dispose an object as soon as *your* code does not need it any more, without waiting for the GPU. A command buffer, a pending submission or another object that uses it keeps the native resource alive. Two disposals wait: the one of a window swapchain, for its last frames, and the one of the device, for all the work of its queue. Dispose the device last, then the manager.
 
 **Buffers.** `BufferUsage` says how a buffer is used, and where its memory is:
 
@@ -530,7 +530,7 @@ The versions up to 0.12 have the API of Veldrid. What changes without an error o
 - **Features.** A device enables `GraphicsFeatures.Default`, and not all that the adapter has. Ask for the other ones.
 - **Views.** A `TextureView` with another format needs a texture created with `TextureUsage.MutableFormat`.
 - **Synchronization.** `Submit` returns a token instead of signaling a fence. There is no wait for any of several tokens: wait for each one, or signal a timeline semaphore.
-- **Lifetime.** There is no `DisposeWhenIdle`: `Dispose` never waits, and the resource lives as long as the GPU uses it.
+- **Lifetime.** There is no `DisposeWhenIdle`: `Dispose` does not wait, except for the device and a window swapchain, and the resource lives as long as the GPU uses it.
 - **Layouts.** The library makes all the transitions. Native code finds a texture in the layout of `VulkanInfo.GetRestingImageLayout`.
 - **Windows.** The format of a surface is the one that the system prefers: create the pipelines with `Swapchain.OutputDescription`. With `SyncToVerticalBlank`, the presentation is strictly in order and never tears, even when a frame is late.
 - **Checks.** Many wrong uses that Vulkan left undefined now throw: textures of an invalid shape or usage, copies and draws out of a buffer, push constants out of the declared ranges, views and shaders that do not match.

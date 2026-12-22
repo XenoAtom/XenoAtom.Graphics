@@ -20,7 +20,9 @@ public sealed unsafe partial class GraphicsDevice
 
     private readonly VkSemaphore _timeline;
     private readonly Lock _disposeLock = new();
-    private readonly bool _isCreated;
+
+    // False until the constructor lets the code of the caller use the device
+    private readonly bool _isUsable;
     private volatile bool _isIdleForDispose;
 
     // The submissions that the GPU has not completed, and the last value of the timeline
@@ -612,8 +614,8 @@ public sealed unsafe partial class GraphicsDevice
             // Another thread may already be destroying the device
             if (_isIdleForDispose || VkDevice == default) return;
 
-            // A constructor that fails has submitted nothing, and nobody could call this again if the wait failed. Later, other Vulkan code can have used the queue.
-            var result = !_isCreated ? VK_SUCCESS : IsFailing(NativeCall.WaitDeviceIdle) ? VK_ERROR_OUT_OF_HOST_MEMORY : vkDeviceWaitIdle(VkDevice);
+            // A constructor that fails before that has submitted nothing, and nobody could call this again if the wait failed. Later, the caller or other Vulkan code can have used the queue.
+            var result = !_isUsable ? VK_SUCCESS : IsFailing(NativeCall.WaitDeviceIdle) ? VK_ERROR_OUT_OF_HOST_MEMORY : vkDeviceWaitIdle(VkDevice);
             if (result != VK_ERROR_DEVICE_LOST) result.VkCheck("Unable to wait for the end of the commands: the device is not disposed.");
             _isIdleForDispose = true;
         }

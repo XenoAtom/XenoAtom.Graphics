@@ -62,13 +62,14 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
             VkPipelineCache = CreatePipelineCache(options.PipelineCacheData.Span);
             VulkanInfo = new VulkanDeviceInfo(this);
 
+            // From here, the callback of the caller can use the device
+            _isUsable = true;
             PointSampler = CreateSampler(SamplerDescription.Point);
             LinearSampler = CreateSampler(SamplerDescription.Linear);
             if ((features & GraphicsFeatures.SamplerAnisotropy) != 0)
             {
                 AnisotropicSampler4x = CreateSampler(SamplerDescription.Aniso4x);
             }
-            _isCreated = true;
         }
         catch
         {
@@ -78,7 +79,7 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
             }
             catch (GraphicsException)
             {
-                // The first failure says more than the one of the wait
+                // The first failure says more than the one of the wait. The GPU may still use the native objects: they are never destroyed.
             }
             throw;
         }
