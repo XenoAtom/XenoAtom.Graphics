@@ -36,6 +36,11 @@ internal sealed class TrackedImage(int id, VkImage image, VkImageAspectFlags asp
     public Texture? GuardedTexture { get; set; }
 
     /// <summary>
+    /// True once the image of a swapchain is destroyed, which does not wait for the references on its texture.
+    /// </summary>
+    public bool IsDestroyed { get; set; }
+
+    /// <summary>
     /// True once a command buffer has used the image. The updates by the device do not count.
     /// </summary>
     public bool IsRecorded { get; set; }
@@ -487,8 +492,22 @@ internal sealed class ResourceTracker
         Pass++;
     }
 
+    /// <summary>
+    /// Checks that no image used by the recording is destroyed: Vulkan could then only reset the command buffer.
+    /// </summary>
+    public void ThrowIfImageDestroyed()
+    {
+        foreach (var texture in _guardedTextures) ThrowIfDestroyed(texture.Tracking);
+    }
+
+    private static void ThrowIfDestroyed(TrackedImage? image)
+    {
+        if (image is { IsDestroyed: true }) throw new ObjectDisposedException(nameof(Texture), "The image belongs to a swapchain that is resized or disposed.");
+    }
+
     private ref Entry GetEntry(int id, GraphicsObject? owner, TrackedImage? image = null)
     {
+        ThrowIfDestroyed(image);
         if (id >= _slots.Length) Array.Resize(ref _slots, Math.Max(id + 1, Math.Max(64, _slots.Length * 2)));
         ref var slot = ref _slots[id];
         if (slot.Generation == _generation)

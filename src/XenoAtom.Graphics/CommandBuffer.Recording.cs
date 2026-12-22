@@ -174,8 +174,9 @@ public sealed unsafe partial class CommandBuffer
     {
         try
         {
+            _recording!.Resources.ThrowIfImageDestroyed();
             EndPass();
-            _recording!.End();
+            _recording.End();
             State = CommandBufferState.Recorded;
         }
         catch

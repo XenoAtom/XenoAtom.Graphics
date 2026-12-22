@@ -5,7 +5,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Threading;
 using XenoAtom.Graphics.Vk;
 using XenoAtom.Interop;
 using static XenoAtom.Interop.vulkan;
@@ -22,10 +21,14 @@ namespace XenoAtom.Graphics;
 /// destroyed when the queue has executed all that it had, which is what the other libraries do but is not guaranteed by the specification.
 /// </para>
 /// <para>
-/// The disposal waits for the last frames, so that the window can have another swapchain. It then waits, as <see cref="GraphicsDevice.WaitForIdle"/>, for the earlier submissions.
+/// The disposal waits for the last frames, and for the submissions before them: the window can then be destroyed, or have another swapchain. If the wait fails or if the device is lost, this is true
+/// only after the disposal of the device. The images that a <see cref="Swapchain.Resize"/> replaces are destroyed by a later call to this object, without waiting.
 /// </para>
 /// <para>
-/// The images that a <see cref="Swapchain.Resize"/> replaces are destroyed later, without waiting, once no command buffer uses them.
+/// Command buffers that use destroyed images do not keep them: they cannot be submitted any more, and recording other commands with these images throws an <see cref="ObjectDisposedException"/>.
+/// </para>
+/// <para>
+/// On Windows, the driver can send messages to the window during the calls to this object: make them in the thread of the window, or be sure that this thread is not waiting for the one that makes them.
 /// </para>
 /// </remarks>
 public sealed unsafe class SurfaceSwapchain : Swapchain
@@ -40,7 +43,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     private readonly List<GraphicsSemaphore> _acquireSemaphores = new();
     private NativeSwapchain? _swapchain;
 
-    // The previous ones, which may not be destroyed yet
+    // The previous ones, until the GPU and the window system have finished with them
     private readonly List<NativeSwapchain> _retiredSwapchains = new();
     private uint _requestedWidth;
     private uint _requestedHeight;
@@ -86,6 +89,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     protected override SwapchainStatus AcquireCore(TimeSpan timeout, out SwapchainAcquisition acquisition)
     {
         acquisition = default;
+        DestroyRetiredSwapchains();
         if (_mustRecreate && !TryCreateSwapchain()) return SwapchainStatus.OutOfDate;
 
         var semaphore = GetFreeSemaphore();
@@ -145,15 +149,17 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     protected override void DisposeCore()
     {
         // The window can have another swapchain as soon as this one is destroyed
+        RetireSwapchain();
         try
         {
-            RetireSwapchain();
             WaitForRetiredSwapchains();
         }
         catch (GraphicsException)
         {
-            // The objects that may still be in use are destroyed later, or with the device
+            // Nothing says that the GPU or the window system has finished with these ones
         }
+        foreach (var swapchain in _retiredSwapchains) Device.DisposeWithDevice(swapchain);
+        _retiredSwapchains.Clear();
         foreach (var semaphore in _acquireSemaphores)
         {
             // Only a wait would say that the window system has signaled it
@@ -241,7 +247,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         {
             var handle = default(VkSwapchainKHR);
             var result = Device.IsFailing(NativeCall.CreateSwapchain) ? VK_ERROR_OUT_OF_HOST_MEMORY : _functions.vkCreateSwapchainKHR.Invoke(Device.VkDevice, &info, null, &handle);
-            Device.CheckDeviceResult(result, "Unable to create a swapchain. The command buffers that use the images of the previous one must be reset or disposed before the next try.");
+            Device.CheckDeviceResult(result, "Unable to create a swapchain.");
             swapchain = new NativeSwapchain(Device, _functions, _surface, handle);
 
             _functions.vkGetSwapchainImagesKHR.Invoke(Device.VkDevice, handle, out var count).VkCheck("Unable to get the images of a swapchain.");
@@ -252,7 +258,8 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             var description = TextureDescription.Texture2D(extent.width, extent.height, 1, 1, pixelFormat, usage);
             textures = Array.ConvertAll(images, image => new Texture(Device, description, image.Value.Handle));
             var presentState = new ExternalTextureState(TextureLayout.PresentSource);
-            SetImages(Array.ConvertAll(textures, texture => new SwapchainImage(texture, presentState)), _depthFormat, swapchain);
+            swapchain.Textures = textures;
+            SetImages(Array.ConvertAll(textures, texture => new SwapchainImage(texture, presentState)), _depthFormat, null);
         }
         catch
         {
@@ -266,22 +273,31 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         return true;
     }
 
-    // Nothing presents with the current swapchain any more
+    // Nothing presents with the current swapchain any more, and no submission can use its images any more
     private void RetireSwapchain()
     {
-        _retiredSwapchains.RemoveAll(swapchain => swapchain.IsDestroyed);
+        DestroyRetiredSwapchains();
         if (_swapchain is null) return;
-        _swapchain.Retire();
+        _swapchain.Retire(LastSubmission.Value);
         _retiredSwapchains.Add(_swapchain);
         _swapchain = null;
     }
 
-    // Destroys the previous swapchains, except the ones whose images are used by a command buffer
+    // Never waits
+    private void DestroyRetiredSwapchains()
+    {
+        for (var i = _retiredSwapchains.Count - 1; i >= 0; i--)
+        {
+            if (!_retiredSwapchains[i].IsCompleted()) continue;
+            _retiredSwapchains[i].Dispose();
+            _retiredSwapchains.RemoveAt(i);
+        }
+    }
+
     private void WaitForRetiredSwapchains()
     {
-        LastSubmission.Wait();
-        foreach (var swapchain in _retiredSwapchains) swapchain.WaitForPresents();
-        Device.Refresh();
+        foreach (var swapchain in _retiredSwapchains) swapchain.Wait();
+        DestroyRetiredSwapchains();
     }
 
     private (VkSurfaceFormatKHR, PixelFormat) ChooseFormat()
@@ -340,9 +356,9 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     }
 
     /// <summary>
-    /// A native swapchain, with the objects that its presents use. It is disposed when its images are destroyed.
+    /// A native swapchain, with the objects that its presents use.
     /// </summary>
-    private sealed class NativeSwapchain : IDisposable, IDeferredDisposal
+    private sealed class NativeSwapchain : IDisposable
     {
         private readonly GraphicsDevice _device;
         private readonly SwapchainFunctions _functions;
@@ -352,11 +368,8 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         private VkFence[] _presentFences = [];
         private bool[] _isPresented = [];
 
-        // Without fences: what the queue must have executed
-        private ulong _marker;
-
-        // Taken by a wait, and by the destruction in another thread
-        private readonly Lock _lock = new();
+        // What the queue must have executed, once retired. Without fences, it must come after the presents: 0 until this marker is submitted.
+        private ulong _lastSubmission;
 
         public NativeSwapchain(GraphicsDevice device, SwapchainFunctions functions, Surface surface, VkSwapchainKHR handle)
         {
@@ -369,8 +382,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
 
         public readonly VkSwapchainKHR Handle;
         public GraphicsSemaphore[] PresentSemaphores = [];
-
-        public bool IsDestroyed { get; private set; }
+        public Texture[] Textures = [];
 
         public void CreatePresentObjects(int count)
         {
@@ -406,67 +418,61 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         /// <summary>
         /// Must be called after the last present. The end of the submissions that follow does not matter.
         /// </summary>
-        public void Retire()
+        /// <param name="lastSubmission">The last submission that uses an image.</param>
+        public void Retire(ulong lastSubmission)
         {
-            if (_presentFences.Length == 0 && _marker == 0 && IsPresented) _marker = _device.TrySubmitMarker();
+            _lastSubmission = NeedsMarker ? 0 : lastSubmission;
+            TrySubmitMarker();
         }
 
         /// <summary>
-        /// Waits for the presents of a retired swapchain. If it fails, the objects are destroyed later.
+        /// Waits until a retired swapchain can be destroyed.
         /// </summary>
-        public void WaitForPresents()
+        /// <exception cref="GraphicsException">The driver failed: nothing says that it can be destroyed.</exception>
+        public void Wait()
         {
-            lock (_lock)
+            if (_device.IsFailing(NativeCall.WaitForPresents)) throw new GraphicsException("Unable to wait for the presents.");
+            if (!TrySubmitMarker()) throw new GraphicsException("Unable to submit to the queue.");
+            _device.Wait(_lastSubmission, ulong.MaxValue);
+            for (var i = 0; i < _presentFences.Length; i++)
             {
-                if (IsDestroyed || !IsPresented) return;
-                if (_marker != 0) _device.Wait(_marker, ulong.MaxValue);
-                for (var i = 0; i < _presentFences.Length; i++)
-                {
-                    var fence = _presentFences[i];
-                    if (_isPresented[i]) _device.IsSuccess(vkWaitForFences(_device.VkDevice, 1, &fence, true, ulong.MaxValue));
-                }
+                var fence = _presentFences[i];
+                if (_isPresented[i]) _device.CheckDeviceResult(vkWaitForFences(_device.VkDevice, 1, &fence, true, ulong.MaxValue), "Unable to wait for the last present of an image.");
             }
         }
 
-        public void Dispose()
+        /// <summary>
+        /// Says whether a retired swapchain can be destroyed.
+        /// </summary>
+        public bool IsCompleted()
         {
-            if (!TryDispose()) _device.DisposeLater(this);
-        }
-
-        public bool TryDispose()
-        {
-            // A thread that waits tries again after its wait
-            if (!_lock.TryEnter()) return false;
-            try
-            {
-                if (!AreCompleted()) return false;
-
-                // An element is null when the creation has failed
-                foreach (var fence in _presentFences) vkDestroyFence(_device.VkDevice, fence, null);
-                foreach (var semaphore in PresentSemaphores) semaphore?.Dispose();
-                _functions.vkDestroySwapchainKHR.Invoke(_device.VkDevice, Handle, null);
-                _surface.ReleaseReference();
-                IsDestroyed = true;
-                return true;
-            }
-            finally
-            {
-                _lock.Exit();
-            }
-        }
-
-        private bool IsPresented => Array.IndexOf(_isPresented, true) >= 0;
-
-        private bool AreCompleted()
-        {
-            if (_device.IsIdleForDispose || !IsPresented) return true;
-            if (_device.IsFailing(NativeCall.WaitForPresents)) return false;
-            if (_presentFences.Length == 0) return _marker != 0 && _device.IsMarkerCompleted(_marker);
+            if (!TrySubmitMarker() || !_device.IsExecuted(_lastSubmission)) return false;
             for (var i = 0; i < _presentFences.Length; i++)
             {
                 if (_isPresented[i] && !_device.IsSuccess(vkGetFenceStatus(_device.VkDevice, _presentFences[i]))) return false;
             }
             return true;
+        }
+
+        public void Dispose()
+        {
+            // The images are destroyed, whatever has a reference on their textures
+            foreach (var texture in Textures) texture.Tracking!.IsDestroyed = true;
+
+            // An element is null when the creation has failed
+            foreach (var fence in _presentFences) vkDestroyFence(_device.VkDevice, fence, null);
+            foreach (var semaphore in PresentSemaphores) semaphore?.Dispose();
+            _functions.vkDestroySwapchainKHR.Invoke(_device.VkDevice, Handle, null);
+            _surface.ReleaseReference();
+        }
+
+        private bool NeedsMarker => _presentFences.Length == 0 && Array.IndexOf(_isPresented, true) >= 0;
+
+        // It is tried again at each call until it succeeds
+        private bool TrySubmitMarker()
+        {
+            if (_lastSubmission == 0 && NeedsMarker) _lastSubmission = _device.TrySubmitMarker();
+            return _lastSubmission != 0 || !NeedsMarker;
         }
     }
 

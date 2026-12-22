@@ -70,6 +70,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// Ends the recording: it can now be submitted. When it fails, the recording is lost, and another one can begin.
     /// </summary>
     /// <exception cref="GraphicsException">No recording has begun, or the driver failed.</exception>
+    /// <exception cref="ObjectDisposedException">An image of a <see cref="SurfaceSwapchain"/> was destroyed since its use: the swapchain is resized or disposed.</exception>
     public void End()
     {
         EnsureRecording();

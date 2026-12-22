@@ -185,7 +185,7 @@ timeline.Wait(2, Timeout.InfiniteTimeSpan);
 A frame is an `Acquire`, one submission that renders to the framebuffer of the swapchain, and a `Present`:
 
 ```csharp
-using var swapchain = device.CreateSwapchain(new SwapchainDescription(SwapchainSource.CreateWin32(hwnd, 0), width, height, PixelFormat.D32_Float_S8_UInt, true));
+using var swapchain = device.CreateSwapchain(new SwapchainDescription(SwapchainSource.CreateWin32(hwnd, NativeLibrary.GetMainProgramHandle()), width, height, PixelFormat.D32_Float_S8_UInt, true));
 
 while (isRunning)
 {
@@ -207,6 +207,8 @@ while (isRunning)
 
 - `Framebuffer` is another one after each `Acquire`: read it for each frame. Pipelines are created with `OutputDescription`.
 - `State` says where the swapchain is. It is `NeedsResize` when it has no image, for example while the window is minimized (the size is 0).
+- Dispose the swapchain before the window. The disposal waits for the last frames and frees the window, even when command buffers have used the images. After a failure or a lost device, dispose the device too before the window.
+- On Windows, call the swapchain from the thread of the window. The driver can send messages to the window during these calls, which never end if this thread waits for the one that makes them.
 - `SwapchainSource` creates the surface of a Win32, Xlib or Wayland window. `CreateHeadless` gives a surface that nothing shows, for tests.
 
 The device needs `GraphicsFeatures.Presentation` for these surfaces, which is enabled when the system has it. A swapchain written outside of the library does not need it.

@@ -36,8 +36,7 @@ public sealed unsafe partial class GraphicsDevice
     // shared semaphore, and only the caller knows if it has submitted the signal.
     private readonly List<(GraphicsSemaphore Semaphore, ulong Value, ulong Submission)> _unresolvedWaits = new();
 
-    // What the window system may still use: it is destroyed later, or with the device when nothing says that it is not used any more
-    private readonly List<IDeferredDisposal> _deferred = new();
+    // What is destroyed with the device, because nothing says that it is not used any more
     private readonly List<IDisposable> _abandoned = new();
     private VkCommandBufferSubmitInfo[] _commandBufferInfos = new VkCommandBufferSubmitInfo[16];
     private VkSemaphoreSubmitInfo[] _semaphoreInfos = new VkSemaphoreSubmitInfo[8];
@@ -149,11 +148,7 @@ public sealed unsafe partial class GraphicsDevice
     /// Releases what the completed submissions used. Each submission does it: a call is useful only when nothing is submitted for some time.
     /// </summary>
     /// <exception cref="GraphicsDeviceLostException">The device is lost.</exception>
-    public void Refresh()
-    {
-        ReleaseCompleted(GetCompletedValue());
-        DisposeDeferred();
-    }
+    public void Refresh() => ReleaseCompleted(GetCompletedValue());
 
     internal void ThrowIfLost()
     {
@@ -520,9 +515,9 @@ public sealed unsafe partial class GraphicsDevice
     }
 
     /// <summary>
-    /// Checks a value of <see cref="TrySubmitMarker"/>, without an exception when the device is lost.
+    /// Checks whether the queue has executed a submission. It is <c>false</c>, without an exception, when the device is lost.
     /// </summary>
-    internal bool IsMarkerCompleted(ulong value)
+    internal bool IsExecuted(ulong value)
     {
         if (value <= Volatile.Read(ref _completedValue)) return true;
         return !_isLost && IsSuccess(vkGetSemaphoreCounterValue(VkDevice, _timeline, out var completed)) && value <= completed;
@@ -535,29 +530,6 @@ public sealed unsafe partial class GraphicsDevice
     {
         if (result == VK_ERROR_DEVICE_LOST) _isLost = true;
         return result == VK_SUCCESS;
-    }
-
-    /// <summary>
-    /// Disposes an object as soon as it can be: at one of the next submissions or calls to <see cref="Refresh"/>, or with the device.
-    /// </summary>
-    internal void DisposeLater(IDeferredDisposal resource)
-    {
-        lock (_queueLock) _deferred.Add(resource);
-    }
-
-    private void DisposeDeferred()
-    {
-        IDeferredDisposal[] resources;
-        lock (_queueLock)
-        {
-            if (_deferred.Count == 0) return;
-            resources = _deferred.ToArray();
-            _deferred.Clear();
-        }
-        foreach (var resource in resources)
-        {
-            if (!resource.TryDispose()) DisposeLater(resource);
-        }
     }
 
     /// <summary>
@@ -633,7 +605,6 @@ public sealed unsafe partial class GraphicsDevice
     private void DestroySubmissions()
     {
         ReleaseCompleted(ulong.MaxValue);
-        DisposeDeferred();
         foreach (var resource in _abandoned) resource.Dispose();
 
         // What was updated and never submitted

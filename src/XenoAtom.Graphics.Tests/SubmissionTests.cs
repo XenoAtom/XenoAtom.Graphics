@@ -621,14 +621,14 @@ public class SubmissionTests : GraphicsDeviceTestBase
         GD.Submit(new SubmitDescription { WaitSemaphores = [new(gate, 1)] });
         var marker = GD.TrySubmitMarker();
         Assert.AreNotEqual(0ul, marker);
-        Assert.IsFalse(GD.IsMarkerCompleted(marker));
+        Assert.IsFalse(GD.IsExecuted(marker));
         var wait = Task.Run(() => GD.Wait(marker, ulong.MaxValue));
         Assert.IsFalse(wait.Wait(50));
         var signal = Task.Run(() => gate.Signal(1));
         Assert.IsTrue(signal.Wait(TimeSpan.FromSeconds(10)));
         Assert.IsTrue(wait.Wait(TimeSpan.FromSeconds(10)));
         Assert.IsTrue(wait.Result);
-        Assert.IsTrue(GD.IsMarkerCompleted(marker));
+        Assert.IsTrue(GD.IsExecuted(marker));
         GD.WaitForIdle();
     }
 
