@@ -45,7 +45,10 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     {
         public PayloadKind Payload;
 
-        // The last submission that signals the semaphore, or 0 when the signal comes from the outside
+        // The signal is the one of an imported sync file, and not of the semaphore itself
+        public bool IsTemporary;
+
+        // The last submission that signals the semaphore, or 0 when the signal comes from the outside or is consumed
         public ulong SignalSubmission;
 
         // The last submission that uses the semaphore
@@ -69,7 +72,7 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     private int _hostWaitCount;
 
     // The values that the pending submissions will set in a timeline semaphore, in increasing order. It can also contain values that are already reached.
-    private readonly List<ulong> _pendingSignals = new();
+    private readonly List<(ulong Value, ulong Submission)> _pendingSignals = new();
 
     // The values of a timeline semaphore that submissions wait for, in the order of the submissions. It can also contain submissions that are already completed.
     private readonly List<(ulong Value, ulong Submission)> _pendingWaits = new();
@@ -140,7 +143,11 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     /// Sets the value of a timeline semaphore from the CPU.
     /// </summary>
     /// <param name="value">The new value, above the current one and below the ones that the pending submissions will set.</param>
-    /// <exception cref="InvalidOperationException">The semaphore is a binary one.</exception>
+    /// <remarks>
+    /// When a pending submission will set a higher value, something must keep it after this signal: this submission or an earlier one waits for a value, of this semaphore or of another one,
+    /// that the CPU has not set yet. If it waits for a semaphore shared by an opaque handle, be sure that the other side does not signal it before the end of this call.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The semaphore is a binary one, or a pending submission can set a higher value at any time.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The value is not above the current one, not below the ones of the pending submissions, or too far from the current one.</exception>
     /// <exception cref="GraphicsException">The driver failed.</exception>
     /// <exception cref="ObjectDisposedException">The semaphore is disposed.</exception>
@@ -154,7 +161,11 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
             {
                 var current = GetCurrentValue();
                 RemoveReachedSignals(current);
-                if (value <= current || (_pendingSignals.Count > 0 && value >= _pendingSignals[0])) ThrowInvalidValue(value);
+                if (value <= current || (_pendingSignals.Count > 0 && value >= _pendingSignals[0].Value)) ThrowInvalidValue(value);
+                if (_pendingSignals.Count > 0 && !Device.HasUnresolvedWait(_pendingSignals[0].Submission, includesShared: true))
+                {
+                    throw new InvalidOperationException("The CPU cannot signal a value while a pending submission, which waits for nothing that the CPU does, can set a higher one at any time.");
+                }
                 ThrowIfTooFar(value, current);
                 var info = new VkSemaphoreSignalInfo { semaphore = VkSemaphore, value = value };
                 Device.CheckDeviceResult(vkSignalSemaphore(Device.VkDevice, info), "Unable to signal a semaphore.");
@@ -212,7 +223,7 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     /// <para>An opaque handle is the semaphore itself: it is exported once, and the values or the signals are then shared.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">
-    /// The semaphore was not created to be exported or is itself imported, no submission signals it (sync file), the submission waits for a timeline value that nothing has submitted yet
+    /// The semaphore was not created to be exported or is itself imported, a sync file is imported in it, a thread waits for it, no submission signals it (sync file), the submission waits for a timeline value that nothing has submitted yet
     /// (sync file, see <see cref="GraphicsDevice.Submit(in SubmitDescription)"/>), or the export of its Windows handle was already tried.
     /// </exception>
     /// <exception cref="GraphicsException">The driver failed. A semaphore whose sync file cannot be exported can then only be disposed.</exception>
@@ -237,12 +248,13 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     private nint ExportHandle(ExternalSemaphoreHandleType exportType)
     {
         // The driver may not be able to export the handle type of the import in another one
-        if (_isImported) throw new InvalidOperationException("An imported semaphore cannot be exported.");
+        if (_isImported || _state.IsTemporary) throw new InvalidOperationException("An imported semaphore cannot be exported.");
+        if (_hostWaitCount != 0) throw new InvalidOperationException("A thread waits for the semaphore.");
         if (exportType == ExternalSemaphoreHandleType.SyncFd)
         {
             ThrowIfFaulted();
             if (_state.Payload != PayloadKind.Signaled || _state.SignalSubmission == 0) throw new InvalidOperationException("A sync file can be exported only after the submission that signals the semaphore.");
-            if (Device.HasUnresolvedWait(_state.SignalSubmission))
+            if (Device.HasUnresolvedWait(_state.SignalSubmission, includesShared: false))
             {
                 throw new InvalidOperationException("A sync file cannot be exported while its submission, or an earlier one, waits for a timeline value that nothing has submitted yet.");
             }
@@ -332,6 +344,7 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
                 if (isSyncFile)
                 {
                     _state.Payload = PayloadKind.Signaled;
+                    _state.IsTemporary = true;
                     _state.SignalSubmission = 0;
                 }
                 else
@@ -355,7 +368,7 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     /// </summary>
     /// <param name="submission">The number of the submission.</param>
     /// <param name="value">The value of a timeline semaphore. A value that is already passed is replaced by the current one, because Vulkan limits the distance between them.</param>
-    /// <param name="isResolved">False when nothing that is submitted will end the wait: the CPU has to do it.</param>
+    /// <param name="isResolved">False when nothing submitted by this device will end the wait: the CPU has to do it, or the other side of a shared semaphore.</param>
     internal SubmissionState PrepareWait(ulong submission, ref ulong value, out bool isResolved)
     {
         ThrowIfDisposed();
@@ -367,8 +380,7 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
             value = Math.Max(value, current);
             ThrowIfTooFar(value, current);
 
-            // The outside can have submitted the signal of a shared one: only the caller knows it
-            isResolved = value <= Math.Max(current, _state.LastSignalValue) || _state.Payload == PayloadKind.Shared;
+            isResolved = value <= Math.Max(current, _state.LastSignalValue);
             _pendingWaits.Add((value, submission));
             _state.LastWaitValue = Math.Max(_state.LastWaitValue, value);
         }
@@ -377,11 +389,10 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
             ThrowIfFaulted();
             if (_state.Payload == PayloadKind.Unsignaled) throw new GraphicsException("A submission cannot wait for a binary semaphore that nothing signals.");
             if (_state.LastWaitSubmission == submission) throw new GraphicsException("A submission cannot wait twice for a binary semaphore.");
-            if (_state.Payload == PayloadKind.Signaled)
-            {
-                ThrowIfSignalIsBlocked();
-                _state.Payload = PayloadKind.Unsignaled;
-            }
+            ThrowIfSignalIsBlocked();
+            if (_state.Payload == PayloadKind.Signaled) _state.Payload = PayloadKind.Unsignaled;
+            _state.IsTemporary = false;
+            _state.SignalSubmission = 0;
         }
         _state.LastWaitSubmission = submission;
         _state.LastSubmission = submission;
@@ -403,7 +414,7 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
             if (value <= current || value <= _state.LastSignalValue || value <= _state.LastWaitValue) ThrowInvalidValue(value);
             ThrowIfTooFar(value, current);
             RemoveReachedSignals(current);
-            _pendingSignals.Add(value);
+            _pendingSignals.Add((value, submission));
             _state.LastSignalValue = value;
         }
         else
@@ -432,7 +443,7 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     /// </summary>
     internal void ThrowIfSignalIsBlocked()
     {
-        if (Device.HasUnresolvedWait(_state.SignalSubmission))
+        if (Device.HasUnresolvedWait(_state.SignalSubmission, includesShared: false))
         {
             throw new GraphicsException("A binary semaphore cannot be used while the submission that signals it, or an earlier one, waits for a timeline value that nothing has submitted yet.");
         }
@@ -450,7 +461,7 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     private void RemoveReachedSignals(ulong current)
     {
         var count = 0;
-        while (count < _pendingSignals.Count && _pendingSignals[count] <= current) count++;
+        while (count < _pendingSignals.Count && _pendingSignals[count].Value <= current) count++;
         _pendingSignals.RemoveRange(0, count);
     }
 
@@ -458,7 +469,7 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     {
         // The distance counts from the values that the pending submissions wait for and signal too
         var lowest = current;
-        var highest = _pendingSignals.Count == 0 ? current : Math.Max(current, _pendingSignals[^1]);
+        var highest = _pendingSignals.Count == 0 ? current : Math.Max(current, _pendingSignals[^1].Value);
         var completedCount = 0;
         while (completedCount < _pendingWaits.Count && Device.IsCompleted(_pendingWaits[completedCount].Submission)) completedCount++;
         _pendingWaits.RemoveRange(0, completedCount);
@@ -497,6 +508,11 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
             lock (Device.QueueLock) return Kind == SemaphoreKind.Binary && _state.Payload is PayloadKind.Unsignaled or PayloadKind.Faulted;
         }
     }
+
+    /// <summary>
+    /// True when an opaque handle shares the semaphore. The caller has the lock of the queue.
+    /// </summary>
+    internal bool IsShared => _state.Payload == PayloadKind.Shared;
 
     /// <summary>
     /// The count of threads that wait for the semaphore, for the tests.

@@ -384,6 +384,67 @@ public class SemaphoreTests : GraphicsDeviceTestBase
         Assert.Throws<InvalidOperationException>(() => semaphore.ExportHandle());
     }
 
+    [TestMethod]
+    public void Timeline_CpuCannotRaceWithThePendingSignal()
+    {
+        var gate = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
+        for (var i = 0; i < 20; i++)
+        {
+            // The wait that follows does not hold the signal. The GPU has executed it or not when the CPU signals.
+            using var semaphore = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
+            GD.Submit(new SubmitDescription { SignalSemaphores = [new(semaphore, 5)] });
+            GD.Submit(new SubmitDescription { WaitSemaphores = [new(gate, (ulong)i + 1)] });
+            try
+            {
+                semaphore.Signal(4);
+                Assert.Fail("The signal must be refused.");
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or ArgumentOutOfRangeException)
+            {
+            }
+            gate.Signal((ulong)i + 1);
+        }
+        GD.WaitForIdle();
+    }
+
+    [TestMethod]
+    public void SharedBinary_WaitIsRefusedUntilTheCpuSignals()
+    {
+        RequireExport(SemaphoreKind.Binary, OpaqueType);
+        var gate = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
+        var binary = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Binary) { ExportType = OpaqueType });
+        NativeHandle.Close(binary.ExportHandle());
+        GD.Submit(new SubmitDescription { WaitSemaphores = [new(gate, 1)], SignalSemaphores = [binary] });
+        Assert.Throws<GraphicsException>(() => GD.Submit(new SubmitDescription { WaitSemaphores = [binary] }));
+        gate.Signal(1);
+        Assert.IsTrue(GD.Submit(new SubmitDescription { WaitSemaphores = [binary] }).Wait(LongTime));
+    }
+
+    [TestMethod]
+    public void ExportHandle_IsRefusedWhileAThreadWaits()
+    {
+        RequireExport(SemaphoreKind.Timeline, OpaqueType);
+        var semaphore = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline) { ExportType = OpaqueType });
+        var wait = Task.Run(() => semaphore.Wait(1, LongTime));
+        Assert.IsTrue(SpinWait.SpinUntil(() => semaphore.HostWaitCount == 1, LongTime));
+        Assert.Throws<InvalidOperationException>(() => semaphore.ExportHandle());
+        semaphore.Signal(1);
+        Assert.IsTrue(wait.Result);
+        NativeHandle.Close(semaphore.ExportHandle());
+    }
+
+    [TestMethod]
+    public void OpaqueHandle_IsNotExportedWithAnImportedSyncFile()
+    {
+        RequireExport(SemaphoreKind.Binary, OpaqueType);
+        RequireExport(SemaphoreKind.Binary, ExternalSemaphoreHandleType.SyncFd);
+        var semaphore = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Binary) { ExportType = OpaqueType });
+        semaphore.ImportHandle(ExternalSemaphoreHandleType.SyncFd, -1);
+        Assert.Throws<InvalidOperationException>(() => semaphore.ExportHandle());
+        GD.Submit(new SubmitDescription { WaitSemaphores = [semaphore] }).Wait();
+        NativeHandle.Close(semaphore.ExportHandle());
+    }
+
     private void RequireExport(SemaphoreKind kind, ExternalSemaphoreHandleType handleType)
     {
         if (!GD.Adapter.GetExternalSemaphoreProperties(kind, handleType).IsExportable) Assert.Inconclusive($"{handleType} is not supported by the adapter.");

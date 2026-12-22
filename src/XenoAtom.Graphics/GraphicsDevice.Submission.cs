@@ -32,7 +32,8 @@ public sealed unsafe partial class GraphicsDevice
     // What a submission needs, reused by the next one. It is protected by the lock of the queue.
     private readonly List<(GraphicsSemaphore Semaphore, GraphicsSemaphore.SubmissionState OldState)> _changedSemaphores = new();
 
-    // The pending waits for a timeline value that only the CPU can set: no signal was submitted before them, and one that is submitted after them would wait for them
+    // The pending waits for a timeline value that this device has not submitted: only the CPU can set it, because a signal submitted later would wait for them. Or the other side of a
+    // shared semaphore, and only the caller knows if it has submitted the signal.
     private readonly List<(GraphicsSemaphore Semaphore, ulong Value, ulong Submission)> _unresolvedWaits = new();
 
     // What is still used after a wait that failed: it is destroyed with the device
@@ -473,12 +474,14 @@ public sealed unsafe partial class GraphicsDevice
     /// <summary>
     /// Says whether a submission, or an earlier one, waits for a timeline value that nothing has submitted yet. The caller has the lock of the queue.
     /// </summary>
-    internal bool HasUnresolvedWait(ulong submission)
+    /// <param name="submission">The number of the submission.</param>
+    /// <param name="includesShared">True to also have the waits for a semaphore shared by an opaque handle, whose signal can be submitted by the other side.</param>
+    internal bool HasUnresolvedWait(ulong submission, bool includesShared)
     {
         // The list does not change here: a submission that fails removes what it has added at the end
         foreach (var wait in _unresolvedWaits)
         {
-            if (wait.Submission <= submission && !IsResolved(wait)) return true;
+            if (wait.Submission <= submission && (includesShared || !wait.Semaphore.IsShared) && !IsResolved(wait)) return true;
         }
         return false;
     }
