@@ -118,8 +118,6 @@ internal sealed class VkMemoryPool : IMemoryChunkAllocator, IDisposable
     {
         lock (_lock)
         {
-            // An empty chunk is still in the allocator only if an allocation failed for lack of managed memory
-            _allocator.ReleaseEmptyChunks();
             if (_emptyBlock is null) return;
             FreeBlock(_emptyBlock);
             _emptyBlock = null;
