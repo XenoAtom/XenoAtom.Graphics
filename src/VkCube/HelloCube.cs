@@ -19,7 +19,7 @@ public class HelloCube
     private readonly Window _window;
     private readonly GraphicsManager _graphicsManager;
     private readonly GraphicsDevice _graphicsDevice;
-    private readonly SurfaceSwapchain _swapChain;
+    private SurfaceSwapchain _swapChain;
     private readonly CommandBuffer _commandBuffer;
     private readonly DeviceBuffer _vertexBuffer;
     private readonly XenoAtom.Graphics.Shader _vertexShader;
@@ -39,8 +39,7 @@ public class HelloCube
         _graphicsDevice = adapter.CreateDevice(new GraphicsDeviceOptions());
 
         _windowClientSize = _window.Dpi.LogicalToPixel(_window.ClientSize);
-        var swapchainDesc = new SwapchainDescription(SwapchainSource.CreateWin32(_window.Handle, NativeLibrary.GetMainProgramHandle()), (uint)_windowClientSize.Width, (uint)_windowClientSize.Height, PixelFormat.D32_Float_S8_UInt, true);
-        _swapChain = _graphicsDevice.CreateSwapchain(swapchainDesc);
+        _swapChain = CreateSwapchain();
 
         // The same command buffer records each frame, also while the GPU executes the frames before
         _commandBuffer = _graphicsDevice.CreateCommandBuffer();
@@ -106,12 +105,34 @@ public class HelloCube
         }
 
         // A frame begins with an image of the swapchain...
-        if (_swapChain.Acquire() is not (SwapchainStatus.Success or SwapchainStatus.Suboptimal))
+        var status = _swapChain.Acquire();
+        if (status is SwapchainStatus.Success or SwapchainStatus.Suboptimal)
         {
-            _windowClientSize = default; // Resized at the next frame
-            return;
+            Render();
+
+            // ...which is rendered by a submission, then presented
+            _graphicsDevice.Submit(_commandBuffer, _swapChain);
+            status = _swapChain.Present();
         }
 
+        switch (status)
+        {
+            case SwapchainStatus.Suboptimal:
+            case SwapchainStatus.OutOfDate:
+                _windowClientSize = default; // Resized at the next frame
+                break;
+            case SwapchainStatus.SurfaceLost:
+                _swapChain.Dispose();
+                _swapChain = CreateSwapchain();
+                break;
+        }
+    }
+
+    private SurfaceSwapchain CreateSwapchain()
+        => _graphicsDevice.CreateSwapchain(new SwapchainDescription(SwapchainSource.CreateWin32(_window.Handle, NativeLibrary.GetMainProgramHandle()), (uint)_windowClientSize.Width, (uint)_windowClientSize.Height, PixelFormat.D32_Float_S8_UInt, true));
+
+    private void Render()
+    {
         // Update the cube's model matrix (rotation)
         float time = (float)_time.ElapsedMilliseconds / 1000f;
         Matrix4x4 model = Matrix4x4.CreateRotationY(time) * Matrix4x4.CreateRotationX(time * 0.5f);
@@ -130,10 +151,6 @@ public class HelloCube
         cb.SetVertexBuffer(0, _vertexBuffer);
         cb.Draw((uint)Vertices.Length);
         cb.End();
-
-        // ...which is rendered by a submission, then presented
-        _graphicsDevice.Submit(cb, _swapChain);
-        if (_swapChain.Present() == SwapchainStatus.OutOfDate) _windowClientSize = default;
     }
     
     public void Dispose()
