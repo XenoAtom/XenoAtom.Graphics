@@ -1,13 +1,19 @@
-using System.Diagnostics;
+using System;
 
 namespace XenoAtom.Graphics
 {
     internal static class ValidationHelpers
     {
-        internal static void ValidateResourceSet(GraphicsDevice gd, in ResourceSetDescription description)
+        /// <summary>
+        /// Checks that resources match a layout.
+        /// </summary>
+        /// <param name="gd">The device.</param>
+        /// <param name="layout">The layout.</param>
+        /// <param name="resources">The resources.</param>
+        /// <param name="generation">The recording that uses the resources, or 0 for a <see cref="ResourceSet"/>.</param>
+        internal static void ValidateResources(GraphicsDevice gd, ResourceLayout layout, ReadOnlySpan<BindableResource> resources, ulong generation)
         {
-            ResourceLayoutElementDescription[] elements = description.Layout.Elements;
-            BindableResource[] resources = description.BoundResources;
+            ResourceLayoutElementDescription[] elements = layout.Elements;
 
             if (elements.Length != resources.Length)
             {
@@ -15,20 +21,20 @@ namespace XenoAtom.Graphics
                     $"The number of resources specified ({resources.Length}) must be equal to the number of resources in the {nameof(ResourceLayout)} ({elements.Length}).");
             }
 
-            for (uint i = 0; i < elements.Length; i++)
+            for (int i = 0; i < elements.Length; i++)
             {
-                ValidateResourceKind(elements[i].Kind, resources[i], i);
-            }
+                ref readonly var element = ref elements[i];
+                ref readonly var range = ref resources[i];
+                ValidateResourceKind(element.Kind, range, (uint)i);
+                if (range.Generation != 0 && range.Generation != generation)
+                {
+                    throw new GraphicsException($"The {nameof(TransientBufferRange)} in slot {i} can be used only by the recording that allocated it, and not in a {nameof(ResourceSet)}.");
+                }
 
-            for (int i = 0; i < description.Layout.Elements.Length; i++)
-            {
-                ResourceLayoutElementDescription element = description.Layout.Elements[i];
                 if (element.Kind == ResourceKind.UniformBuffer
                     || element.Kind == ResourceKind.StructuredBufferReadOnly
                     || element.Kind == ResourceKind.StructuredBufferReadWrite)
                 {
-                    BindableResource range = description.BoundResources[i];
-
                     uint alignment = element.Kind == ResourceKind.UniformBuffer
                        ? gd.UniformBufferMinOffsetAlignment
                        : gd.StructuredBufferMinOffsetAlignment;

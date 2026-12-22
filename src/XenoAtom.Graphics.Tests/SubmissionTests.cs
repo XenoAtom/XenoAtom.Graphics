@@ -340,6 +340,151 @@ public class SubmissionTests : GraphicsDeviceTestBase
         CollectionAssert.AreEqual(new uint[] { 106, 105, 104, 103, 102, 101 }, Read(destination)[..SourceCount]);
     }
 
+    private (Pipeline Pipeline, ResourceLayout Layout) CreateFillPipeline(ResourceLayoutElementOptions options = ResourceLayoutElementOptions.None)
+    {
+        var layout = GD.CreateResourceLayout(new ResourceLayoutDescription(
+            new ResourceLayoutElementDescription("CopySrc", ResourceKind.StructuredBufferReadOnly, ShaderStages.Compute, options),
+            new ResourceLayoutElementDescription("CopyDst", ResourceKind.StructuredBufferReadWrite, ShaderStages.Compute, options)));
+        return (GD.CreateComputePipeline(new ComputePipelineDescription(TestShaders.LoadCompute(GD, "FillBuffer"), layout)), layout);
+    }
+
+    [TestMethod]
+    [DataRow(ResourceLayoutElementOptions.None)]
+    [DataRow(ResourceLayoutElementOptions.DynamicBinding)]
+    public void TransientResources_AreReadByDispatches(ResourceLayoutElementOptions options)
+    {
+        var (pipeline, _) = CreateFillPipeline(options);
+        var destinations = Enumerable.Range(0, 600).Select(_ => CreateStorage()).ToArray();
+        using var cb = GD.CreateCommandBuffer();
+
+        // More sets than a descriptor pool has, and a second frame that reuses the pools
+        for (var frame = 0u; frame < 2; frame++)
+        {
+            cb.Begin();
+            cb.SetPipeline(pipeline);
+            for (var i = 0u; i < destinations.Length; i++)
+            {
+                var source = cb.AllocateTransient(ValueCount * sizeof(uint), out var data);
+                System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(data).Fill(frame * 1000 + i);
+                cb.SetComputeResources(0, source, destinations[i]);
+                cb.Dispatch(ValueCount, 1, 1);
+            }
+            cb.End();
+            GD.Submit(cb).Wait();
+            AssertAll(frame * 1000, destinations[0]);
+            AssertAll(frame * 1000 + 599, destinations[599]);
+        }
+    }
+
+    [TestMethod]
+    public void TransientResources_AreTracked()
+    {
+        // The second dispatch reads what the first one writes, and the texture is released before the submission
+        var (pipeline, _) = CreateFillPipeline();
+        var middle = CreateStorage();
+        var destination = CreateStorage();
+        using var cb = GD.CreateCommandBuffer();
+        cb.Begin();
+        cb.SetPipeline(pipeline);
+        cb.SetComputeResources(0, cb.WriteTransient<uint>(Enumerable.Repeat(42u, ValueCount).ToArray()), middle);
+        cb.Dispatch(ValueCount, 1, 1);
+        cb.SetComputeResources(0, middle, destination);
+        middle.Dispose();
+        cb.Dispatch(ValueCount, 1, 1);
+        cb.End();
+        GD.Submit(cb);
+        AssertAll(42, destination);
+    }
+
+    [TestMethod]
+    public void TransientRange_CannotLeaveItsRecording()
+    {
+        var (pipeline, layout) = CreateFillPipeline();
+        var destination = CreateStorage();
+        using var cb = GD.CreateCommandBuffer();
+        using var other = GD.CreateCommandBuffer();
+        cb.Begin();
+        other.Begin();
+        var range = cb.WriteTransient(1u);
+        Assert.AreEqual(4u, range.SizeInBytes);
+        cb.SetVertexBuffer(0, range);
+        cb.SetIndexBuffer(range, IndexFormat.UInt16);
+        Assert.Throws<GraphicsException>(() => other.SetVertexBuffer(0, range));
+        Assert.Throws<GraphicsException>(() => other.SetIndexBuffer(range, IndexFormat.UInt16));
+        other.SetPipeline(pipeline);
+        Assert.Throws<GraphicsException>(() => other.SetComputeResources(0, range, destination));
+        Assert.Throws<GraphicsException>(() => GD.CreateResourceSet(new ResourceSetDescription(layout, range, destination)));
+        Assert.Throws<GraphicsException>(() => cb.SetVertexBuffer(0, default(TransientBufferRange)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => cb.AllocateTransient(0, out _));
+        other.End();
+        cb.End();
+
+        // The same memory may be used again, but not with the old range
+        cb.Begin();
+        Assert.Throws<GraphicsException>(() => cb.SetVertexBuffer(0, range));
+        cb.End();
+        Assert.Throws<GraphicsException>(() => cb.WriteTransient(1u));
+    }
+
+    [TestMethod]
+    public void TransientVertices_AndBindings_AreDrawn()
+    {
+        var image = GD.CreateTexture(TextureDescription.Texture2D(1, 1, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Sampled));
+        GD.UpdateTexture(image, new[] { RgbaByte.Green }, 0, 0, 0, 1, 1, 1, 0, 0);
+        var target = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget));
+        var framebuffer = GD.CreateFramebuffer(new FramebufferDescription(null, target));
+        var layout = GD.CreateResourceLayout(new ResourceLayoutDescription(
+            new ResourceLayoutElementDescription("Tex", ResourceKind.TextureReadOnly, ShaderStages.Fragment),
+            new ResourceLayoutElementDescription("Smp", ResourceKind.Sampler, ShaderStages.Fragment)));
+        var pipeline = GD.CreateGraphicsPipeline(new GraphicsPipelineDescription(
+            BlendStateDescription.SingleOverrideBlend, DepthStencilStateDescription.Disabled, RasterizerStateDescription.CullNone, PrimitiveTopology.TriangleList,
+            new ShaderSetDescription([], TestShaders.LoadVertexFragment(GD, "FullScreenTriSampleTexture2D")), layout, framebuffer.OutputDescription));
+
+        using var cb = GD.CreateCommandBuffer();
+        cb.Begin();
+        cb.SetFramebuffer(framebuffer);
+        cb.ClearColorTarget(0, RgbaFloat.Black);
+        cb.SetPipeline(pipeline);
+        cb.SetGraphicsResources(0, image, GD.PointSampler);
+        cb.SetIndexBuffer(cb.WriteTransient<ushort>([0, 1, 2]), IndexFormat.UInt16);
+        image.Dispose();
+        cb.DrawIndexed(3);
+        cb.End();
+        GD.Submit(cb);
+
+        var readback = GetReadback(target);
+        Assert.AreEqual(RgbaByte.Green, GD.Map<RgbaByte>(readback, MapMode.Read)[2, 2]);
+        GD.Unmap(readback);
+    }
+
+    [TestMethod]
+    public void TransientData_DoesNotAllocate()
+    {
+        var (pipeline, _) = CreateFillPipeline();
+        var destination = CreateStorage();
+        using var cb = GD.CreateCommandBuffer();
+
+        void Frame()
+        {
+            cb.Begin();
+            cb.SetPipeline(pipeline);
+            for (var i = 0; i < 10; i++)
+            {
+                var source = cb.AllocateTransient(ValueCount * sizeof(uint), out var data);
+                data.Clear();
+                cb.SetComputeResources(0, source, destination);
+                cb.Dispatch(ValueCount, 1, 1);
+            }
+            cb.End();
+            GD.Submit(cb).Wait();
+        }
+
+        for (var i = 0; i < 100; i++) Frame();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 100; i++) Frame();
+        Assert.AreEqual(0, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
     [TestMethod]
     [DataRow(true)]
     [DataRow(false)]

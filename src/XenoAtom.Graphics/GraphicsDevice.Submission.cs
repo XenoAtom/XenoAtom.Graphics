@@ -34,6 +34,7 @@ public sealed unsafe partial class GraphicsDevice
 
     private readonly Lock _recordingLock = new();
     private readonly Stack<CommandRecording> _recordings = new();
+    private ulong _generation;
 
     /// <summary>
     /// Submits a command buffer to the GPU, after the updates made by this device until now.
@@ -135,6 +136,8 @@ public sealed unsafe partial class GraphicsDevice
         recording.Begin(flags);
         return recording;
     }
+
+    internal ulong GetNextGeneration() => Interlocked.Increment(ref _generation);
 
     internal void ReturnRecording(CommandRecording recording)
     {

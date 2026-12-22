@@ -20,7 +20,20 @@ public sealed unsafe partial class CommandBuffer
         public readonly VkPipelineBindPoint Kind = kind;
         public Pipeline? Pipeline;
         public bool IsPipelineDirty;
-        public SetSlot[] Slots = new SetSlot[4];
+        public SetSlot[] Slots = CreateSlots(4);
+
+        public void EnsureSlots(int count)
+        {
+            if (Slots.Length >= count) return;
+            Slots = [.. Slots, .. CreateSlots(count - Slots.Length)];
+        }
+
+        private static SetSlot[] CreateSlots(int count)
+        {
+            var slots = new SetSlot[count];
+            for (var i = 0; i < count; i++) slots[i].TransientUses = [];
+            return slots;
+        }
 
         public void Clear()
         {
@@ -28,20 +41,46 @@ public sealed unsafe partial class CommandBuffer
             IsPipelineDirty = false;
             foreach (ref var slot in Slots.AsSpan())
             {
-                slot.Set = null;
-                slot.IsDirty = false;
+                slot.Unbind();
+                Array.Clear(slot.TransientUses);
             }
         }
     }
 
     private struct SetSlot
     {
+        // What is bound, or null
+        public ResourceLayout? Layout;
+        public VkDescriptorSet DescriptorSet;
+        public ResourceUses Uses;
+
+        // The set, when it is not a transient one
         public ResourceSet? Set;
         public uint[]? DynamicOffsets;
         public bool IsDirty;
 
         // The version of the resources for which the reads of the set need no barrier
         public uint CheckedVersion;
+
+        // Reused by the transient resources of the slot
+        public ResourceUse[] TransientUses;
+
+        public void Bind(ResourceLayout layout, VkDescriptorSet descriptorSet, in ResourceUses uses, ResourceSet? set)
+        {
+            Layout = layout;
+            DescriptorSet = descriptorSet;
+            Uses = uses;
+            Set = set;
+            CheckedVersion = 0;
+        }
+
+        public void Unbind()
+        {
+            Layout = null;
+            Uses = default;
+            Set = null;
+            IsDirty = false;
+        }
     }
 
     private struct VertexBufferSlot
@@ -150,36 +189,30 @@ public sealed unsafe partial class CommandBuffer
 
         // Vulkan keeps the sets until the first layout that differs, or none when the push constants differ. After it, they must be bound again.
         var layouts = pipeline.ResourceLayouts;
-        if (point.Slots.Length < layouts.Length) Array.Resize(ref point.Slots, layouts.Length);
+        point.EnsureSlots(layouts.Length);
         var isDisturbed = previous is null || !previous.PushConstantRanges.AsSpan().SequenceEqual(pipeline.PushConstantRanges);
         for (var i = 0; i < point.Slots.Length; i++)
         {
             ref var slot = ref point.Slots[i];
             var layout = i < layouts.Length ? layouts[i] : null;
             isDisturbed = isDisturbed || layout is null || i >= previous!.ResourceLayouts.Length || !layout.IsCompatibleWith(previous.ResourceLayouts[i]);
-            if (!isDisturbed || slot.Set is null) continue;
+            if (!isDisturbed || slot.Layout is null) continue;
 
-            if (layout is not null && layout.IsCompatibleWith(slot.Set.Layout))
+            if (layout is not null && layout.IsCompatibleWith(slot.Layout))
             {
                 slot.IsDirty = true;
             }
             else
             {
-                slot.Set = null;
+                slot.Unbind();
             }
         }
     }
 
     private void SetResourceSet(BindPoint point, uint index, ResourceSet set, ReadOnlySpan<uint> dynamicOffsets)
     {
-        var pipeline = point.Pipeline ?? throw new GraphicsException($"A {(point == _compute ? "compute" : "graphics")} Pipeline must be active before a ResourceSet can be set.");
-        if (index >= pipeline.ResourceLayouts.Length)
-        {
-            throw new GraphicsException($"Failed to bind ResourceSet to slot {index}. The active Pipeline only contains {pipeline.ResourceLayouts.Length} ResourceLayouts.");
-        }
-
         var layout = set.Layout;
-        if (!layout.IsCompatibleWith(pipeline.ResourceLayouts[index]))
+        if (!layout.IsCompatibleWith(GetExpectedLayout(point, index)))
         {
             throw new GraphicsException($"Failed to bind ResourceSet to slot {index}. Its ResourceLayout does not have the same elements as the one expected by the active Pipeline.");
         }
@@ -197,15 +230,60 @@ public sealed unsafe partial class CommandBuffer
         if (slot.Set != set)
         {
             _recording!.Resources.Retain(set);
-            slot.Set = set;
-            slot.CheckedVersion = 0;
+            slot.Bind(layout, set.VkDescriptorSet, set.Uses, set);
         }
         slot.IsDirty = true;
-        if (dynamicOffsets.Length > 0)
+        if (dynamicOffsets.Length > 0) dynamicOffsets.CopyTo(GetDynamicOffsets(ref slot, dynamicOffsets.Length));
+    }
+
+    private void SetResources(BindPoint point, uint index, ReadOnlySpan<BindableResource> resources)
+    {
+        var recording = _recording!;
+        var layout = GetExpectedLayout(point, index);
+        ValidationHelpers.ValidateResources(Device, layout, resources, recording.Generation);
+
+        recording.Resources.Retain(layout);
+        foreach (ref readonly var resource in resources) recording.Resources.Retain(resource.Resource!);
+
+        ref var slot = ref point.Slots[index];
+        if (slot.TransientUses.Length < resources.Length) slot.TransientUses = new ResourceUse[resources.Length];
+        var data = stackalloc DescriptorData[resources.Length];
+        ResourceUse.Collect(layout, resources, data, slot.TransientUses, out var readCount, out var useCount);
+
+        var descriptorSet = recording.AllocateDescriptorSet(layout);
+        layout.UpdateSet(descriptorSet, data);
+        slot.Bind(layout, descriptorSet, new ResourceUses(slot.TransientUses, readCount, useCount), null);
+        slot.IsDirty = true;
+
+        // The offsets are already in the descriptors
+        if (layout.DynamicBufferCount > 0) GetDynamicOffsets(ref slot, layout.DynamicBufferCount).Clear();
+    }
+
+    private ResourceLayout GetExpectedLayout(BindPoint point, uint index)
+    {
+        var pipeline = point.Pipeline ?? throw new GraphicsException($"A {(point == _compute ? "compute" : "graphics")} Pipeline must be active before a ResourceSet can be set.");
+        if (index >= pipeline.ResourceLayouts.Length)
         {
-            if (slot.DynamicOffsets is null || slot.DynamicOffsets.Length < dynamicOffsets.Length) slot.DynamicOffsets = new uint[dynamicOffsets.Length];
-            dynamicOffsets.CopyTo(slot.DynamicOffsets);
+            throw new GraphicsException($"Failed to bind ResourceSet to slot {index}. The active Pipeline only contains {pipeline.ResourceLayouts.Length} ResourceLayouts.");
         }
+        return pipeline.ResourceLayouts[index];
+    }
+
+    private static Span<uint> GetDynamicOffsets(ref SetSlot slot, int count)
+    {
+        if (slot.DynamicOffsets is null || slot.DynamicOffsets.Length < count) slot.DynamicOffsets = new uint[count];
+        return slot.DynamicOffsets.AsSpan(0, count);
+    }
+
+    private TransientBufferRange AllocateTransientCore(uint size, out byte* data) => _recording!.AllocateTransient(size, out data);
+
+    private DeviceBuffer GetTransientBuffer(in TransientBufferRange range)
+    {
+        if (range.Buffer is null || range.Generation != _recording!.Generation)
+        {
+            throw new GraphicsException($"A {nameof(TransientBufferRange)} can be used only by the recording that allocated it.");
+        }
+        return range.Buffer;
     }
 
     private void ValidateDynamicOffsets(ResourceSet set, ReadOnlySpan<uint> dynamicOffsets)
@@ -433,15 +511,15 @@ public sealed unsafe partial class CommandBuffer
         for (var i = 0; i < slots.Length; i++)
         {
             ref var slot = ref slots[i];
-            if (slot.Set is not { } set)
+            if (slot.Layout is null)
             {
                 if (point.Pipeline.ResourceLayouts[i].Elements.Length == 0) continue;
                 throw new GraphicsException($"The {nameof(Pipeline)} needs a {nameof(ResourceSet)} in the slot {i}.");
             }
 
-            hasWrites |= set.Writes.Length > 0;
+            hasWrites |= slot.Uses.Writes.Length > 0;
             if (slot.CheckedVersion == resources.Version) continue;
-            Use(resources, set.Reads, isDraw);
+            Use(resources, slot.Uses.Reads, isDraw);
             slot.CheckedVersion = resources.Version;
         }
 
@@ -463,7 +541,7 @@ public sealed unsafe partial class CommandBuffer
         if (!hasWrites) return;
         foreach (ref readonly var slot in slots)
         {
-            if (slot.Set is not null) Use(resources, slot.Set.Writes, isDraw);
+            if (slot.Layout is not null) Use(resources, slot.Uses.Writes, isDraw);
         }
     }
 
@@ -495,12 +573,12 @@ public sealed unsafe partial class CommandBuffer
         for (var i = 0; i < pipeline.ResourceLayouts.Length; i++)
         {
             ref var slot = ref point.Slots[i];
-            if (!slot.IsDirty || slot.Set is null) continue;
+            if (!slot.IsDirty || slot.Layout is null) continue;
 
-            var set = slot.Set.VkDescriptorSet;
+            var set = slot.DescriptorSet;
             fixed (uint* offsets = slot.DynamicOffsets)
             {
-                vkCmdBindDescriptorSets(_cb, point.Kind, pipeline.VkPipelineLayout, (uint)i, 1, &set, (uint)slot.Set.Layout.DynamicBufferCount, offsets);
+                vkCmdBindDescriptorSets(_cb, point.Kind, pipeline.VkPipelineLayout, (uint)i, 1, &set, (uint)slot.Layout.DynamicBufferCount, offsets);
             }
             slot.IsDirty = false;
         }

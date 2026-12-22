@@ -150,6 +150,30 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     }
 
     /// <summary>
+    /// Sets a vertex buffer with data of this recording.
+    /// </summary>
+    /// <param name="index">The index of the vertex layout that reads the data.</param>
+    /// <param name="range">The data.</param>
+    /// <exception cref="GraphicsException">No recording has begun, or the data belongs to another recording.</exception>
+    public void SetVertexBuffer(uint index, in TransientBufferRange range)
+    {
+        EnsureRecording();
+        SetVertexBuffer(index, GetTransientBuffer(range), range.Offset);
+    }
+
+    /// <summary>
+    /// Sets the index buffer with data of this recording.
+    /// </summary>
+    /// <param name="range">The data.</param>
+    /// <param name="format">The format of the indices.</param>
+    /// <exception cref="GraphicsException">No recording has begun, or the data belongs to another recording.</exception>
+    public void SetIndexBuffer(in TransientBufferRange range, IndexFormat format)
+    {
+        EnsureRecording();
+        SetIndexBuffer(GetTransientBuffer(range), format, range.Offset);
+    }
+
+    /// <summary>
     /// Sets the index buffer.
     /// </summary>
     /// <param name="buffer">The buffer.</param>
@@ -196,6 +220,77 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
         EnsureCanUse(set);
         SetResourceSet(_graphics, slot, set, dynamicOffsets);
     }
+
+    /// <summary>
+    /// Sets the resources of a slot of the graphics pipeline, for this recording only. A <see cref="ResourceSet"/> costs less when the same resources are used again.
+    /// </summary>
+    /// <param name="slot">The index of the layout in the pipeline.</param>
+    /// <param name="resources">The resources, one per element of the layout.</param>
+    /// <exception cref="GraphicsException">No recording has begun, no pipeline is set, or a resource does not match the layout of the slot or belongs to another recording.</exception>
+    /// <exception cref="ObjectDisposedException">A resource is disposed.</exception>
+    public void SetGraphicsResources(uint slot, params ReadOnlySpan<BindableResource> resources)
+    {
+        EnsureRecording();
+        SetResources(_graphics, slot, resources);
+    }
+
+    /// <summary>
+    /// Sets the resources of a slot of the compute pipeline, for this recording only. A <see cref="ResourceSet"/> costs less when the same resources are used again.
+    /// </summary>
+    /// <param name="slot">The index of the layout in the pipeline.</param>
+    /// <param name="resources">The resources, one per element of the layout.</param>
+    /// <inheritdoc cref="SetGraphicsResources" path="/exception" />
+    public void SetComputeResources(uint slot, params ReadOnlySpan<BindableResource> resources)
+    {
+        EnsureRecording();
+        SetResources(_compute, slot, resources);
+    }
+
+    /// <summary>
+    /// Allocates memory for data that only this recording uses, such as the constants, the vertices or the indices of a frame. The GPU reads it without a copy.
+    /// </summary>
+    /// <param name="sizeInBytes">The size of the data.</param>
+    /// <param name="data">The memory to write, not initialized. It must not be used after <see cref="End"/>, and is slow to read.</param>
+    /// <returns>The range to bind. It is aligned for all the uses.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The size is zero or is over <see cref="int.MaxValue"/>.</exception>
+    /// <exception cref="GraphicsException">No recording has begun, or the driver failed.</exception>
+    public TransientBufferRange AllocateTransient(uint sizeInBytes, out Span<byte> data)
+    {
+        EnsureRecording();
+        ArgumentOutOfRangeException.ThrowIfZero(sizeInBytes);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(sizeInBytes, (uint)int.MaxValue);
+        unsafe
+        {
+            var range = AllocateTransientCore(sizeInBytes, out var pointer);
+            data = new Span<byte>(pointer, (int)sizeInBytes);
+            return range;
+        }
+    }
+
+    /// <summary>
+    /// Copies values that only this recording uses, such as the vertices or the indices of a frame.
+    /// </summary>
+    /// <typeparam name="T">The type of the values.</typeparam>
+    /// <param name="values">The values.</param>
+    /// <returns>The range to bind. It is aligned for all the uses.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">There are no values, or their size is over <see cref="int.MaxValue"/>.</exception>
+    /// <exception cref="GraphicsException">No recording has begun, or the driver failed.</exception>
+    public TransientBufferRange WriteTransient<T>(ReadOnlySpan<T> values) where T : unmanaged
+    {
+        var bytes = MemoryMarshal.AsBytes(values);
+        var range = AllocateTransient((uint)bytes.Length, out var data);
+        bytes.CopyTo(data);
+        return range;
+    }
+
+    /// <summary>
+    /// Copies a value that only this recording uses, such as the constants of a draw.
+    /// </summary>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="value">The value.</param>
+    /// <inheritdoc cref="WriteTransient{T}(ReadOnlySpan{T})" path="/returns" />
+    /// <exception cref="GraphicsException">No recording has begun, or the driver failed.</exception>
+    public TransientBufferRange WriteTransient<T>(in T value) where T : unmanaged => WriteTransient(new ReadOnlySpan<T>(in value));
 
     /// <summary>
     /// Sets the resources of a slot of the compute pipeline.

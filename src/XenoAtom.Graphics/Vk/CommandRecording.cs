@@ -5,7 +5,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Numerics;
 using System.Threading;
 using XenoAtom.Interop;
 using static XenoAtom.Interop.vulkan;
@@ -22,8 +21,14 @@ internal sealed unsafe partial class CommandRecording
 {
     private readonly GraphicsDevice _device;
     private readonly VkCommandPool _pool;
-    private readonly List<UploadChunk> _chunks = new();
-    private UploadChunk? _chunk;
+    private readonly UploadChunkList _uploads;
+    private readonly UploadChunkList _transients;
+
+    // The pools of the descriptor sets that live as long as the recording. The ones before the index are full.
+    private readonly List<VkDescriptorPool> _descriptorPools = new();
+    private int _descriptorPoolIndex;
+    private bool _hasDescriptorSets;
+
     private int _referenceCount;
     private int _pendingCount;
     private bool _isSubmitted;
@@ -31,6 +36,8 @@ internal sealed unsafe partial class CommandRecording
     public CommandRecording(GraphicsDevice device)
     {
         _device = device;
+        _uploads = new UploadChunkList(device.UploadChunks);
+        _transients = new UploadChunkList(device.TransientChunks);
         var poolInfo = new VkCommandPoolCreateInfo { flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, queueFamilyIndex = device.QueueFamilyIndex };
         vkCreateCommandPool(device.VkDevice, poolInfo, null, out _pool).VkCheck("Unable to create a command pool.");
 
@@ -51,11 +58,17 @@ internal sealed unsafe partial class CommandRecording
     /// </summary>
     public ulong UploadedSize { get; private set; }
 
+    /// <summary>
+    /// A number that no other recording of the device has, before or after.
+    /// </summary>
+    public ulong Generation { get; private set; }
+
     public void Begin(CommandBufferBeginFlags flags)
     {
         Debug.Assert(_referenceCount == 0 && _pendingCount == 0);
         _referenceCount = 1;
         _isSubmitted = false;
+        Generation = _device.GetNextGeneration();
         Flags = flags;
         var info = new VkCommandBufferBeginInfo();
         if ((flags & CommandBufferBeginFlags.OneTime) != 0) info.flags |= VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -67,7 +80,8 @@ internal sealed unsafe partial class CommandRecording
     {
         Resources.Finish();
         FlushBarriers();
-        foreach (var chunk in _chunks) chunk.Flush();
+        _uploads.Flush();
+        _transients.Flush();
         vkEndCommandBuffer(CommandBuffer).VkCheck("Unable to end a command buffer.");
     }
 
@@ -83,22 +97,42 @@ internal sealed unsafe partial class CommandRecording
     /// </summary>
     public byte* AllocateUpload(uint size, uint alignment, out VkBuffer buffer, out uint offset)
     {
-        Debug.Assert(BitOperations.IsPow2(alignment));
-        var chunk = _chunk;
-        if (chunk is null || (ulong)Util.AlignUp(chunk.Used, alignment) + size > chunk.Size)
-        {
-            chunk = _device.UploadChunks.Rent(size);
-            _chunks.Add(chunk);
-
-            // A chunk made for one large upload does not replace the current one
-            if (_chunk is null || chunk.Size == UploadChunkPool.ChunkSize) _chunk = chunk;
-        }
-
-        offset = Util.AlignUp(chunk.Used, alignment);
-        chunk.Used = offset + size;
+        var chunk = _uploads.Allocate(size, alignment, out offset);
         UploadedSize += size;
         buffer = chunk.Buffer;
         return chunk.Pointer + offset;
+    }
+
+    /// <summary>
+    /// Gets memory for data that the draws and the dispatches of this recording read.
+    /// </summary>
+    public TransientBufferRange AllocateTransient(uint size, out byte* data)
+    {
+        // Good for all the uses
+        var alignment = Math.Max(16, Math.Max(_device.UniformBufferMinOffsetAlignment, _device.StructuredBufferMinOffsetAlignment));
+        var chunk = _transients.Allocate(size, alignment, out var offset);
+        data = chunk.Pointer + offset;
+        return new TransientBufferRange(chunk.TransientBuffer!, offset, size, Generation);
+    }
+
+    /// <summary>
+    /// Allocates a descriptor set, whose content is undefined, that lives as long as the recording.
+    /// </summary>
+    public VkDescriptorSet AllocateDescriptorSet(ResourceLayout layout)
+    {
+        _hasDescriptorSets = true;
+        var setLayout = layout.VkDescriptorSetLayout;
+        while (true)
+        {
+            if (_descriptorPoolIndex == _descriptorPools.Count) _descriptorPools.Add(CreateDescriptorPool((uint)layout.Elements.Length));
+
+            var info = new VkDescriptorSetAllocateInfo { descriptorPool = _descriptorPools[_descriptorPoolIndex], descriptorSetCount = 1, pSetLayouts = &setLayout };
+            VkDescriptorSet set;
+            var result = vkAllocateDescriptorSets(_device.VkDevice, info, &set);
+            if (result == VK_SUCCESS) return set;
+            if (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL) result.VkCheck("Unable to allocate a descriptor set.");
+            _descriptorPoolIndex++;
+        }
     }
 
     /// <summary>
@@ -145,15 +179,41 @@ internal sealed unsafe partial class CommandRecording
 
     public void Destroy()
     {
+        foreach (var pool in _descriptorPools) vkDestroyDescriptorPool(_device.VkDevice, pool, null);
         vkDestroyCommandPool(_device.VkDevice, _pool, null);
     }
 
     private void ReleaseResources()
     {
         Resources.Reset();
-        foreach (var chunk in _chunks) _device.UploadChunks.Return(chunk);
-        _chunks.Clear();
-        _chunk = null;
+        _uploads.Release();
+        _transients.Release();
         UploadedSize = 0;
+
+        if (!_hasDescriptorSets) return;
+        for (var i = 0; i < _descriptorPools.Count && i <= _descriptorPoolIndex; i++)
+        {
+            vkResetDescriptorPool(_device.VkDevice, _descriptorPools[i], default).VkCheck("Unable to reset a descriptor pool.");
+        }
+        _descriptorPoolIndex = 0;
+        _hasDescriptorSets = false;
+    }
+
+    private VkDescriptorPool CreateDescriptorPool(uint minimumDescriptorCount)
+    {
+        const uint SetCount = 256;
+        ReadOnlySpan<VkDescriptorType> types =
+        [
+            VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC,
+            VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_SAMPLER
+        ];
+        var sizes = stackalloc VkDescriptorPoolSize[types.Length];
+        for (var i = 0; i < types.Length; i++)
+        {
+            sizes[i] = new VkDescriptorPoolSize { type = types[i], descriptorCount = Math.Max(SetCount * 2, minimumDescriptorCount) };
+        }
+        var info = new VkDescriptorPoolCreateInfo { maxSets = SetCount, poolSizeCount = (uint)types.Length, pPoolSizes = sizes };
+        vkCreateDescriptorPool(_device.VkDevice, info, null, out var pool).VkCheck("Unable to create a descriptor pool.");
+        return pool;
     }
 }

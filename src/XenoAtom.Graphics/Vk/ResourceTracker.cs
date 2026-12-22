@@ -282,7 +282,7 @@ internal sealed class ResourceTracker
     /// <summary>
     /// Keeps an object alive as long as the recording.
     /// </summary>
-    public void Retain(GraphicsDeviceObject value) => GetEntry(value.Id, value);
+    public void Retain(GraphicsDeviceObject value) => GetEntry(value.Id, value, (value as Texture)?.Tracking);
 
     public void UseBuffer(int id, GraphicsObject? owner, in ResourceAccess access)
     {

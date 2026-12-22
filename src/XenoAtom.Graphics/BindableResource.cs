@@ -7,32 +7,29 @@ using System;
 namespace XenoAtom.Graphics;
 
 /// <summary>
-/// A resource that can be given to a shader through a <see cref="ResourceSet"/>: a <see cref="DeviceBuffer"/>, a <see cref="DeviceBufferRange"/>, a <see cref="Texture"/>,
-/// a <see cref="TextureView"/> or a <see cref="Sampler"/>. Each of them converts implicitly to this type.
+/// A resource that can be given to a shader: a <see cref="DeviceBuffer"/>, a <see cref="DeviceBufferRange"/>, a <see cref="Texture"/>, a <see cref="TextureView"/>, a
+/// <see cref="Sampler"/> or, except in a <see cref="ResourceSet"/>, a <see cref="TransientBufferRange"/>. Each of them converts implicitly to this type.
 /// </summary>
 public readonly record struct BindableResource
 {
-    private BindableResource(GraphicsDeviceObject? resource, uint offset, uint sizeInBytes)
+    private BindableResource(GraphicsDeviceObject? resource, uint offset, uint sizeInBytes, ulong generation = 0)
     {
         Resource = resource;
         Offset = offset;
         SizeInBytes = sizeInBytes;
+        Generation = generation;
     }
 
-    /// <summary>
-    /// Gets the buffer, the texture, the view or the sampler.
-    /// </summary>
-    public GraphicsDeviceObject? Resource { get; }
+    // The buffer, the texture, the view or the sampler
+    internal GraphicsDeviceObject? Resource { get; }
 
-    /// <summary>
-    /// Gets the first byte that is visible, for a buffer.
-    /// </summary>
-    public uint Offset { get; }
+    // The part of a buffer
+    internal uint Offset { get; }
 
-    /// <summary>
-    /// Gets the count of visible bytes, for a buffer.
-    /// </summary>
-    public uint SizeInBytes { get; }
+    internal uint SizeInBytes { get; }
+
+    // The recording that owns the data, or 0 when it is not transient
+    internal ulong Generation { get; }
 
     /// <summary>
     /// Binds a whole buffer.
@@ -49,6 +46,12 @@ public readonly record struct BindableResource
     /// </summary>
     /// <param name="range">The part of the buffer.</param>
     public static implicit operator BindableResource(DeviceBufferRange range) => new(range.Buffer, range.Offset, range.SizeInBytes);
+
+    /// <summary>
+    /// Binds data of the current recording.
+    /// </summary>
+    /// <param name="range">The data.</param>
+    public static implicit operator BindableResource(TransientBufferRange range) => new(range.Buffer, range.Offset, range.SizeInBytes, range.Generation);
 
     /// <summary>
     /// Binds a whole texture.

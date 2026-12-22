@@ -167,6 +167,27 @@ public class CommandBenchmarks : GraphicsBenchmark
     }
 
     /// <summary>
+    /// The same frame with transient data and bindings: 100 draws with their own uniforms.
+    /// </summary>
+    [Benchmark]
+    public void TransientAndDraw100()
+    {
+        var commands = _commands;
+        commands.Begin();
+        BeginDraws(commands);
+        for (var i = 0; i < UpdateCount; i++)
+        {
+            commands.SetGraphicsResources(0, commands.WriteTransient(Matrix4x4.Identity), _image, Device.PointSampler);
+            commands.Draw(3);
+        }
+
+        commands.End();
+        Device.Submit(commands);
+
+        Device.WaitForIdle();
+    }
+
+    /// <summary>
     /// 100 dispatches that write the same buffer.
     /// </summary>
     [Benchmark]

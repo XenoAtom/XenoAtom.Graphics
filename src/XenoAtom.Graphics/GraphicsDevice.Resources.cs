@@ -315,7 +315,7 @@ public sealed unsafe partial class GraphicsDevice
     /// <exception cref="ObjectDisposedException">The layout or a resource is disposed.</exception>
     public ResourceSet CreateResourceSet(in ResourceSetDescription description)
     {
-        ValidationHelpers.ValidateResourceSet(this, description);
+        ValidationHelpers.ValidateResources(this, description.Layout, description.BoundResources, 0);
         return OnCreated(new ResourceSet(this, description));
     }
 

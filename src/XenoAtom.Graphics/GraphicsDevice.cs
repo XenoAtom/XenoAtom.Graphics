@@ -33,6 +33,7 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
     internal readonly VkPipelineCache VkPipelineCache;
     internal readonly VkMemoryAllocator MemoryAllocator;
     internal readonly UploadChunkPool UploadChunks;
+    internal readonly UploadChunkPool TransientChunks;
     internal readonly ObjectIdAllocator ObjectIds = new();
 
     internal GraphicsDevice(GraphicsAdapter adapter, in GraphicsDeviceOptions options)
@@ -47,7 +48,8 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
         adapter.Manager.AddReference();
 
         MemoryAllocator = new VkMemoryAllocator(VkDevice, adapter, _enabledExtensions.Contains(MemoryBudgetExtensionName));
-        UploadChunks = new UploadChunkPool(this);
+        UploadChunks = new UploadChunkPool(this, isTransient: false);
+        TransientChunks = new UploadChunkPool(this, isTransient: true);
         _timeline = CreateTimeline();
         VkPipelineCache = CreatePipelineCache(options.PipelineCacheData.Span);
         VulkanInfo = new VulkanDeviceInfo(this);
@@ -241,6 +243,7 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
         AnisotropicSampler4x?.Dispose();
         DestroySubmissions();
         UploadChunks.Destroy();
+        TransientChunks.Destroy();
         MemoryAllocator.Dispose();
         vkDestroyPipelineCache(VkDevice, VkPipelineCache, null);
         vkDestroyDevice(VkDevice, null);

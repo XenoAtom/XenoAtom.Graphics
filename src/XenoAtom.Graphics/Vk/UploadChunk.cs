@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Numerics;
 using System.Threading;
 using XenoAtom.Interop;
@@ -12,17 +13,27 @@ using static XenoAtom.Interop.vulkan;
 namespace XenoAtom.Graphics.Vk;
 
 /// <summary>
-/// A mapped buffer from which the CPU gives data to the GPU.
+/// A mapped buffer from which the CPU gives data to the GPU: to copies, or directly to the draws when it is transient.
 /// </summary>
 internal sealed unsafe class UploadChunk
 {
+    private const BufferUsage TransientUsage = BufferUsage.VertexBuffer | BufferUsage.IndexBuffer | BufferUsage.UniformBuffer | BufferUsage.StructuredBufferReadOnly | BufferUsage.Dynamic;
+
     private readonly GraphicsDevice _device;
     private readonly VkMemoryAllocation _memory;
 
-    public UploadChunk(GraphicsDevice device, uint size)
+    public UploadChunk(GraphicsDevice device, uint size, bool isTransient)
     {
         _device = device;
         Size = size;
+        if (isTransient)
+        {
+            TransientBuffer = new DeviceBuffer(device, new BufferDescription(size, TransientUsage));
+            Buffer = TransientBuffer.VkBuffer;
+            _memory = TransientBuffer.Memory;
+            return;
+        }
+
         var info = new VkBufferCreateInfo { size = size, usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT };
         vkCreateBuffer(device.VkDevice, info, null, out Buffer).VkCheck("Unable to create an upload buffer.");
         try
@@ -37,6 +48,7 @@ internal sealed unsafe class UploadChunk
     }
 
     public readonly VkBuffer Buffer;
+    public readonly DeviceBuffer? TransientBuffer;
     public readonly uint Size;
     public uint Used;
 
@@ -49,15 +61,20 @@ internal sealed unsafe class UploadChunk
 
     public void Destroy()
     {
+        if (TransientBuffer is not null)
+        {
+            TransientBuffer.Dispose();
+            return;
+        }
         vkDestroyBuffer(_device.VkDevice, Buffer, null);
         _device.MemoryAllocator.Free(_memory);
     }
 }
 
 /// <summary>
-/// The upload chunks of a device that no recording uses.
+/// The chunks of a device that no recording uses.
 /// </summary>
-internal sealed class UploadChunkPool(GraphicsDevice device)
+internal sealed class UploadChunkPool(GraphicsDevice device, bool isTransient)
 {
     /// <summary>
     /// The size of a common chunk. A larger upload gets a chunk of its own.
@@ -88,7 +105,7 @@ internal sealed class UploadChunkPool(GraphicsDevice device)
                 return chunk;
             }
         }
-        return new UploadChunk(device, size);
+        return new UploadChunk(device, size, isTransient);
     }
 
     public void Return(UploadChunk chunk)
@@ -111,5 +128,44 @@ internal sealed class UploadChunkPool(GraphicsDevice device)
         foreach (var chunk in _largeChunks) chunk.Destroy();
         _chunks.Clear();
         _largeChunks.Clear();
+    }
+}
+
+/// <summary>
+/// The chunks used by a recording.
+/// </summary>
+internal sealed class UploadChunkList(UploadChunkPool pool)
+{
+    private readonly List<UploadChunk> _chunks = new();
+    private UploadChunk? _current;
+
+    public UploadChunk Allocate(uint size, uint alignment, out uint offset)
+    {
+        Debug.Assert(BitOperations.IsPow2(alignment));
+        var chunk = _current;
+        if (chunk is null || (ulong)Util.AlignUp(chunk.Used, alignment) + size > chunk.Size)
+        {
+            chunk = pool.Rent(size);
+            _chunks.Add(chunk);
+
+            // A chunk made for one large upload does not replace the current one
+            if (_current is null || chunk.Size == UploadChunkPool.ChunkSize) _current = chunk;
+        }
+
+        offset = Util.AlignUp(chunk.Used, alignment);
+        chunk.Used = offset + size;
+        return chunk;
+    }
+
+    public void Flush()
+    {
+        foreach (var chunk in _chunks) chunk.Flush();
+    }
+
+    public void Release()
+    {
+        foreach (var chunk in _chunks) pool.Return(chunk);
+        _chunks.Clear();
+        _current = null;
     }
 }

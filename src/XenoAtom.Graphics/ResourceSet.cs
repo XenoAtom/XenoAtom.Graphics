@@ -23,10 +23,10 @@ public sealed unsafe class ResourceSet : GraphicsDeviceObject
     internal readonly ResourceLayout Layout;
     internal readonly VkDescriptorSet VkDescriptorSet;
 
-    // How the shaders use the resources: the reads, then the writes
-    private readonly ResourceUse[] _uses;
-    private readonly int _readCount;
-    private readonly int _useCount;
+    /// <summary>
+    /// How the shaders use the resources.
+    /// </summary>
+    internal readonly ResourceUses Uses;
 
     internal ResourceSet(GraphicsDevice device, in ResourceSetDescription description) : base(device)
     {
@@ -39,12 +39,71 @@ public sealed unsafe class ResourceSet : GraphicsDeviceObject
         {
             if (element.Kind != ResourceKind.Sampler) maximumUseCount++;
         }
-        _uses = maximumUseCount == 0 ? [] : new ResourceUse[maximumUseCount];
-        for (var i = 0; i < _resources.Length; i++)
+        var uses = maximumUseCount == 0 ? [] : new ResourceUse[maximumUseCount];
+        ResourceUse.Collect(Layout, _resources, data, uses, out var readCount, out var useCount);
+        Uses = new ResourceUses(uses, readCount, useCount);
+
+        // From here, only what destroys the set can fail
+        Layout.AddReference();
+        var retained = 0;
+        try
         {
-            ref readonly var resource = ref _resources[i];
-            ref readonly var element = ref Layout.Elements[i];
-            var stages = VkFormats.VdToVkPipelineStages(element.Stages, device.Features);
+            for (; retained < _resources.Length; retained++) _resources[retained].Resource!.AddReference();
+            VkDescriptorSet = Layout.AllocateSet();
+        }
+        catch
+        {
+            for (var i = 0; i < retained; i++) _resources[i].Resource!.ReleaseReference();
+            Layout.ReleaseReference();
+            throw;
+        }
+        Layout.UpdateSet(VkDescriptorSet, data);
+    }
+
+    internal uint GetOffset(int element) => _resources[element].Offset;
+
+    private protected override void SetNativeName(string name) => Device.SetNativeName(VK_OBJECT_TYPE_DESCRIPTOR_SET, VkDescriptorSet.Value.Handle, name);
+
+    internal override void DestroyNative()
+    {
+        Layout.FreeSet(VkDescriptorSet);
+        foreach (var resource in _resources) resource.Resource!.ReleaseReference();
+        Layout.ReleaseReference();
+    }
+}
+
+/// <summary>
+/// How the shaders use the resources bound together: the reads, then the writes. A command must declare them in this order.
+/// </summary>
+internal readonly struct ResourceUses(ResourceUse[] uses, int readCount, int useCount)
+{
+    public ReadOnlySpan<ResourceUse> Reads => uses.AsSpan(0, readCount);
+
+    public ReadOnlySpan<ResourceUse> Writes => uses.AsSpan(readCount, useCount - readCount);
+}
+
+/// <summary>
+/// How the shaders use a resource of a set. The image is null for a buffer.
+/// </summary>
+internal readonly record struct ResourceUse(GraphicsDeviceObject Resource, TrackedImage? Image, SubresourceRange Range, ResourceAccess Access)
+{
+    /// <summary>
+    /// Gets what a descriptor set needs, and how the shaders use its resources.
+    /// </summary>
+    /// <param name="layout">The layout of the set.</param>
+    /// <param name="resources">The resources, which match the layout.</param>
+    /// <param name="data">Receives the data of the descriptors.</param>
+    /// <param name="uses">Receives the uses, the reads first. There is at most one per resource that is not a sampler.</param>
+    /// <param name="readCount">The count of the resources that are only read.</param>
+    /// <param name="useCount">The count of all the uses.</param>
+    public static unsafe void Collect(ResourceLayout layout, ReadOnlySpan<BindableResource> resources, DescriptorData* data, Span<ResourceUse> uses, out int readCount, out int useCount)
+    {
+        useCount = 0;
+        for (var i = 0; i < resources.Length; i++)
+        {
+            ref readonly var resource = ref resources[i];
+            ref readonly var element = ref layout.Elements[i];
+            var stages = VkFormats.VdToVkPipelineStages(element.Stages, layout.Device.Features);
             ResourceUse use;
             switch (element.Kind)
             {
@@ -80,56 +139,20 @@ public sealed unsafe class ResourceSet : GraphicsDeviceObject
                 }
             }
 
-            AddUse(_uses, ref _useCount, use);
+            Add(uses, ref useCount, use);
         }
 
-        for (var i = 0; i < _useCount; i++)
+        readCount = 0;
+        for (var i = 0; i < useCount; i++)
         {
-            if (_uses[i].Access.IsWrite) continue;
-            (_uses[_readCount], _uses[i]) = (_uses[i], _uses[_readCount]);
-            _readCount++;
+            if (uses[i].Access.IsWrite) continue;
+            (uses[readCount], uses[i]) = (uses[i], uses[readCount]);
+            readCount++;
         }
-
-        // From here, only what destroys the set can fail
-        Layout.AddReference();
-        var retained = 0;
-        try
-        {
-            for (; retained < _resources.Length; retained++) _resources[retained].Resource!.AddReference();
-            VkDescriptorSet = Layout.AllocateSet();
-        }
-        catch
-        {
-            for (var i = 0; i < retained; i++) _resources[i].Resource!.ReleaseReference();
-            Layout.ReleaseReference();
-            throw;
-        }
-        Layout.UpdateSet(VkDescriptorSet, data);
-    }
-
-    /// <summary>
-    /// Gets how the shaders use the resources that they only read. A command declares them before the <see cref="Writes"/>.
-    /// </summary>
-    internal ReadOnlySpan<ResourceUse> Reads => _uses.AsSpan(0, _readCount);
-
-    /// <summary>
-    /// Gets how the shaders use the resources that they write.
-    /// </summary>
-    internal ReadOnlySpan<ResourceUse> Writes => _uses.AsSpan(_readCount, _useCount - _readCount);
-
-    internal uint GetOffset(int element) => _resources[element].Offset;
-
-    private protected override void SetNativeName(string name) => Device.SetNativeName(VK_OBJECT_TYPE_DESCRIPTOR_SET, VkDescriptorSet.Value.Handle, name);
-
-    internal override void DestroyNative()
-    {
-        Layout.FreeSet(VkDescriptorSet);
-        foreach (var resource in _resources) resource.Resource!.ReleaseReference();
-        Layout.ReleaseReference();
     }
 
     // A resource bound several times is used once, in all these ways
-    private static void AddUse(ResourceUse[] uses, ref int count, in ResourceUse use)
+    private static void Add(Span<ResourceUse> uses, ref int count, in ResourceUse use)
     {
         for (var i = 0; i < count; i++)
         {
@@ -151,11 +174,6 @@ public sealed unsafe class ResourceSet : GraphicsDeviceObject
         uses[count++] = use;
     }
 }
-
-/// <summary>
-/// How the shaders use a resource of a set. The image is null for a buffer.
-/// </summary>
-internal readonly record struct ResourceUse(GraphicsDeviceObject Resource, TrackedImage? Image, SubresourceRange Range, ResourceAccess Access);
 
 /// <summary>
 /// What the update template of a layout reads for an element.
