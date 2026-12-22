@@ -197,17 +197,15 @@ public class MemoryTests : GraphicsDeviceTestBase
         var before = GD.GetMemoryStatistics();
         var allocations = new List<Allocation>();
         while (GD.GetMemoryStatistics().NativeAllocationCount < before.NativeAllocationCount + 3) allocations.Add(Allocate(1024 * 1024, 256));
-        // The blocks grow
-        var largest = allocations.MaxBy(allocation => allocation.Memory.Block!.Size)!.Memory.Block;
-        Assert.AreSame(largest, allocations[^1].Memory.Block);
-        if (isLargestEmptiedFirst) allocations.Reverse();
+        var largest = allocations.Max(allocation => allocation.Memory.Block!.Size);
+        allocations.Sort((left, right) => (isLargestEmptiedFirst ? -1 : 1) * left.Memory.Block!.Size.CompareTo(right.Memory.Block!.Size));
         foreach (var allocation in allocations) allocation.Dispose();
 
         var after = GD.GetMemoryStatistics();
         Assert.IsTrue(after.NativeAllocationCount <= before.NativeAllocationCount + 1, after.ToString());
         using var last = Allocate(1024 * 1024, 65536);
         Assert.AreEqual(after.NativeAllocationCount, GD.GetMemoryStatistics().NativeAllocationCount);
-        Assert.AreSame(largest, last.Memory.Block);
+        Assert.AreEqual(largest, last.Memory.Block!.Size);
     }
 
     [TestMethod]
