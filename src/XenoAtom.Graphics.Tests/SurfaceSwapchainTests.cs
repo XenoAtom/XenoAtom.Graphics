@@ -175,12 +175,13 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
     {
         // The native swapchain is then destroyed with its device, which must come before the end of the window
         var messages = new List<string>();
-        var device = TestUtils.CreateVulkanDevice((level, _, message) =>
+        using var device = TestUtils.CreateVulkanDevice((level, _, message) =>
         {
             if (level != DebugLogLevel.Warning || !message.Contains("in ICD")) lock (messages) messages.Add(message);
         }, _ => { });
+        using var manager = device.Adapter.Manager;
         device.UsesPresentFences &= usesPresentFences;
-        var swapchain = device.CreateSwapchain(new SwapchainDescription(CreateSource(), InitialWidth, InitialHeight, null, false));
+        using var swapchain = device.CreateSwapchain(new SwapchainDescription(CreateSource(), InitialWidth, InitialHeight, null, false));
         Assert.AreEqual(SwapchainStatus.Success, swapchain.Acquire());
         device.Submit(new SubmitDescription { Swapchain = swapchain });
         Assert.AreEqual(SwapchainStatus.Success, swapchain.Present());
@@ -189,7 +190,6 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
         swapchain.Dispose();
         Assert.AreEqual(NativeCall.None, device.FailingCall);
         Assert.IsTrue(swapchain.IsWindowInUse);
-        var manager = device.Adapter.Manager;
         device.Dispose();
         Assert.IsFalse(swapchain.IsWindowInUse);
         manager.Dispose();
