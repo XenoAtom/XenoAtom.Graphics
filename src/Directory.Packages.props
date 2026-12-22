@@ -13,7 +13,7 @@
     <PackageVersion Include="XenoAtom.Allocators" Version="3.4.1" />
     <PackageVersion Include="XenoAtom.Interop" Version="1.6.1" />
     <PackageVersion Include="XenoAtom.Interop.vulkan" Version="1.4.1" />
-    <PackageVersion Include="XenoAtom.ShaderCompiler.Build" Version="1.2.2" />
+    <PackageVersion Include="XenoAtom.ShaderCompiler.Build" Version="2.0.0" />
 
     <!-- Samples -->
     <PackageVersion Include="NWindows" Version="0.1.0" />
