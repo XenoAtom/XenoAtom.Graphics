@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using XenoAtom.Graphics.Vk;
+using XenoAtom.Interop;
 
 namespace XenoAtom.Graphics.Tests;
 
@@ -98,6 +100,127 @@ public class MemoryTests : GraphicsDeviceTestBase
     }
 
     [TestMethod]
+    public void MixedAlignments_ShareABlock()
+    {
+        var before = GD.GetMemoryStatistics();
+        using var small = Allocate(1000, 16);
+        using var large = Allocate(100_000, 65536);
+        using var medium = Allocate(5000, 4096);
+        using var huge = Allocate(300, 1024 * 1024);
+        using var last = Allocate(1, 1);
+
+        var allocations = new[] { small, large, medium, huge, last };
+        foreach (var allocation in allocations)
+        {
+            Assert.AreSame(small.Memory.Block, allocation.Memory.Block);
+            Assert.IsTrue(allocation.Memory.Offset % allocation.Alignment == 0, allocation.ToString());
+        }
+        // The size does not follow the alignment
+        Assert.AreEqual(100_096UL, large.Memory.Size);
+        Assert.AreEqual(1024UL + 100_096 + 5120 + 512 + 256, GD.GetMemoryStatistics().UsedBytes - before.UsedBytes);
+        AssertNoOverlap(allocations, 1);
+    }
+
+    [TestMethod]
+    public void AlignmentAboveTheOnesOfThePools_HasItsOwnMemory()
+    {
+        var before = GD.GetMemoryStatistics();
+        using (var allocation = Allocate(1000, 1UL << 33))
+        {
+            Assert.IsNull(allocation.Memory.Block!.Pool);
+            Assert.AreEqual(0UL, allocation.Memory.Offset);
+            Assert.AreEqual(before.NativeAllocationCount + 1, GD.GetMemoryStatistics().NativeAllocationCount);
+        }
+        Assert.AreEqual(before, GD.GetMemoryStatistics());
+    }
+
+    [TestMethod]
+    [DataRow(1UL)]
+    [DataRow(1024UL)]
+    [DataRow(65536UL)]
+    [DataRow(131072UL)]
+    public void LinearAndOptimalResources_NeverShareAPage(ulong granularity)
+    {
+        Allocator.BufferImageGranularity = granularity;
+        var before = GD.GetMemoryStatistics();
+        var random = new Random(1);
+        var live = new List<Allocation>();
+        var hasMixedBlock = false;
+        for (var i = 0; i < 3000; i++)
+        {
+            // The live allocations grow and shrink, so that the holes of a kind are used by the other one
+            if (live.Count > 0 && random.Next(100) < (i / 500 % 2 == 0 ? 30 : 60))
+            {
+                var index = random.Next(live.Count);
+                live[index].Dispose();
+                live.RemoveAt(index);
+            }
+            else
+            {
+                live.Add(Allocate((ulong)random.Next(1, random.Next(4) == 0 ? 300_000 : 5000), 1UL << random.Next(18), isLinear: random.Next(2) == 0));
+            }
+
+            if (i % 100 != 99) continue;
+            AssertNoOverlap(live, granularity);
+            hasMixedBlock |= live.GroupBy(allocation => allocation.Memory.Block).Any(block => block.Select(allocation => allocation.IsLinear).Distinct().Count() == 2);
+        }
+        Assert.IsTrue(hasMixedBlock, "The two kinds were never neighbors");
+
+        foreach (var allocation in live) allocation.Dispose();
+        var after = GD.GetMemoryStatistics();
+        Assert.AreEqual(before.AllocationCount, after.AllocationCount);
+        Assert.AreEqual(before.UsedBytes, after.UsedBytes);
+        Assert.IsTrue(after.NativeAllocationCount <= before.NativeAllocationCount + 1, after.ToString());
+    }
+
+    [TestMethod]
+    public void TexturesAndBuffers_WorkWithALargeGranularity()
+    {
+        Allocator.BufferImageGranularity = 65536;
+        var texture = TextureDescription.Texture2D(16, 16, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Sampled);
+        var allocations = new List<Allocation>();
+        for (var i = 0; i < 20; i++)
+        {
+            allocations.Add(new Allocation(Allocator, GD.CreateBuffer(SmallBuffer).Memory, 1, true));
+            allocations.Add(new Allocation(Allocator, GD.CreateTexture(texture).Memory, 1, false));
+        }
+        AssertNoOverlap(allocations, 65536);
+    }
+
+    [TestMethod]
+    public void EmptyBlock_IsUsedAgain_AndTheLargestOneIsKept()
+    {
+        var before = GD.GetMemoryStatistics();
+        var allocations = new List<Allocation>();
+        while (GD.GetMemoryStatistics().NativeAllocationCount < before.NativeAllocationCount + 3) allocations.Add(Allocate(1024 * 1024, 256));
+        var largest = allocations.Max(allocation => allocation.Memory.Block!.Size);
+        foreach (var allocation in allocations) allocation.Dispose();
+
+        var after = GD.GetMemoryStatistics();
+        Assert.IsTrue(after.NativeAllocationCount <= before.NativeAllocationCount + 1, after.ToString());
+        using var last = Allocate(1024 * 1024, 65536);
+        Assert.AreEqual(after.NativeAllocationCount, GD.GetMemoryStatistics().NativeAllocationCount);
+        Assert.AreEqual(largest, last.Memory.Block!.Size);
+    }
+
+    [TestMethod]
+    public void Allocate_AllocatesNothingOnTheManagedHeap()
+    {
+        for (var i = 0; i < 100; i++) AllocateAndFree();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 100; i++) AllocateAndFree();
+        Assert.AreEqual(0L, GC.GetAllocatedBytesForCurrentThread() - before);
+
+        void AllocateAndFree()
+        {
+            var linear = Allocator.Allocate(Requirements(1000, 16), default, new vulkan.VkMemoryDedicatedAllocateInfo(), VkMemoryKind.Device, isLinear: true);
+            var optimal = Allocator.Allocate(Requirements(5000, 65536), default, new vulkan.VkMemoryDedicatedAllocateInfo(), VkMemoryKind.Device, isLinear: false);
+            Allocator.Free(linear);
+            Allocator.Free(optimal);
+        }
+    }
+
+    [TestMethod]
     public void CreateAndDispose_FromSeveralThreads_KeepsDataSeparate()
     {
         var before = GD.GetMemoryStatistics();
@@ -129,5 +252,45 @@ public class MemoryTests : GraphicsDeviceTestBase
             GD.Unmap(item.Buffer);
             item.Buffer.Dispose();
         }
+    }
+
+    // Any memory type is possible, so that all the resources get the same one
+    private static vulkan.VkMemoryRequirements Requirements(ulong size, ulong alignment) => new() { size = size, alignment = alignment, memoryTypeBits = uint.MaxValue };
+
+    private Allocation Allocate(ulong size, ulong alignment, bool isLinear = true)
+        => new(Allocator, Allocator.Allocate(Requirements(size, alignment), default, new vulkan.VkMemoryDedicatedAllocateInfo(), VkMemoryKind.Device, isLinear), alignment, isLinear);
+
+    private static void AssertNoOverlap(IEnumerable<Allocation> allocations, ulong granularity)
+    {
+        foreach (var block in allocations.GroupBy(allocation => allocation.Memory.Block))
+        {
+            Allocation? previous = null;
+            foreach (var allocation in block.OrderBy(allocation => allocation.Memory.Offset))
+            {
+                Assert.IsTrue(allocation.Memory.Offset % allocation.Alignment == 0, allocation.ToString());
+                Assert.IsTrue(allocation.Memory.Offset + allocation.Memory.Size <= block.Key!.Size, allocation.ToString());
+                if (previous is not null)
+                {
+                    var end = previous.Memory.Offset + previous.Memory.Size;
+                    Assert.IsTrue(end <= allocation.Memory.Offset, $"{previous} overlaps {allocation}");
+                    var sharesPage = (end - 1) / granularity == allocation.Memory.Offset / granularity;
+                    Assert.IsTrue(previous.IsLinear == allocation.IsLinear || !sharesPage, $"{previous} shares a page with {allocation}");
+                }
+                previous = allocation;
+            }
+        }
+    }
+
+    private sealed class Allocation(VkMemoryAllocator allocator, VkMemoryAllocation memory, ulong alignment, bool isLinear) : IDisposable
+    {
+        public VkMemoryAllocation Memory => memory;
+
+        public ulong Alignment => alignment;
+
+        public bool IsLinear => isLinear;
+
+        public void Dispose() => allocator.Free(memory);
+
+        public override string ToString() => $"{(isLinear ? "linear" : "optimal")} {memory.Offset}..{memory.Offset + memory.Size} (alignment {alignment})";
     }
 }
