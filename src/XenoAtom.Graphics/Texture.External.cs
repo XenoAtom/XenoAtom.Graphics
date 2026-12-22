@@ -230,13 +230,9 @@ public sealed unsafe partial class Texture
     {
         const TextureUsage Forbidden = TextureUsage.Staging | TextureUsage.Cubemap | TextureUsage.MutableFormat;
         device.ThrowIfInvalid(description);
-        if (description.Kind != TextureKind.Texture2D || description.Depth != 1) throw new GraphicsException("An external texture must be a 2D one.");
+        if (description.Kind != TextureKind.Texture2D) throw new GraphicsException("An external texture must be a 2D one.");
         if ((description.Usage & Forbidden) != 0) throw new GraphicsException($"An external texture cannot have {nameof(TextureUsage)}.{description.Usage & Forbidden}.");
         if (VkFormats.VdToVkTextureUsage(description.Usage, isExternal: true) == 0) throw new GraphicsException("An external texture must have a usage.");
-        if ((description.Usage & TextureUsage.DepthStencil) != 0 && (description.Usage & (TextureUsage.RenderTarget | TextureUsage.Storage)) != 0)
-        {
-            throw new GraphicsException($"{nameof(TextureUsage)}.{nameof(TextureUsage.DepthStencil)} cannot be combined with {nameof(TextureUsage)}.{description.Usage & (TextureUsage.RenderTarget | TextureUsage.Storage)}.");
-        }
         if (handleType is { } type)
         {
             var feature = GraphicsAdapter.GetRequiredFeature(type);

@@ -413,12 +413,6 @@ namespace XenoAtom.Graphics.Vk
             if ((stage & ShaderStages.Geometry) == ShaderStages.Geometry)
                 ret |= VK_SHADER_STAGE_GEOMETRY_BIT;
 
-            if ((stage & ShaderStages.TessellationControl) == ShaderStages.TessellationControl)
-                ret |= VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT;
-
-            if ((stage & ShaderStages.TessellationEvaluation) == ShaderStages.TessellationEvaluation)
-                ret |= VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
-
             if ((stage & ShaderStages.Fragment) == ShaderStages.Fragment)
                 ret |= VK_SHADER_STAGE_FRAGMENT_BIT;
 
@@ -438,11 +432,6 @@ namespace XenoAtom.Graphics.Vk
             if ((stages & ShaderStages.Fragment) != 0) result |= VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
             if ((stages & ShaderStages.Compute) != 0) result |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
             if ((features & GraphicsFeatures.GeometryShader) != 0 && (stages & ShaderStages.Geometry) != 0) result |= VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT;
-            if ((features & GraphicsFeatures.TessellationShader) != 0)
-            {
-                if ((stages & ShaderStages.TessellationControl) != 0) result |= VK_PIPELINE_STAGE_2_TESSELLATION_CONTROL_SHADER_BIT;
-                if ((stages & ShaderStages.TessellationEvaluation) != 0) result |= VK_PIPELINE_STAGE_2_TESSELLATION_EVALUATION_SHADER_BIT;
-            }
             return result;
         }
 

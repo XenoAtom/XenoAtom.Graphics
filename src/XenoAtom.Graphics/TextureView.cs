@@ -75,6 +75,7 @@ public sealed unsafe class TextureView : GraphicsDeviceObject
 
     internal static VkImageView CreateNativeView(Texture texture, in TextureViewDescription description)
     {
+        texture.Device.ThrowIfInvalid(description);
         var isDepth = (texture.Usage & TextureUsage.DepthStencil) != 0;
         var isArray = description.ArrayLayers > 1;
         var range = GetRange(texture, description.BaseMipLevel, description.MipLevels, description.BaseArrayLayer, description.ArrayLayers);

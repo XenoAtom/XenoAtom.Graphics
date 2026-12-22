@@ -184,11 +184,9 @@ internal sealed unsafe partial class CommandRecording
 
     public void GenerateMipmaps(Texture texture)
     {
-        const VkFormatFeatureFlags blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
-        var features = _device.GetFormatFeatures(texture.VkFormat);
-        if ((features & blit) != blit) throw new GraphicsException($"The adapter cannot generate the mipmaps of a texture with the format {texture.Format}.");
+        if (!_device.CanBlit(texture.VkFormat)) throw new GraphicsException($"The adapter cannot generate the mipmaps of a texture with the format {texture.Format}.");
 
-        var filter = (features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+        var filter = (_device.GetFormatFeatures(texture.VkFormat) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
         for (var level = 1u; level < texture.MipLevels; level++)
         {
             UseImage(texture, level - 1, 0, texture.ActualArrayLayers, ResourceAccess.CopySource);

@@ -499,7 +499,9 @@ public abstract class Swapchain : GraphicsDeviceObject
                 var first = Images[0].Texture;
                 if (depthFormat is { } format)
                 {
-                    _depth = new Texture(device, TextureDescription.Texture2D(first.Width, first.Height, 1, 1, format, TextureUsage.DepthStencil, first.SampleCount));
+                    var description = TextureDescription.Texture2D(first.Width, first.Height, 1, 1, format, TextureUsage.DepthStencil, first.SampleCount);
+                    device.ThrowIfInvalid(description);
+                    _depth = new Texture(device, description);
                 }
                 for (var i = 0; i < Framebuffers.Length; i++) Framebuffers[i] = new Framebuffer(device, new FramebufferDescription(_depth, Images[i].Texture));
             }

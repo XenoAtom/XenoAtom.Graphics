@@ -446,4 +446,22 @@ public class ResourceTrackerTests
         Assert.IsFalse(_tracker.IsInPass);
         Assert.AreEqual(Fragment, _tracker.Barriers.SourceStages);
     }
+
+    [TestMethod]
+    [DataRow(0u, 1u, 0u, 1u, 1u, 1u, 0u, 1u, true, DisplayName = "Mip levels that follow each other")]
+    [DataRow(0u, 1u, 0u, 2u, 0u, 1u, 2u, 4u, true, DisplayName = "Layers that follow each other")]
+    [DataRow(0u, 3u, 0u, 1u, 2u, 2u, 0u, 1u, true, DisplayName = "Mip levels with a common one")]
+    [DataRow(0u, 4u, 0u, 4u, 1u, 2u, 1u, 2u, true, DisplayName = "One inside of the other")]
+    [DataRow(0u, 1u, 0u, 1u, 1u, 1u, 1u, 1u, false, DisplayName = "Diagonal")]
+    [DataRow(0u, 1u, 0u, 1u, 2u, 1u, 0u, 1u, false, DisplayName = "Mip levels with a hole")]
+    [DataRow(0u, 1u, 0u, 1u, 0u, 1u, 5u, 1u, false, DisplayName = "Layers with a hole")]
+    [DataRow(0u, 2u, 0u, 1u, 0u, 1u, 0u, 2u, false, DisplayName = "Corner")]
+    public void Ranges_AreMergedWhenNothingIsAdded(uint mipLevel, uint mipLevels, uint layer, uint layers, uint otherMipLevel, uint otherMipLevels, uint otherLayer, uint otherLayers, bool isMerged)
+    {
+        var range = new SubresourceRange(mipLevel, mipLevels, layer, layers);
+        var other = new SubresourceRange(otherMipLevel, otherMipLevels, otherLayer, otherLayers);
+        Assert.AreEqual(isMerged, range.TryUnion(other, out var union));
+        Assert.AreEqual(isMerged, other.TryUnion(range, out var sameUnion));
+        Assert.AreEqual(union, sameUnion);
+    }
 }

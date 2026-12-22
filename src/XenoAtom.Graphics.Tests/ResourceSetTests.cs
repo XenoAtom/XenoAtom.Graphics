@@ -217,5 +217,20 @@ namespace XenoAtom.Graphics.Tests
                 cb.End();
             }
         }
+
+        [TestMethod]
+        public void ResourceSet_UsesOnlyThePartsOfItsViews()
+        {
+            // The second pair of views leaves two subresources out: nothing may be said about them
+            var texture = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 2, 2, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Sampled));
+            var layout = GD.CreateResourceLayout(new ResourceLayoutDescription(
+                new ResourceLayoutElementDescription("A", ResourceKind.TextureReadOnly, ShaderStages.Fragment),
+                new ResourceLayoutElementDescription("B", ResourceKind.TextureReadOnly, ShaderStages.Fragment)));
+            var first = GD.CreateTextureView(new TextureViewDescription(texture, 0, 1, 0, 1));
+            var nextMipLevel = GD.CreateTextureView(new TextureViewDescription(texture, 1, 1, 0, 1));
+            var diagonal = GD.CreateTextureView(new TextureViewDescription(texture, 1, 1, 1, 1));
+            Assert.AreEqual(1, GD.CreateResourceSet(new ResourceSetDescription(layout, first, nextMipLevel)).Uses.Reads.Length);
+            Assert.AreEqual(2, GD.CreateResourceSet(new ResourceSetDescription(layout, first, diagonal)).Uses.Reads.Length);
+        }
     }
 }

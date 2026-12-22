@@ -81,31 +81,16 @@ public sealed unsafe partial class GraphicsDevice
                 }
             }
 
-            bool hasExplicitLayout = false;
-            uint minOffset = 0;
-            foreach (VertexElementDescription elementDesc in layoutDesc.Elements)
+            var hasExplicitOffset = false;
+            var end = 0u;
+            foreach (ref readonly var element in layoutDesc.Elements.AsSpan())
             {
-                if (hasExplicitLayout && elementDesc.Offset == 0)
-                {
-                    throw new GraphicsException(
-                        $"If any vertex element has an explicit offset, then all elements must have an explicit offset.");
-                }
-
-                if (elementDesc.Offset != 0 && elementDesc.Offset < minOffset)
-                {
-                    throw new GraphicsException(
-                        $"Vertex element \"{elementDesc.Name}\" has an explicit offset which overlaps with the previous element.");
-                }
-
-                minOffset = elementDesc.Offset + FormatSizeHelpers.GetSizeInBytes(elementDesc.Format);
-                hasExplicitLayout |= elementDesc.Offset != 0;
+                if (hasExplicitOffset && element.Offset == 0) throw new GraphicsException("If a vertex element has an explicit offset, all the next ones must have one.");
+                if (element.Offset != 0 && element.Offset < end) throw new GraphicsException($"The vertex element \"{element.Name}\" has an explicit offset that overlaps the previous element.");
+                hasExplicitOffset |= element.Offset != 0;
+                VertexLayoutDescription.GetOffset(element, ref end);
             }
-
-            if (minOffset > layoutDesc.Stride)
-            {
-                throw new GraphicsException(
-                    $"The vertex layout's stride ({layoutDesc.Stride}) is less than the full size of the vertex ({minOffset})");
-            }
+            if (end > layoutDesc.Stride) throw new GraphicsException($"The stride of a vertex layout ({layoutDesc.Stride}) is less than the size of its vertex ({end}).");
         }
 
         return OnCreated(new Pipeline(this, description));
@@ -194,37 +179,55 @@ public sealed unsafe partial class GraphicsDevice
         {
             throw new GraphicsException("The size, the mip levels and the array layers of a texture cannot be 0.");
         }
-        if ((description.Format == PixelFormat.D24_UNorm_S8_UInt || description.Format == PixelFormat.D32_Float_S8_UInt)
-            && (description.Usage & TextureUsage.DepthStencil) == 0)
+        if (GetUsageError(description.Format, description.Kind, description.Usage) is { } error) throw new GraphicsException(error);
+
+        var isCubemap = (description.Usage & TextureUsage.Cubemap) != 0;
+        var isStaging = (description.Usage & TextureUsage.Staging) != 0;
+        var isShapeValid = description.Kind switch
         {
-            throw new GraphicsException("A depth-stencil format can be used only in a texture with TextureUsage.DepthStencil.");
-        }
-        if ((description.Kind == TextureKind.Texture1D || description.Kind == TextureKind.Texture3D)
-            && description.SampleCount != TextureSampleCount.Count1)
+            TextureKind.Texture1D => description.Height == 1 && description.Depth == 1,
+            TextureKind.Texture2D => description.Depth == 1 && (!isCubemap || description.Width == description.Height),
+            _ => description.ArrayLayers == 1
+        };
+        if (!isShapeValid) throw new GraphicsException("A 1D texture has only a width, a 2D one has no depth, a 3D one has a single array layer, and the faces of a cubemap are squares.");
+
+        ref readonly var limits = ref Adapter.Limits;
+        var maxSize = description.Kind switch
         {
-            throw new GraphicsException(
-                $"1D and 3D Textures must use {nameof(TextureSampleCount)}.{nameof(TextureSampleCount.Count1)}.");
-        }
-        if ((description.Usage & TextureUsage.Staging) != 0 && description.Usage != TextureUsage.Staging)
-        {
-            throw new GraphicsException($"{nameof(TextureUsage)}.{nameof(TextureUsage.Staging)} cannot be combined with any other flags.");
-        }
-        if ((description.Usage & TextureUsage.DepthStencil) != 0 && (description.Usage & TextureUsage.GenerateMipmaps) != 0)
-        {
-            throw new GraphicsException(
-                $"{nameof(TextureUsage)}.{nameof(TextureUsage.DepthStencil)} and {nameof(TextureUsage)}.{nameof(TextureUsage.GenerateMipmaps)} cannot be combined.");
-        }
-        var maxMipLevels = 32 - BitOperations.LeadingZeroCount(Math.Max(description.Width, Math.Max(description.Height, description.Depth)));
+            TextureKind.Texture1D => limits.maxImageDimension1D,
+            TextureKind.Texture2D => isCubemap ? limits.maxImageDimensionCube : limits.maxImageDimension2D,
+            _ => limits.maxImageDimension3D
+        };
+        var size = Math.Max(description.Width, Math.Max(description.Height, description.Depth));
+        if (!isStaging && size > maxSize) throw new GraphicsException($"The size of this texture cannot be above {maxSize}.");
+        var maxMipLevels = 32 - BitOperations.LeadingZeroCount(size);
         if (description.MipLevels > maxMipLevels) throw new GraphicsException($"A texture of this size cannot have more than {maxMipLevels} mip levels.");
-        if (description.SampleCount != TextureSampleCount.Count1 && description.MipLevels != 1) throw new GraphicsException("A texture with several samples has only one mip level.");
-        if (description.SampleCount != TextureSampleCount.Count1 && (description.Usage & TextureUsage.Storage) != 0) throw new GraphicsException("A texture with several samples cannot be a storage one.");
-        if ((description.Usage & (TextureUsage.RenderTarget | TextureUsage.DepthStencil)) != 0
-            && (description.Width > Adapter.Limits.maxFramebufferWidth || description.Height > Adapter.Limits.maxFramebufferHeight))
+        if (description.SampleCount != TextureSampleCount.Count1
+            && (description.Kind != TextureKind.Texture2D || description.MipLevels != 1 || (description.Usage & (TextureUsage.Cubemap | TextureUsage.Storage | TextureUsage.Staging)) != 0))
         {
-            throw new GraphicsException($"A target cannot be larger than {Adapter.Limits.maxFramebufferWidth}x{Adapter.Limits.maxFramebufferHeight}.");
+            throw new GraphicsException("A texture with several samples must be a 2D one with a single mip level, and cannot be a cubemap, a storage texture or a staging one.");
         }
-        var layers = (ulong)description.ArrayLayers * ((description.Usage & TextureUsage.Cubemap) != 0 ? 6u : 1u);
-        if ((description.Usage & TextureUsage.Staging) == 0 && layers > Adapter.Limits.maxImageArrayLayers) throw new GraphicsException($"A texture cannot have more than {Adapter.Limits.maxImageArrayLayers} array layers.");
+        if ((description.Usage & (TextureUsage.RenderTarget | TextureUsage.DepthStencil)) != 0 && (description.Width > limits.maxFramebufferWidth || description.Height > limits.maxFramebufferHeight))
+        {
+            throw new GraphicsException($"A target cannot be larger than {limits.maxFramebufferWidth}x{limits.maxFramebufferHeight}.");
+        }
+        var layers = (ulong)description.ArrayLayers * (isCubemap ? 6u : 1u);
+        if (!isStaging && layers > limits.maxImageArrayLayers) throw new GraphicsException($"A texture cannot have more than {limits.maxImageArrayLayers} array layers.");
+    }
+
+    // Gets why a texture cannot have this format, kind and usage together, whatever its size is. Null when it can, if the adapter supports it.
+    private static string? GetUsageError(PixelFormat format, TextureKind kind, TextureUsage usage)
+    {
+        const TextureUsage Targets = TextureUsage.RenderTarget | TextureUsage.DepthStencil;
+        const TextureUsage NotDepth = TextureUsage.RenderTarget | TextureUsage.Storage | TextureUsage.GenerateMipmaps;
+        var isDepth = (usage & TextureUsage.DepthStencil) != 0;
+        if ((usage & TextureUsage.Staging) != 0 && usage != TextureUsage.Staging) return $"{nameof(TextureUsage)}.{nameof(TextureUsage.Staging)} cannot be combined with any other usage.";
+        if (FormatHelpers.IsStencilFormat(format) && !isDepth) return $"The format {format} requires {nameof(TextureUsage)}.{nameof(TextureUsage.DepthStencil)}.";
+        if (isDepth && !FormatHelpers.IsDepthStencilFormat(format)) return $"The format {format} cannot be used with {nameof(TextureUsage)}.{nameof(TextureUsage.DepthStencil)}.";
+        if (isDepth && (usage & NotDepth) != 0) return $"{nameof(TextureUsage)}.{nameof(TextureUsage.DepthStencil)} cannot be combined with {nameof(TextureUsage)}.{usage & NotDepth}.";
+        if ((usage & Targets) != 0 && kind != TextureKind.Texture2D) return "Only a 2D texture can be a target: the shaders can write to the other ones with TextureUsage.Storage.";
+        if ((usage & TextureUsage.Cubemap) != 0 && kind != TextureKind.Texture2D) return "A cubemap must be a 2D texture.";
+        return null;
     }
 
     /// <summary>
@@ -288,36 +291,40 @@ public sealed unsafe partial class GraphicsDevice
     public TextureView CreateTextureView(in TextureViewDescription description)
     {
         ThrowIfCannotUse(description.Target);
-        if (description.MipLevels == 0 || description.ArrayLayers == 0
-            || (ulong)description.BaseMipLevel + description.MipLevels > description.Target.MipLevels
-            || (ulong)description.BaseArrayLayer + description.ArrayLayers > description.Target.ArrayLayers)
-        {
-            throw new GraphicsException(
-                "TextureView mip level and array layer range must be contained in the target Texture.");
-        }
-        if ((description.Target.Usage & TextureUsage.Sampled) == 0
-            && (description.Target.Usage & TextureUsage.Storage) == 0)
-        {
-            throw new GraphicsException(
-                "To create a TextureView, the target texture must have either Sampled or Storage usage flags.");
-        }
-        if (description.Format != null && description.Format != description.Target.Format)
-        {
-            if (!FormatHelpers.IsFormatViewCompatible(description.Format.Value, description.Target.Format))
-            {
-                throw new GraphicsException(
-                    $"Cannot create a TextureView with format {description.Format.Value} targeting a Texture with format " +
-                    $"{description.Target.Format}. A TextureView's format must have the same size and number of " +
-                    $"components as the underlying Texture's format, or the same format.");
-            }
-        }
-        if (description.Format != null && description.Format != description.Target.Format && (description.Target.Usage & TextureUsage.MutableFormat) == 0)
-        {
-            throw new GraphicsException(
-                $"A {nameof(TextureView)} with another format than its texture requires a texture with {nameof(TextureUsage)}.{nameof(TextureUsage.MutableFormat)}.");
-        }
-
         return OnCreated(new TextureView(this, description));
+    }
+
+    /// <summary>
+    /// Checks a view, the one of a whole texture included.
+    /// </summary>
+    internal void ThrowIfInvalid(in TextureViewDescription description)
+    {
+        var target = description.Target;
+        if (description.MipLevels == 0 || description.ArrayLayers == 0
+            || (ulong)description.BaseMipLevel + description.MipLevels > target.MipLevels
+            || (ulong)description.BaseArrayLayer + description.ArrayLayers > target.ArrayLayers)
+        {
+            throw new GraphicsException("The mip levels and the array layers of a view must be in its texture.");
+        }
+        if ((target.Usage & (TextureUsage.Sampled | TextureUsage.Storage)) == 0)
+        {
+            throw new GraphicsException($"The texture of a view must have {nameof(TextureUsage)}.{nameof(TextureUsage.Sampled)} or {nameof(TextureUsage)}.{nameof(TextureUsage.Storage)}.");
+        }
+        if ((target.Usage & TextureUsage.Cubemap) != 0 && description.ArrayLayers > 1 && (Features & GraphicsFeatures.ImageCubeArray) == 0)
+        {
+            throw new GraphicsException($"A view of several cubemaps requires {nameof(GraphicsFeatures)}.{nameof(GraphicsFeatures.ImageCubeArray)}.");
+        }
+        if (description.Format is not { } format || format == target.Format) return;
+
+        if ((target.Usage & TextureUsage.DepthStencil) != 0) throw new GraphicsException("The view of a depth texture must have the format of the texture.");
+        if (!FormatHelpers.IsFormatViewCompatible(format, target.Format))
+        {
+            throw new GraphicsException($"The format {format} of a view is not compatible with the format {target.Format} of the texture: it must have the same size and count of components, or be its sRGB counterpart.");
+        }
+        if ((target.Usage & TextureUsage.MutableFormat) == 0)
+        {
+            throw new GraphicsException($"A view with another format than its texture requires a texture with {nameof(TextureUsage)}.{nameof(TextureUsage.MutableFormat)}.");
+        }
     }
 
     /// <summary>
@@ -378,12 +385,6 @@ public sealed unsafe partial class GraphicsDevice
         {
             throw new GraphicsException("Geometry shaders require GraphicsFeatures.GeometryShader.");
         }
-        if ((Features & GraphicsFeatures.TessellationShader) == 0
-            && (description.Stage == ShaderStages.TessellationControl
-                || description.Stage == ShaderStages.TessellationEvaluation))
-        {
-            throw new GraphicsException("Tessellation shaders require GraphicsFeatures.TessellationShader.");
-        }
 
         return OnCreated(new Shader(this, description));
     }
@@ -393,12 +394,16 @@ public sealed unsafe partial class GraphicsDevice
     /// </summary>
     /// <param name="description">The description of the layout.</param>
     /// <returns>A new layout, to be disposed by the caller.</returns>
-    /// <exception cref="GraphicsException">An element that is not a buffer has <see cref="ResourceLayoutElementOptions.DynamicBinding"/>, or the driver failed.</exception>
+    /// <exception cref="GraphicsException">An element has no stage that is enabled, an element that is not a buffer has <see cref="ResourceLayoutElementOptions.DynamicBinding"/>, or the driver failed.</exception>
     public ResourceLayout CreateResourceLayout(in ResourceLayoutDescription description)
     {
         ThrowIfDisposed();
         foreach (var element in description.Elements)
         {
+            if (VkFormats.VdToVkPipelineStages(element.Stages, Features) == 0)
+            {
+                throw new GraphicsException($"The element \"{element.Name}\" must be visible by a shader stage that is enabled on the device: it has {nameof(ShaderStages)}.{element.Stages}.");
+            }
             if ((element.Options & ResourceLayoutElementOptions.DynamicBinding) != 0 && !ValidationHelpers.IsBuffer(element.Kind))
             {
                 throw new GraphicsException($"The element \"{element.Name}\" is a {element.Kind}: only the buffers can have {nameof(ResourceLayoutElementOptions)}.{nameof(ResourceLayoutElementOptions.DynamicBinding)}.");

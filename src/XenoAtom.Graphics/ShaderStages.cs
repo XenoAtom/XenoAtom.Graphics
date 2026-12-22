@@ -21,20 +21,12 @@ namespace XenoAtom.Graphics
         /// </summary>
         Geometry = 1 << 1,
         /// <summary>
-        /// The tessellation control (or hull) shader stage.
-        /// </summary>
-        TessellationControl = 1 << 2,
-        /// <summary>
-        /// The tessellation evaluation (or domain) shader stage.
-        /// </summary>
-        TessellationEvaluation = 1 << 3,
-        /// <summary>
         /// The fragment (or pixel) shader stage.
         /// </summary>
-        Fragment = 1 << 4,
+        Fragment = 1 << 2,
         /// <summary>
         /// The compute shader stage.
         /// </summary>
-        Compute = 1 << 5,
+        Compute = 1 << 3,
     }
 }

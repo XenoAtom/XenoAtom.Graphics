@@ -183,19 +183,22 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
     public bool GetPixelFormatSupport(PixelFormat format, TextureKind kind, TextureUsage usage, out PixelFormatProperties properties)
     {
         ThrowIfDisposed();
-        var result = vkGetPhysicalDeviceImageFormatProperties(
-            Adapter.VkPhysicalDevice,
-            VkFormats.VdToVkPixelFormat(format, (usage & TextureUsage.DepthStencil) != 0),
-            VkFormats.VdToVkTextureType(kind),
-            usage == TextureUsage.Staging ? VK_IMAGE_TILING_LINEAR : VK_IMAGE_TILING_OPTIMAL,
-            VkFormats.VdToVkTextureUsage(usage),
-            default,
-            out var vkProperties);
-        if (result == VK_ERROR_FORMAT_NOT_SUPPORTED)
+        properties = default;
+        if (GetUsageError(format, kind, usage) is not null) return false;
+        if (usage == TextureUsage.Staging)
         {
-            properties = default;
-            return false;
+            // It is a buffer: only its total size has a limit
+            properties = new PixelFormatProperties(uint.MaxValue, kind == TextureKind.Texture1D ? 1 : uint.MaxValue, kind == TextureKind.Texture3D ? uint.MaxValue : 1, 32, kind == TextureKind.Texture3D ? 1 : uint.MaxValue, 1);
+            return true;
         }
+
+        var vkFormat = VkFormats.VdToVkPixelFormat(format, (usage & TextureUsage.DepthStencil) != 0);
+        if ((usage & TextureUsage.GenerateMipmaps) != 0 && !CanBlit(vkFormat)) return false;
+
+        // As the constructor of Texture does it
+        var result = vkGetPhysicalDeviceImageFormatProperties(Adapter.VkPhysicalDevice, vkFormat, VkFormats.VdToVkTextureType(kind), VK_IMAGE_TILING_OPTIMAL,
+            VkFormats.VdToVkTextureUsage(usage), Texture.GetCreateFlags(usage), out var vkProperties);
+        if (result == VK_ERROR_FORMAT_NOT_SUPPORTED) return false;
 
         result.VkCheck("Unable to get the properties of a pixel format.");
         properties = new PixelFormatProperties(
@@ -241,6 +244,15 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
             result.VkCheck("Unable to get the pipeline cache.");
             return size == (nuint)data.Length ? data : data[..(int)size];
         }
+    }
+
+    /// <summary>
+    /// Checks that the mipmaps of an image can be generated, which the drivers do with a blit.
+    /// </summary>
+    internal bool CanBlit(VkFormat format)
+    {
+        const VkFormatFeatureFlags Blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+        return (GetFormatFeatures(format) & Blit) == Blit;
     }
 
     /// <summary>

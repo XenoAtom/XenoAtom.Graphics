@@ -95,7 +95,7 @@ internal readonly record struct ResourceUse(GraphicsDeviceObject Resource, Track
     /// <param name="layout">The layout of the set.</param>
     /// <param name="resources">The resources, which match the layout.</param>
     /// <param name="data">Receives the data of the descriptors.</param>
-    /// <param name="uses">Receives the uses, the reads first. There is at most one per resource that is not a sampler.</param>
+    /// <param name="uses">Receives the uses, the reads first. A resource bound several times has a single one, except for the different parts of an image.</param>
     /// <param name="readCount">The count of the resources that are only read.</param>
     /// <param name="useCount">The count of all the uses.</param>
     public static unsafe void Collect(ResourceLayout layout, ReadOnlySpan<BindableResource> resources, DescriptorData* data, Span<ResourceUse> uses, out int readCount, out int useCount)
@@ -153,7 +153,7 @@ internal readonly record struct ResourceUse(GraphicsDeviceObject Resource, Track
         }
     }
 
-    // A resource bound several times is used once, in all these ways
+    // A buffer bound several times is used once, in all these ways. So is a part of an image: the other parts keep their own use, and the ones between them have none.
     private static void Add(Span<ResourceUse> uses, ref int count, in ResourceUse use)
     {
         for (var i = 0; i < count; i++)
@@ -161,9 +161,12 @@ internal readonly record struct ResourceUse(GraphicsDeviceObject Resource, Track
             ref var other = ref uses[i];
             if (other.Resource != use.Resource) continue;
 
+            var range = other.Range;
+            if (range != use.Range && (other.Access != use.Access || !range.TryUnion(use.Range, out range))) continue;
+
             other = other with
             {
-                Range = other.Range.Union(use.Range),
+                Range = range,
                 Access = other.Access with
                 {
                     Stages = other.Access.Stages | use.Access.Stages,

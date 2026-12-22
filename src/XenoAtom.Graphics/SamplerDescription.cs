@@ -171,7 +171,7 @@ namespace XenoAtom.Graphics
                 && AddressModeV == other.AddressModeV
                 && AddressModeW == other.AddressModeW
                 && Filter == other.Filter
-                && ComparisonKind.GetValueOrDefault() == other.ComparisonKind.GetValueOrDefault()
+                && ComparisonKind == other.ComparisonKind
                 && MaximumAnisotropy == other.MaximumAnisotropy
                 && MinimumLod == other.MinimumLod
                 && MaximumLod == other.MaximumLod
@@ -190,7 +190,7 @@ namespace XenoAtom.Graphics
                 (int)AddressModeV,
                 (int)AddressModeW,
                 (int)Filter,
-                ComparisonKind.GetHashCode(),
+                ComparisonKind is { } comparisonKind ? (int)comparisonKind : -1,
                 MaximumAnisotropy.GetHashCode(),
                 MinimumLod.GetHashCode(),
                 MaximumLod.GetHashCode(),

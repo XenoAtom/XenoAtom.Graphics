@@ -54,15 +54,26 @@ internal sealed class TrackedImage(int id, VkImage image, VkImageAspectFlags asp
 internal readonly record struct SubresourceRange(uint BaseMipLevel, uint MipLevels, uint BaseLayer, uint Layers)
 {
     /// <summary>
-    /// Gets the smallest range that contains this one and another one.
+    /// Gets the range that has the subresources of this one and of another one, when nothing else is in it.
     /// </summary>
-    public SubresourceRange Union(in SubresourceRange other)
+    public bool TryUnion(in SubresourceRange other, out SubresourceRange union)
     {
         var mipLevel = Math.Min(BaseMipLevel, other.BaseMipLevel);
         var layer = Math.Min(BaseLayer, other.BaseLayer);
-        return new SubresourceRange(
-            mipLevel, Math.Max(BaseMipLevel + MipLevels, other.BaseMipLevel + other.MipLevels) - mipLevel,
-            layer, Math.Max(BaseLayer + Layers, other.BaseLayer + other.Layers) - layer);
+        var mipLevelEnd = BaseMipLevel + MipLevels;
+        var otherMipLevelEnd = other.BaseMipLevel + other.MipLevels;
+        var layerEnd = BaseLayer + Layers;
+        var otherLayerEnd = other.BaseLayer + other.Layers;
+        var result = new SubresourceRange(mipLevel, Math.Max(mipLevelEnd, otherMipLevelEnd) - mipLevel, layer, Math.Max(layerEnd, otherLayerEnd) - layer);
+
+        // What both have is counted twice
+        var commonMipLevels = Math.Max(0L, (long)Math.Min(mipLevelEnd, otherMipLevelEnd) - Math.Max(BaseMipLevel, other.BaseMipLevel));
+        var commonLayers = Math.Max(0L, (long)Math.Min(layerEnd, otherLayerEnd) - Math.Max(BaseLayer, other.BaseLayer));
+        var isExact = (long)result.MipLevels * result.Layers == (long)MipLevels * Layers + (long)other.MipLevels * other.Layers - commonMipLevels * commonLayers;
+
+        // At the end: the caller can replace this range by the union
+        union = result;
+        return isExact;
     }
 }
 

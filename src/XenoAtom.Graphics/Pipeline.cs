@@ -149,17 +149,16 @@ public sealed unsafe class Pipeline : GraphicsDeviceObject
             };
             if (vertexLayout.InstanceStepRate > 1) divisors[divisorCount++] = new VkVertexInputBindingDivisorDescription { binding = binding, divisor = vertexLayout.InstanceStepRate };
 
-            var offset = 0u;
-            foreach (var element in vertexLayout.Elements)
+            var end = 0u;
+            foreach (ref readonly var element in vertexLayout.Elements.AsSpan())
             {
                 attributes[location] = new VkVertexInputAttributeDescription
                 {
                     format = VkFormats.VdToVkVertexElementFormat(element.Format),
                     binding = binding,
                     location = location,
-                    offset = element.Offset != 0 ? element.Offset : offset
+                    offset = VertexLayoutDescription.GetOffset(element, ref end)
                 };
-                offset += FormatSizeHelpers.GetSizeInBytes(element.Format);
                 location++;
             }
         }
@@ -233,9 +232,9 @@ public sealed unsafe class Pipeline : GraphicsDeviceObject
         return pipeline;
     }
 
-    private Pipeline(GraphicsDevice device, ResourceLayout[] resourceLayouts, PushConstantRangeDescription[]? pushConstantRanges) : base(device)
+    private Pipeline(GraphicsDevice device, ResourceLayout[]? resourceLayouts, PushConstantRangeDescription[]? pushConstantRanges) : base(device)
     {
-        ResourceLayouts = [.. resourceLayouts];
+        ResourceLayouts = [.. resourceLayouts ?? []];
         PushConstantRanges = [.. pushConstantRanges ?? []];
 
         try

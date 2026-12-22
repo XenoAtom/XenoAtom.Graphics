@@ -58,29 +58,30 @@ namespace XenoAtom.Graphics
         }
 
         /// <summary>
-        /// Constructs a new VertexLayoutDescription. The stride is assumed to be the sum of the size of all elements.
+        /// Constructs a new VertexLayoutDescription. The stride is the end of the last element: the sum of the size of all elements when they have no explicit offset.
         /// </summary>
         /// <param name="elements">An array of <see cref="VertexElementDescription"/> objects, each describing a single element
         /// of vertex data.</param>
         public VertexLayoutDescription(params VertexElementDescription[] elements)
         {
             Elements = elements;
-            uint computedStride = 0;
-            for (int i = 0; i < elements.Length; i++)
-            {
-                uint elementSize = FormatSizeHelpers.GetSizeInBytes(elements[i].Format);
-                if (elements[i].Offset != 0)
-                {
-                    computedStride = elements[i].Offset + elementSize;
-                }
-                else
-                {
-                    computedStride += elementSize;
-                }
-            }
-
-            Stride = computedStride;
+            uint end = 0;
+            foreach (ref readonly var element in elements.AsSpan()) GetOffset(element, ref end);
+            Stride = end;
             InstanceStepRate = 0;
+        }
+
+        /// <summary>
+        /// Gets the offset of an element: its own one, or the end of the previous element when it is 0.
+        /// </summary>
+        /// <param name="element">The element.</param>
+        /// <param name="end">The end of the previous element, replaced by the end of this one.</param>
+        /// <exception cref="OverflowException">The end does not fit in 32 bits.</exception>
+        internal static uint GetOffset(in VertexElementDescription element, ref uint end)
+        {
+            var offset = element.Offset != 0 ? element.Offset : end;
+            end = checked(offset + FormatSizeHelpers.GetSizeInBytes(element.Format));
+            return offset;
         }
 
         /// <summary>

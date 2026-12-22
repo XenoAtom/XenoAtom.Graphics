@@ -58,19 +58,17 @@ public sealed unsafe partial class Texture : GraphicsDeviceObject, IMappableReso
 
             var info = new VkImageCreateInfo
             {
+                flags = GetCreateFlags(Usage),
                 mipLevels = MipLevels,
                 arrayLayers = ActualArrayLayers,
                 imageType = VkFormats.VdToVkTextureType(Kind),
                 initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
                 usage = VkUsage,
-                tiling = VK_IMAGE_TILING_OPTIMAL,
+                tiling = VkTiling,
                 format = VkFormat,
                 extent = new(Width, Height, Depth),
                 samples = VkFormats.VdToVkSampleCount(SampleCount)
             };
-            if ((Usage & TextureUsage.MutableFormat) != 0) info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
-            if ((Usage & TextureUsage.Cubemap) != 0) info.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
-
             vkCreateImage(device.VkDevice, info, null, out VkImage).VkCheck("Unable to create an image.");
             _ownsImage = true;
             Memory = device.MemoryAllocator.AllocateFor(VkImage, VkMemoryKind.Device);
@@ -150,6 +148,9 @@ public sealed unsafe partial class Texture : GraphicsDeviceObject, IMappableReso
     /// Gets the count of samples of a texel.
     /// </summary>
     public TextureSampleCount SampleCount { get; }
+
+    internal static VkImageCreateFlags GetCreateFlags(TextureUsage usage)
+        => ((usage & TextureUsage.MutableFormat) != 0 ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : default) | ((usage & TextureUsage.Cubemap) != 0 ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : default);
 
     internal bool IsStaging => (Usage & TextureUsage.Staging) != 0;
 

@@ -188,10 +188,8 @@ internal unsafe struct VkFeatureSet
         return feature switch
         {
             GraphicsFeatures.GeometryShader => Bit(ref core.geometryShader, enable),
-            GraphicsFeatures.TessellationShader => Bit(ref core.tessellationShader, enable),
             GraphicsFeatures.MultipleViewports => Bit(ref core.multiViewport, enable),
             GraphicsFeatures.IndependentBlend => Bit(ref core.independentBlend, enable),
-            GraphicsFeatures.DualSourceBlend => Bit(ref core.dualSrcBlend, enable),
             GraphicsFeatures.SampleRateShading => Bit(ref core.sampleRateShading, enable),
             GraphicsFeatures.FillModeNonSolid => Bit(ref core.fillModeNonSolid, enable),
             GraphicsFeatures.DepthClamp => Bit(ref core.depthClamp, enable),
@@ -199,7 +197,6 @@ internal unsafe struct VkFeatureSet
             GraphicsFeatures.SamplerAnisotropy => Bit(ref core.samplerAnisotropy, enable),
             GraphicsFeatures.TextureCompressionBC => Bit(ref core.textureCompressionBC, enable),
             GraphicsFeatures.TextureCompressionETC2 => Bit(ref core.textureCompressionETC2, enable),
-            GraphicsFeatures.TextureCompressionASTC => Bit(ref core.textureCompressionASTC_LDR, enable),
             GraphicsFeatures.ImageCubeArray => Bit(ref core.imageCubeArray, enable),
             GraphicsFeatures.MultiDrawIndirect => Bit(ref core.multiDrawIndirect, enable),
             GraphicsFeatures.DrawIndirectFirstInstance => Bit(ref core.drawIndirectFirstInstance, enable),
