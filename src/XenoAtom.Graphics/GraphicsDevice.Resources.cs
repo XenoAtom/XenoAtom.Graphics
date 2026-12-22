@@ -14,6 +14,8 @@ namespace XenoAtom.Graphics;
 // The creation of the resources
 public sealed unsafe partial class GraphicsDevice
 {
+    private const TextureUsage Targets = TextureUsage.RenderTarget | TextureUsage.DepthStencil;
+
     /// <summary>
     /// Creates a command buffer.
     /// </summary>
@@ -196,17 +198,17 @@ public sealed unsafe partial class GraphicsDevice
     /// </summary>
     /// <param name="description">The description of the texture.</param>
     /// <returns>A new texture, to be disposed by the caller.</returns>
-    /// <exception cref="GraphicsException">The description is not valid, or the driver failed.</exception>
+    /// <exception cref="GraphicsException">The description is not valid, the adapter does not support it, or the driver failed: see <see cref="GetPixelFormatSupport(PixelFormat, TextureKind, TextureUsage, out PixelFormatProperties)"/>.</exception>
     public Texture CreateTexture(in TextureDescription description)
     {
-        ThrowIfInvalid(description);
+        ThrowIfInvalid(description, isExternal: false);
         return OnCreated(new Texture(this, description));
     }
 
     /// <summary>
-    /// Checks what all the textures must respect, the external ones included.
+    /// Checks what all the textures must respect. The memory of an external one can have more limits, which its caller checks.
     /// </summary>
-    internal void ThrowIfInvalid(in TextureDescription description)
+    internal void ThrowIfInvalid(in TextureDescription description, bool isExternal)
     {
         ThrowIfDisposed();
         if (description.Width == 0 || description.Height == 0 || description.Depth == 0 || description.MipLevels == 0 || description.ArrayLayers == 0)
@@ -225,15 +227,7 @@ public sealed unsafe partial class GraphicsDevice
         };
         if (!isShapeValid) throw new GraphicsException("A 1D texture has only a width, a 2D one has no depth, a 3D one has a single array layer, and the faces of a cubemap are squares.");
 
-        ref readonly var limits = ref Adapter.Limits;
-        var maxSize = description.Kind switch
-        {
-            TextureKind.Texture1D => limits.maxImageDimension1D,
-            TextureKind.Texture2D => isCubemap ? limits.maxImageDimensionCube : limits.maxImageDimension2D,
-            _ => limits.maxImageDimension3D
-        };
         var size = Math.Max(description.Width, Math.Max(description.Height, description.Depth));
-        if (!isStaging && size > maxSize) throw new GraphicsException($"The size of this texture cannot be above {maxSize}.");
         var maxMipLevels = 32 - BitOperations.LeadingZeroCount(size);
         if (description.MipLevels > maxMipLevels) throw new GraphicsException($"A texture of this size cannot have more than {maxMipLevels} mip levels.");
         if (description.SampleCount != TextureSampleCount.Count1
@@ -241,21 +235,66 @@ public sealed unsafe partial class GraphicsDevice
         {
             throw new GraphicsException("A texture with several samples must be a 2D one with a single mip level, and cannot be a cubemap, a storage texture or a staging one.");
         }
-        if ((description.Usage & (TextureUsage.RenderTarget | TextureUsage.DepthStencil)) != 0 && (description.Width > limits.maxFramebufferWidth || description.Height > limits.maxFramebufferHeight))
+        if (isStaging) return;
+
+        ref readonly var limits = ref Adapter.Limits;
+        if ((description.Usage & Targets) != 0 && (description.Width > limits.maxFramebufferWidth || description.Height > limits.maxFramebufferHeight))
         {
             throw new GraphicsException($"A target cannot be larger than {limits.maxFramebufferWidth}x{limits.maxFramebufferHeight}.");
         }
+
+        // All the formats of the adapter have at least these limits. Above them, and for several samples, it depends on the format and the usage.
+        var maxSize = description.Kind switch
+        {
+            TextureKind.Texture1D => limits.maxImageDimension1D,
+            TextureKind.Texture2D => isCubemap ? limits.maxImageDimensionCube : limits.maxImageDimension2D,
+            _ => limits.maxImageDimension3D
+        };
         var layers = (ulong)description.ArrayLayers * (isCubemap ? 6u : 1u);
-        if (!isStaging && layers > limits.maxImageArrayLayers) throw new GraphicsException($"A texture cannot have more than {limits.maxImageArrayLayers} array layers.");
+        if (size <= maxSize && layers <= limits.maxImageArrayLayers && description.SampleCount == TextureSampleCount.Count1) return;
+
+        if (!TryGetTextureLimits(description.Format, description.Kind, description.Usage, isExternal, out var formatLimits))
+        {
+            throw new GraphicsException($"The adapter does not support the format {description.Format} for a {description.Kind} with {nameof(TextureUsage)}.{description.Usage}.");
+        }
+        if (!GraphicsAdapter.IsInLimits(description, formatLimits))
+        {
+            var extent = formatLimits.maxExtent;
+            throw new GraphicsException(
+                $"A {description.Kind} of the format {description.Format} with {nameof(TextureUsage)}.{description.Usage} is limited to {extent.width}x{extent.height}x{extent.depth} texels, {formatLimits.maxMipLevels} mip levels, {formatLimits.maxArrayLayers} array layers and the counts of samples {formatLimits.sampleCounts}.");
+        }
+    }
+
+    // Gets the limits of a texture that is not a staging one, or false when the adapter does not support it. The usage must be valid: see GetUsageError.
+    private bool TryGetTextureLimits(PixelFormat format, TextureKind kind, TextureUsage usage, bool isExternal, out VkImageFormatProperties properties)
+    {
+        // As the constructor of Texture creates the image
+        var vkFormat = VkFormats.VdToVkPixelFormat(format, (usage & TextureUsage.DepthStencil) != 0);
+        var result = vkGetPhysicalDeviceImageFormatProperties(Adapter.VkPhysicalDevice, vkFormat, VkFormats.VdToVkTextureType(kind), VK_IMAGE_TILING_OPTIMAL,
+            VkFormats.VdToVkTextureUsage(usage, isExternal), Texture.GetCreateFlags(usage), out properties);
+        if (result == VK_ERROR_FORMAT_NOT_SUPPORTED) return false;
+        result.VkCheck("Unable to get the properties of a pixel format.");
+
+        // What ThrowIfInvalid refuses for all the formats. The array layers are the cubes of a cubemap, not their faces.
+        if ((usage & Targets) != 0)
+        {
+            properties.maxExtent.width = Math.Min(properties.maxExtent.width, Adapter.Limits.maxFramebufferWidth);
+            properties.maxExtent.height = Math.Min(properties.maxExtent.height, Adapter.Limits.maxFramebufferHeight);
+        }
+        if ((usage & TextureUsage.Cubemap) != 0) properties.maxArrayLayers /= 6;
+        if ((usage & TextureUsage.Storage) != 0) properties.sampleCounts = VK_SAMPLE_COUNT_1_BIT;
+        return true;
     }
 
     // Gets why a texture cannot have this format, kind and usage together, whatever its size is. Null when it can, if the adapter supports it.
     private static string? GetUsageError(PixelFormat format, TextureKind kind, TextureUsage usage)
     {
-        const TextureUsage Targets = TextureUsage.RenderTarget | TextureUsage.DepthStencil;
         const TextureUsage NotDepth = TextureUsage.RenderTarget | TextureUsage.Storage | TextureUsage.GenerateMipmaps;
+
+        // It is a buffer: it can have all the formats, the ones with a stencil included
+        if ((usage & TextureUsage.Staging) != 0) return usage == TextureUsage.Staging ? null : $"{nameof(TextureUsage)}.{nameof(TextureUsage.Staging)} cannot be combined with any other usage.";
+
         var isDepth = (usage & TextureUsage.DepthStencil) != 0;
-        if ((usage & TextureUsage.Staging) != 0 && usage != TextureUsage.Staging) return $"{nameof(TextureUsage)}.{nameof(TextureUsage.Staging)} cannot be combined with any other usage.";
         if (FormatHelpers.IsStencilFormat(format) && !isDepth) return $"The format {format} requires {nameof(TextureUsage)}.{nameof(TextureUsage.DepthStencil)}.";
         if (isDepth && !FormatHelpers.IsDepthStencilFormat(format)) return $"The format {format} cannot be used with {nameof(TextureUsage)}.{nameof(TextureUsage.DepthStencil)}.";
         if (isDepth && (usage & NotDepth) != 0) return $"{nameof(TextureUsage)}.{nameof(TextureUsage.DepthStencil)} cannot be combined with {nameof(TextureUsage)}.{usage & NotDepth}.";

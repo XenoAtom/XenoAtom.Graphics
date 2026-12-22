@@ -99,7 +99,7 @@ For data that changes at each frame, prefer [transient data](#transient-data) to
 
 **Mapping.** `Map` gives the memory of a staging resource or of a dynamic buffer, and each `Map` needs its `Unmap`. It does not wait for the GPU: before a read, wait for the submission that writes the resource; before a write, wait for the ones that use it. The rows of a staging texture can have padding: read `MappedResource.RowPitch`.
 
-**Depth textures.** The copies and the updates of a format with a stencil transfer only its depth. A texel of `D24_UNorm_S8_UInt` is 4 bytes with the depth in the 24 low bits, and a texel of `D32_Float_S8_UInt` is one `float`.
+**Depth textures.** Between the CPU and a format with a stencil, the updates and the copies with a staging texture transfer only the depth. A copy between two textures of the GPU has the stencil too. For the CPU, a texel of `D24_UNorm_S8_UInt` is 4 bytes with the depth in the 24 low bits, and a texel of `D32_Float_S8_UInt` is one `float`.
 
 **Resource sets.** A `ResourceLayout` describes what a slot of a pipeline expects, and a `ResourceSet` holds the resources for it. A set does not change after its creation. Create the ones that you use again, and give the rest directly to `SetGraphicsResources` or `SetComputeResources`.
 

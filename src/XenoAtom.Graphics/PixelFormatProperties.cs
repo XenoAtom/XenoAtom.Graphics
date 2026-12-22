@@ -24,7 +24,7 @@ namespace XenoAtom.Graphics
         /// </summary>
         public readonly uint MaxMipLevels;
         /// <summary>
-        /// The maximum supported number of array layers.
+        /// The maximum supported number of array layers. For <see cref="TextureUsage.Cubemap"/>, the number of cubes, as <see cref="TextureDescription.ArrayLayers"/>.
         /// </summary>
         public readonly uint MaxArrayLayers;
 

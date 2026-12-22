@@ -61,7 +61,7 @@ public sealed unsafe partial class GraphicsAdapter
     /// Checks the sizes and the counts of a description.
     /// </summary>
     internal static bool IsInLimits(in TextureDescription description, in VkImageFormatProperties limits)
-        => description.Width <= limits.maxExtent.width && description.Height <= limits.maxExtent.height && description.MipLevels <= limits.maxMipLevels
+        => description.Width <= limits.maxExtent.width && description.Height <= limits.maxExtent.height && description.Depth <= limits.maxExtent.depth && description.MipLevels <= limits.maxMipLevels
            && description.ArrayLayers <= limits.maxArrayLayers && (limits.sampleCounts & VkFormats.VdToVkSampleCount(description.SampleCount)) != 0;
 
     private bool TryGetExternalTextureProperties(in TextureDescription description, ExternalMemoryHandleType handleType, ulong? drmFormatModifier, out ExternalTextureProperties properties,

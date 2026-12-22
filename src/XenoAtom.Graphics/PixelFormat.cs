@@ -42,7 +42,7 @@
         /// in an 8-bit unsigned integer.
         /// </summary>
         /// <remarks>
-        /// The copies and the updates have only the depth, never the stencil. In the memory that the CPU reads or writes, a texel has 4 bytes: the depth is in the 24 low bits, and the 8 high bits are undefined.
+        /// The updates and the copies with a staging texture have only the depth; a copy between two other textures has the stencil too. In the memory that the CPU reads or writes, a texel has 4 bytes: the depth is in the 24 low bits, and the 8 high bits are undefined.
         /// </remarks>
         D24_UNorm_S8_UInt,
         /// <summary>
@@ -50,7 +50,7 @@
         /// in an 8-bit unsigned integer.
         /// </summary>
         /// <remarks>
-        /// The copies and the updates have only the depth, never the stencil. In the memory that the CPU reads or writes, a texel has 4 bytes: a <see cref="float"/>.
+        /// The updates and the copies with a staging texture have only the depth; a copy between two other textures has the stencil too. In the memory that the CPU reads or writes, a texel has 4 bytes: a <see cref="float"/>.
         /// </remarks>
         D32_Float_S8_UInt,
         /// <summary>

@@ -229,10 +229,10 @@ public sealed unsafe partial class Texture
     private static ref readonly TextureDescription Validate(GraphicsDevice device, in TextureDescription description, ExternalMemoryHandleType? handleType)
     {
         const TextureUsage Forbidden = TextureUsage.Staging | TextureUsage.Cubemap | TextureUsage.MutableFormat;
-        device.ThrowIfInvalid(description);
+        if (VkFormats.VdToVkTextureUsage(description.Usage, isExternal: true) == 0) throw new GraphicsException("An external texture must have a usage.");
+        device.ThrowIfInvalid(description, isExternal: true);
         if (description.Kind != TextureKind.Texture2D) throw new GraphicsException("An external texture must be a 2D one.");
         if ((description.Usage & Forbidden) != 0) throw new GraphicsException($"An external texture cannot have {nameof(TextureUsage)}.{description.Usage & Forbidden}.");
-        if (VkFormats.VdToVkTextureUsage(description.Usage, isExternal: true) == 0) throw new GraphicsException("An external texture must have a usage.");
         if (handleType is { } type)
         {
             var feature = GraphicsAdapter.GetRequiredFeature(type);

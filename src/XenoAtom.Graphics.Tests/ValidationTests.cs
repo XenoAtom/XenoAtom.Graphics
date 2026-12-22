@@ -422,6 +422,35 @@ public class ValidationTests : GraphicsDeviceTestBase
     }
 
     [TestMethod]
+    [DataRow(PixelFormat.D24_UNorm_S8_UInt)]
+    [DataRow(PixelFormat.D32_Float_S8_UInt)]
+    public void DepthOfAFormatWithAStencil_IsCopiedToAStagingTextureAndBack(PixelFormat format)
+    {
+        Assert.IsTrue(GD.GetPixelFormatSupport(format, TextureKind.Texture2D, TextureUsage.Staging));
+        if (!GD.GetPixelFormatSupport(format, TextureKind.Texture2D, TextureUsage.DepthStencil)) Assert.Inconclusive($"{format} is not supported.");
+        var description = TextureDescription.Texture2D(4, 4, 1, 1, format, TextureUsage.Staging);
+        var source = GD.CreateTexture(description);
+        var depth = GD.CreateTexture(description with { Usage = TextureUsage.DepthStencil });
+        var readback = GD.CreateTexture(description);
+        var is24Bits = format == PixelFormat.D24_UNorm_S8_UInt;
+        var texels = new uint[16];
+        for (var i = 0; i < texels.Length; i++) texels[i] = is24Bits ? (uint)i * 1_000_001 : BitConverter.SingleToUInt32Bits(i / 16f);
+        GD.UpdateTexture(source, texels, 0, 0, 0, 4, 4, 1, 0, 0);
+
+        using var cb = GD.CreateCommandBuffer();
+        cb.Begin();
+        cb.CopyTexture(source, depth);
+        cb.CopyTexture(depth, readback);
+        cb.End();
+        GD.Submit(cb).Wait();
+
+        // The 8 other bits have no defined value
+        var view = GD.Map<uint>(readback, MapMode.Read);
+        for (var i = 0; i < texels.Length; i++) Assert.AreEqual(texels[i], is24Bits ? view[i % 4, i / 4] & 0xFFFFFF : view[i % 4, i / 4]);
+        GD.Unmap(readback);
+    }
+
+    [TestMethod]
     public void DebugNames_OfAnyLength()
     {
         using var cb = GD.CreateCommandBuffer();

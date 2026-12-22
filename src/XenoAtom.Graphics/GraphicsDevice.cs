@@ -193,15 +193,8 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
             return true;
         }
 
-        var vkFormat = VkFormats.VdToVkPixelFormat(format, (usage & TextureUsage.DepthStencil) != 0);
-        if ((usage & TextureUsage.GenerateMipmaps) != 0 && !CanBlit(vkFormat)) return false;
-
-        // As the constructor of Texture does it
-        var result = vkGetPhysicalDeviceImageFormatProperties(Adapter.VkPhysicalDevice, vkFormat, VkFormats.VdToVkTextureType(kind), VK_IMAGE_TILING_OPTIMAL,
-            VkFormats.VdToVkTextureUsage(usage), Texture.GetCreateFlags(usage), out var vkProperties);
-        if (result == VK_ERROR_FORMAT_NOT_SUPPORTED) return false;
-
-        result.VkCheck("Unable to get the properties of a pixel format.");
+        if ((usage & TextureUsage.GenerateMipmaps) != 0 && !CanBlit(VkFormats.VdToVkPixelFormat(format))) return false;
+        if (!TryGetTextureLimits(format, kind, usage, isExternal: false, out var vkProperties)) return false;
         properties = new PixelFormatProperties(
             vkProperties.maxExtent.width,
             vkProperties.maxExtent.height,

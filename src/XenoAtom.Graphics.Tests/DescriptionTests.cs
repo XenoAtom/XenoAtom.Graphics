@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using XenoAtom.Graphics.Vk;
 
@@ -155,6 +156,56 @@ public class DescriptionTests : GraphicsDeviceTestBase
 
         // They are buffers, whatever the format of the images is
         Assert.IsTrue(GD.GetPixelFormatSupport(PixelFormat.ETC2_R8_G8_B8_UNorm, TextureKind.Texture2D, TextureUsage.Staging));
+    }
+
+    [TestMethod]
+    [DataRow(TextureKind.Texture1D, TextureUsage.Sampled)]
+    [DataRow(TextureKind.Texture2D, TextureUsage.Sampled)]
+    [DataRow(TextureKind.Texture2D, TextureUsage.Sampled | TextureUsage.Cubemap)]
+    [DataRow(TextureKind.Texture2D, TextureUsage.RenderTarget)]
+    [DataRow(TextureKind.Texture2D, TextureUsage.Storage)]
+    [DataRow(TextureKind.Texture3D, TextureUsage.Sampled)]
+    public void PixelFormatProperties_AreTheLimitsOfTheCreation(TextureKind kind, TextureUsage usage)
+    {
+        Assert.IsTrue(GD.GetPixelFormatSupport(Color, kind, usage, out var properties));
+        var description = new TextureDescription(8, kind == TextureKind.Texture1D ? 1u : 8, 1, 1, 1, Color, usage, kind);
+        if ((usage & TextureUsage.Cubemap) == 0)
+        {
+            // The faces of a cubemap would take too much memory
+            var row = description with { Width = properties.MaxWidth, Height = 1 };
+            GD.CreateTexture(row).Dispose();
+            Assert.Throws<GraphicsException>(() => GD.CreateTexture(row with { Width = properties.MaxWidth + 1 }));
+        }
+        GD.CreateTexture(description with { ArrayLayers = properties.MaxArrayLayers }).Dispose();
+        Assert.Throws<GraphicsException>(() => GD.CreateTexture(description with { ArrayLayers = properties.MaxArrayLayers + 1 }));
+        foreach (var count in Enum.GetValues<TextureSampleCount>())
+        {
+            if (properties.IsSampleCountSupported(count)) GD.CreateTexture(description with { SampleCount = count }).Dispose();
+            else Assert.Throws<GraphicsException>(() => GD.CreateTexture(description with { SampleCount = count }), $"{count}");
+        }
+    }
+
+    [TestMethod]
+    public void TexturesAboveTheGuaranteedLimits_DependOnTheirFormat()
+    {
+        // As an adapter whose formats support more than the limits that all of them have
+        ref var limits = ref Unsafe.AsRef(in GD.Adapter.Limits);
+        var actualLimits = limits;
+        limits.maxImageDimension1D = limits.maxImageDimension2D = limits.maxImageDimension3D = limits.maxImageDimensionCube = 16;
+        limits.maxImageArrayLayers = 2;
+        try
+        {
+            GD.CreateTexture(TextureDescription.Texture1D(64, 1, 4, Color, TextureUsage.Sampled));
+            GD.CreateTexture(TextureDescription.Texture2D(64, 64, 1, 4, Color, TextureUsage.RenderTarget));
+            GD.CreateTexture(TextureDescription.Texture2D(64, 64, 1, 2, Color, TextureUsage.Sampled | TextureUsage.Cubemap));
+            GD.CreateTexture(TextureDescription.Texture3D(64, 64, 64, 1, Color, TextureUsage.Sampled));
+            Assert.Throws<GraphicsException>(() => GD.CreateTexture(TextureDescription.Texture2D(1 << 20, 1, 1, 1, Color, TextureUsage.Sampled)));
+            Assert.Throws<GraphicsException>(() => GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1 << 20, Color, TextureUsage.Sampled)));
+        }
+        finally
+        {
+            limits = actualLimits;
+        }
     }
 
     [TestMethod]
