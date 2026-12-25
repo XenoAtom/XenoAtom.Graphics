@@ -367,7 +367,13 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
 
     private SwapchainSource CreateSource()
     {
-        if (!OperatingSystem.IsWindows()) return SwapchainSource.CreateHeadless();
+        if (!OperatingSystem.IsWindows())
+        {
+            // KosmicKrisp has no surface without a window
+            const string extension = "VK_EXT_headless_surface";
+            if (!GD.Adapter.Manager.EnabledInstanceExtensions.Contains(extension)) Assert.Inconclusive($"{extension} is not supported.");
+            return SwapchainSource.CreateHeadless();
+        }
 
         // A popup has no border: its size is the size of its surface
         const uint WS_POPUP = 0x80000000;

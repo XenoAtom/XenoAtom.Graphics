@@ -968,7 +968,7 @@ namespace XenoAtom.Graphics.Tests
                     {
                         foreach (var y in Enumerable.Range(0, (int)mipSize))
                         {
-                            Assert.AreEqual(map[x, y], expectedColor);
+                            Assert.AreEqual(expectedColor, map[x, y]);
                         }
                     }
 
