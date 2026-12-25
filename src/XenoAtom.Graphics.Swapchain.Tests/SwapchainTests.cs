@@ -448,6 +448,46 @@ public class SwapchainTests : GraphicsDeviceTestBase
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ImageAge_StaysZeroWhenNothingHasWrittenTheNewImage(bool readImage)
+    {
+        using var swapchain = new FakeSwapchain(GD);
+        using var commands = GD.CreateCommandBuffer();
+        Assert.AreEqual(SwapchainStatus.Success, swapchain.Acquire());
+        var image = swapchain.Framebuffer.ColorTargets[0].Target;
+        commands.Begin();
+        if (readImage)
+        {
+            var staging = GD.CreateTexture(TextureDescription.Texture2D(image.Width, image.Height, 1, 1, image.Format, TextureUsage.Staging));
+            commands.CopyTexture(image, staging);
+        }
+        commands.End();
+        GD.Submit(commands, swapchain);
+        Assert.AreEqual(SwapchainStatus.Success, swapchain.Present());
+
+        Assert.AreEqual(SwapchainStatus.Success, swapchain.Acquire());
+        Assert.AreEqual(0, swapchain.ImageAge);
+    }
+
+    [TestMethod]
+    public void ImageAge_IsKeptByAFrameWithoutChanges()
+    {
+        using var swapchain = new FakeSwapchain(GD);
+        Assert.AreEqual(0, RenderFrame(swapchain, 0));
+        using var commands = GD.CreateCommandBuffer();
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.AreEqual(SwapchainStatus.Success, swapchain.Acquire());
+            Assert.AreEqual(1, swapchain.ImageAge, $"Frame {i}");
+            commands.Begin();
+            commands.End();
+            GD.Submit(commands, swapchain);
+            Assert.AreEqual(SwapchainStatus.Success, swapchain.Present());
+        }
+    }
+
+    [TestMethod]
     public void ImageAge_IsZeroWhenTheContentIsNotCertain()
     {
         using var swapchain = new FakeSwapchain(GD);

@@ -146,6 +146,11 @@ public sealed unsafe partial class CommandBuffer
         return _recording!;
     }
 
+    /// <summary>
+    /// Checks whether a command of the current recording writes to a texture.
+    /// </summary>
+    internal bool HasWritten(Texture texture) => _recording!.Resources.HasWritten(texture);
+
     internal override void DestroyNative() => ReleaseRecording();
 
     private protected override void SetNativeName(string name)

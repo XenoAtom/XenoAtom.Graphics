@@ -259,6 +259,7 @@ internal sealed class ResourceTracker
         public GraphicsObject? Owner;
         public TrackedImage? Image;
         public bool IsReadByHost;
+        public bool HasImageWrite;
         public bool IsInModified;
         public State State;
 
@@ -344,9 +345,20 @@ internal sealed class ResourceTracker
     /// </summary>
     public void SetReadByHost(int id, GraphicsObject? owner) => GetEntry(id, owner).IsReadByHost = true;
 
+    /// <summary>
+    /// Checks whether a command writes to a texture. A change of its layout is not a write.
+    /// </summary>
+    public bool HasWritten(Texture texture)
+    {
+        if (texture.Id >= _slots.Length) return false;
+        ref readonly var slot = ref _slots[texture.Id];
+        return slot.Generation == _generation && _entries[slot.Index].HasImageWrite;
+    }
+
     public void UseImage(TrackedImage image, GraphicsObject? owner, in SubresourceRange range, in ResourceAccess access)
     {
         ref var entry = ref GetEntry(image.Id, owner, image);
+        if (access.IsWrite) entry.HasImageWrite = true;
         if (image.IsRestingForShaders && (access.IsWrite || access.Layout != image.RestingLayout)) AddModified(ref entry);
         var isWhole = range.MipLevels == image.MipLevels && range.Layers == image.Layers;
         if (entry.Subresources is null)

@@ -71,8 +71,8 @@ public abstract class Swapchain : GraphicsDeviceObject
     /// <para>A renderer can draw only what has changed since the image was presented: the changes of this frame, and with an age of <c>n</c> the ones of the <c>n - 1</c> frames before it. With 0, it
     /// must draw everything. A clear of the target by <see cref="CommandBuffer.ClearColorTarget"/> replaces the whole content.</para>
     /// <para>A frame is counted when <see cref="Present"/> returns <see cref="SwapchainStatus.Success"/> or <see cref="SwapchainStatus.Suboptimal"/>. The age is 0 whenever the content is not certain:
-    /// for new images, for all the images after a <see cref="Present"/> with another status, for an image that was presented without a command buffer, and always when the implementation does not keep
-    /// the content.</para>
+    /// for a new image until a command buffer writes to it, for all the images after a <see cref="Present"/> with another status, for an image that was presented without a command buffer, and always
+    /// when the implementation does not keep the content.</para>
     /// <para>The value is the one of the acquisition: it does not change with the submission of the frame.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">No image is acquired.</exception>
@@ -441,7 +441,9 @@ public abstract class Swapchain : GraphicsDeviceObject
                 SwapchainTexture = image.Texture
             });
             _images.IsUsed[_imageIndex] = true;
-            _isRendered = !description.CommandBuffers.IsEmpty;
+
+            // A frame without changes keeps the content of its image, when there is one: commands that only read a new image do not give it any
+            foreach (var commands in description.CommandBuffers) _isRendered |= _imageAge > 0 || commands.HasWritten(image.Texture);
             State = SwapchainState.Submitted;
             return LastSubmission;
         }
