@@ -24,6 +24,29 @@ namespace XenoAtom.Graphics
         /// </summary>
         public ResourceLayoutElementOptions Options;
 
+        // The default value is an element with one resource
+        private uint _countAfterFirst;
+
+        /// <summary>
+        /// The count of resources of the element: 1 by default, or the size of an array in the shaders.
+        /// </summary>
+        /// <remarks>
+        /// <para>Only a <see cref="ResourceKind.TextureReadOnly"/> or a <see cref="ResourceKind.Sampler"/> can be an array. <see cref="GraphicsAdapter.Limits"/> has the maximum counts, and the features
+        /// <see cref="GraphicsFeatures.SampledImageArrayDynamicIndexing"/>, <see cref="GraphicsFeatures.SampledImageArrayNonUniformIndexing"/>, <see cref="GraphicsFeatures.PartiallyBoundArrays"/> and
+        /// <see cref="GraphicsFeatures.RuntimeSizedArrays"/> say what a shader can do with it.</para>
+        /// <para>Each texture of the array counts as read by each draw or dispatch, even when the shader does not use it. So none of them can be a target of the framebuffer.</para>
+        /// </remarks>
+        /// <exception cref="ArgumentOutOfRangeException">The value is zero.</exception>
+        public uint Count
+        {
+            readonly get => _countAfterFirst + 1;
+            set
+            {
+                ArgumentOutOfRangeException.ThrowIfZero(value);
+                _countAfterFirst = value - 1;
+            }
+        }
+
         /// <summary>
         /// Constructs a new ResourceLayoutElementDescription.
         /// </summary>
@@ -64,7 +87,7 @@ namespace XenoAtom.Graphics
         /// <returns>True if all elements are equal; false otherswise.</returns>
         public bool Equals(ResourceLayoutElementDescription other)
         {
-            return Name == other.Name && Kind == other.Kind && Stages == other.Stages && Options == other.Options;
+            return Name == other.Name && Kind == other.Kind && Stages == other.Stages && Options == other.Options && Count == other.Count;
         }
 
         /// <inheritdoc />
@@ -76,7 +99,7 @@ namespace XenoAtom.Graphics
         /// <returns>A 32-bit signed integer that is the hash code for this instance.</returns>
         public override int GetHashCode()
         {
-            return HashHelper.Combine(Name?.GetHashCode() ?? 0, (int)Kind, (int)Stages, (int)Options);
+            return HashHelper.Combine(Name?.GetHashCode() ?? 0, (int)Kind, (int)Stages, (int)Options, (int)Count);
         }
     }
 

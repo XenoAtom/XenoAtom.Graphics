@@ -225,6 +225,10 @@ internal unsafe struct VkFeatureSet
             GraphicsFeatures.RobustBufferAccess => Bit(ref core.robustBufferAccess, enable),
             GraphicsFeatures.RobustImageAccess => Bit(ref _vulkan13.robustImageAccess, enable),
             GraphicsFeatures.VertexAttributeDivisor => Bit(ref _attributeDivisor.vertexAttributeInstanceRateDivisor, enable),
+            GraphicsFeatures.SampledImageArrayDynamicIndexing => Bit(ref core.shaderSampledImageArrayDynamicIndexing, enable),
+            GraphicsFeatures.SampledImageArrayNonUniformIndexing => Bit(ref _vulkan12.shaderSampledImageArrayNonUniformIndexing, enable),
+            GraphicsFeatures.PartiallyBoundArrays => Bit(ref _vulkan12.descriptorBindingPartiallyBound, enable),
+            GraphicsFeatures.RuntimeSizedArrays => Bit(ref _vulkan12.runtimeDescriptorArray, enable),
             // The extensions are enough
             GraphicsFeatures.Presentation
                 or GraphicsFeatures.ExternalMemoryFd or GraphicsFeatures.ExternalMemoryDmaBuf or GraphicsFeatures.ExternalMemoryWin32 or GraphicsFeatures.DrmFormatModifier

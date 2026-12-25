@@ -4,7 +4,9 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using XenoAtom.Graphics.Vk;
 using XenoAtom.Interop;
 using static XenoAtom.Interop.vulkan;
@@ -87,7 +89,7 @@ public sealed unsafe partial class GraphicsDevice
             stages |= shader.Stage;
         }
         if ((stages & ShaderStages.Vertex) == 0) throw new GraphicsException("A graphics pipeline must have a vertex shader.");
-        ThrowIfInvalidLayout(description.ResourceLayouts, description.PushConstantRanges, isCompute: false);
+        ThrowIfInvalidLayout(description.ResourceLayouts, description.PushConstantRanges, description.Outputs.ColorAttachments.Length, isCompute: false);
 
         foreach (VertexLayoutDescription layoutDesc in description.ShaderSet.VertexLayouts)
         {
@@ -133,7 +135,7 @@ public sealed unsafe partial class GraphicsDevice
         ThrowIfDisposed();
         ThrowIfCannotUse(description.ComputeShader);
         if (description.ComputeShader.Stage != ShaderStages.Compute) throw new GraphicsException($"The shader of a compute pipeline cannot be a {description.ComputeShader.Stage} one.");
-        ThrowIfInvalidLayout(description.ResourceLayouts, description.PushConstantRanges, isCompute: true);
+        ThrowIfInvalidLayout(description.ResourceLayouts, description.PushConstantRanges, 0, isCompute: true);
         if (description.RequestedSubgroupSize is not 0 and var subgroupSize)
         {
             if (!uint.IsPow2(subgroupSize) || subgroupSize < Adapter.MinSubgroupSize || subgroupSize > Adapter.MaxSubgroupSize)
@@ -147,11 +149,17 @@ public sealed unsafe partial class GraphicsDevice
     }
 
     // Checks what the draws and the dispatches give to the shaders
-    private void ThrowIfInvalidLayout(ResourceLayout[]? resourceLayouts, PushConstantRangeDescription[]? pushConstantRanges, bool isCompute)
+    private void ThrowIfInvalidLayout(ResourceLayout[]? resourceLayouts, PushConstantRangeDescription[]? pushConstantRanges, int colorTargetCount, bool isCompute)
     {
-        foreach (var layout in resourceLayouts ?? []) ThrowIfCannotUse(layout);
+        var elements = new List<ResourceLayoutElementDescription>();
+        foreach (var layout in resourceLayouts ?? [])
+        {
+            ThrowIfCannotUse(layout);
+            elements.AddRange(layout.Elements);
+        }
+        ThrowIfTooManyResources(CollectionsMarshal.AsSpan(elements), colorTargetCount);
 
-        var maxSize = Adapter.Limits.maxPushConstantsSize;
+        var maxSize = Adapter.VkLimits.maxPushConstantsSize;
         var stages = ShaderStages.None;
         foreach (var range in pushConstantRanges ?? [])
         {
@@ -166,6 +174,43 @@ public sealed unsafe partial class GraphicsDevice
             }
             if ((stages & range.ShaderStage) != 0) throw new GraphicsException($"A shader stage can have a single range of push constants: {stages & range.ShaderStage} has several of them.");
             stages |= range.ShaderStage;
+        }
+    }
+
+    // Checks the elements of a layout, or of all the ones of a pipeline
+    private void ThrowIfTooManyResources(ReadOnlySpan<ResourceLayoutElementDescription> elements, int colorTargetCount)
+    {
+        var limits = Adapter.Limits;
+        const ShaderStages AllStages = ShaderStages.Vertex | ShaderStages.Geometry | ShaderStages.Fragment | ShaderStages.Compute;
+        foreach (var stages in (ReadOnlySpan<ShaderStages>)[ShaderStages.Vertex, ShaderStages.Geometry, ShaderStages.Fragment, ShaderStages.Compute, AllStages])
+        {
+            var textureCount = 0UL;
+            var samplerCount = 0UL;
+            var resourceCount = stages == ShaderStages.Fragment ? (ulong)colorTargetCount : 0;
+            foreach (ref readonly var element in elements)
+            {
+                if ((element.Stages & stages) == 0) continue;
+                if (element.Kind == ResourceKind.TextureReadOnly) textureCount += element.Count;
+                if (element.Kind == ResourceKind.Sampler) samplerCount += element.Count;
+                else resourceCount += element.Count;
+            }
+
+            if (stages == AllStages)
+            {
+                ThrowIfOver(textureCount, limits.MaxTexturesPerPipeline, nameof(GraphicsLimits.MaxTexturesPerPipeline), stages);
+                ThrowIfOver(samplerCount, limits.MaxSamplersPerPipeline, nameof(GraphicsLimits.MaxSamplersPerPipeline), stages);
+            }
+            else
+            {
+                ThrowIfOver(textureCount, limits.MaxTexturesPerStage, nameof(GraphicsLimits.MaxTexturesPerStage), stages);
+                ThrowIfOver(samplerCount, limits.MaxSamplersPerStage, nameof(GraphicsLimits.MaxSamplersPerStage), stages);
+                ThrowIfOver(resourceCount, limits.MaxResourcesPerStage, nameof(GraphicsLimits.MaxResourcesPerStage), stages);
+            }
+        }
+
+        static void ThrowIfOver(ulong count, uint limit, string name, ShaderStages stages)
+        {
+            if (count > limit) throw new GraphicsException($"The layouts have {count} resources for {nameof(ShaderStages)}.{stages}, over the limit of the adapter: {nameof(GraphicsLimits)}.{name} is {limit}.");
         }
     }
 
@@ -250,7 +295,7 @@ public sealed unsafe partial class GraphicsDevice
         }
         if (isStaging) return;
 
-        ref readonly var limits = ref Adapter.Limits;
+        ref readonly var limits = ref Adapter.VkLimits;
         if ((description.Usage & Targets) != 0 && (description.Width > limits.maxFramebufferWidth || description.Height > limits.maxFramebufferHeight))
         {
             throw new GraphicsException($"A target cannot be larger than {limits.maxFramebufferWidth}x{limits.maxFramebufferHeight}.");
@@ -291,8 +336,8 @@ public sealed unsafe partial class GraphicsDevice
         // What ThrowIfInvalid refuses for all the formats. The array layers are the cubes of a cubemap, not their faces.
         if ((usage & Targets) != 0)
         {
-            properties.maxExtent.width = Math.Min(properties.maxExtent.width, Adapter.Limits.maxFramebufferWidth);
-            properties.maxExtent.height = Math.Min(properties.maxExtent.height, Adapter.Limits.maxFramebufferHeight);
+            properties.maxExtent.width = Math.Min(properties.maxExtent.width, Adapter.VkLimits.maxFramebufferWidth);
+            properties.maxExtent.height = Math.Min(properties.maxExtent.height, Adapter.VkLimits.maxFramebufferHeight);
         }
         if ((usage & TextureUsage.Cubemap) != 0) properties.maxArrayLayers /= 6;
         if ((usage & TextureUsage.Storage) != 0) properties.sampleCounts = VK_SAMPLE_COUNT_1_BIT;
@@ -481,7 +526,7 @@ public sealed unsafe partial class GraphicsDevice
             throw new GraphicsException(
                 "SamplerFilter.Anisotropic requires GraphicsFeatures.SamplerAnisotropy.");
         }
-        ref readonly var limits = ref Adapter.Limits;
+        ref readonly var limits = ref Adapter.VkLimits;
         if (description.Filter == SamplerFilter.Anisotropic && (description.MaximumAnisotropy < 1 || description.MaximumAnisotropy > limits.maxSamplerAnisotropy))
         {
             throw new GraphicsException($"The maximum anisotropy of a sampler must be between 1 and {limits.maxSamplerAnisotropy}: it is {description.MaximumAnisotropy}.");
@@ -526,7 +571,10 @@ public sealed unsafe partial class GraphicsDevice
     /// </summary>
     /// <param name="description">The description of the layout.</param>
     /// <returns>A new layout, to be disposed by the caller.</returns>
-    /// <exception cref="GraphicsException">An element has no stage that is enabled, an element that is not a buffer has <see cref="ResourceLayoutElementOptions.DynamicBinding"/>, or the driver failed.</exception>
+    /// <exception cref="GraphicsException">
+    /// An element has no stage that is enabled, an element that is not a buffer has <see cref="ResourceLayoutElementOptions.DynamicBinding"/>, an element that is not a texture to read or a sampler
+    /// is an array, there are more resources than <see cref="GraphicsAdapter.Limits"/> allows, or the driver failed.
+    /// </exception>
     public ResourceLayout CreateResourceLayout(in ResourceLayoutDescription description)
     {
         ThrowIfDisposed();
@@ -540,7 +588,12 @@ public sealed unsafe partial class GraphicsDevice
             {
                 throw new GraphicsException($"The element \"{element.Name}\" is a {element.Kind}: only the buffers can have {nameof(ResourceLayoutElementOptions)}.{nameof(ResourceLayoutElementOptions.DynamicBinding)}.");
             }
+            if (element.Count > 1 && element.Kind is not (ResourceKind.TextureReadOnly or ResourceKind.Sampler))
+            {
+                throw new GraphicsException($"The element \"{element.Name}\" is a {element.Kind}: only a {nameof(ResourceKind.TextureReadOnly)} or a {nameof(ResourceKind.Sampler)} can be an array.");
+            }
         }
+        ThrowIfTooManyResources(description.Elements, 0);
         return OnCreated(new ResourceLayout(this, description));
     }
 

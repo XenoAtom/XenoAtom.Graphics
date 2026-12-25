@@ -174,7 +174,7 @@ public class ValidationTests : GraphicsDeviceTestBase
     [TestMethod]
     public void UniformBufferRange_CannotBeAboveTheLimit()
     {
-        var limit = GD.Adapter.Limits.maxUniformBufferRange;
+        var limit = GD.Adapter.VkLimits.maxUniformBufferRange;
         if (limit > 1024 * 1024) Assert.Inconclusive("The limit is too high.");
 
         var buffer = GD.CreateBuffer(new BufferDescription(limit + 16, BufferUsage.UniformBuffer));
@@ -500,7 +500,7 @@ public class ValidationTests : GraphicsDeviceTestBase
     public void StagingTexture_CanHaveMoreLayersThanAnImage()
     {
         // It is a buffer, which can be copied to several images
-        var layers = GD.Adapter.Limits.maxImageArrayLayers + 1;
+        var layers = GD.Adapter.VkLimits.maxImageArrayLayers + 1;
         var description = TextureDescription.Texture2D(1, 1, 1, layers, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Staging);
         Assert.AreEqual(layers, GD.CreateTexture(description).ArrayLayers);
         Assert.Throws<GraphicsException>(() => GD.CreateTexture(description with { Usage = TextureUsage.Sampled }));

@@ -158,7 +158,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     public void SetVertexBuffer(uint index, DeviceBuffer buffer, uint offset)
     {
         EnsureCanUse(buffer);
-        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, Device.Adapter.Limits.maxVertexInputBindings);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, Device.Adapter.VkLimits.maxVertexInputBindings);
         if ((buffer.Usage & BufferUsage.VertexBuffer) == 0)
         {
             throw new GraphicsException("Buffer cannot be bound as a vertex buffer because it was not created with BufferUsage.VertexBuffer.");
@@ -255,7 +255,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// Sets the resources of a slot of the graphics pipeline, for this recording only. A <see cref="ResourceSet"/> costs less when the same resources are used again.
     /// </summary>
     /// <param name="slot">The index of the layout in the pipeline.</param>
-    /// <param name="resources">The resources, one per element of the layout.</param>
+    /// <param name="resources">The resources, in the order of the layout: see <see cref="ResourceSetDescription.BoundResources"/>.</param>
     /// <exception cref="GraphicsException">No recording has begun, no pipeline is set, or a resource does not match the layout of the slot or belongs to another recording.</exception>
     /// <exception cref="ObjectDisposedException">A resource is disposed.</exception>
     public void SetGraphicsResources(uint slot, params ReadOnlySpan<BindableResource> resources)
@@ -268,7 +268,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     /// Sets the resources of a slot of the compute pipeline, for this recording only. A <see cref="ResourceSet"/> costs less when the same resources are used again.
     /// </summary>
     /// <param name="slot">The index of the layout in the pipeline.</param>
-    /// <param name="resources">The resources, one per element of the layout.</param>
+    /// <param name="resources">The resources, in the order of the layout: see <see cref="ResourceSetDescription.BoundResources"/>.</param>
     /// <inheritdoc cref="SetGraphicsResources" path="/exception" />
     public void SetComputeResources(uint slot, params ReadOnlySpan<BindableResource> resources)
     {
@@ -1059,9 +1059,9 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
         {
             throw new GraphicsException($"{nameof(stride)} parameter must be a multiple of 4, and cannot be smaller than the size of the corresponding argument structure.");
         }
-        if (drawCount > Device.Adapter.Limits.maxDrawIndirectCount)
+        if (drawCount > Device.Adapter.VkLimits.maxDrawIndirectCount)
         {
-            throw new GraphicsException($"The adapter cannot execute more than {Device.Adapter.Limits.maxDrawIndirectCount} indirect draws at once.");
+            throw new GraphicsException($"The adapter cannot execute more than {Device.Adapter.VkLimits.maxDrawIndirectCount} indirect draws at once.");
         }
         ValidateIndirect(indirectBuffer, offset, drawCount == 0 ? 0 : (ulong)(drawCount - 1) * stride + argumentSize);
     }

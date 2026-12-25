@@ -116,12 +116,12 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
     /// <summary>
     /// Gets the required alignment, in bytes, of the offsets of the uniform buffers: <see cref="DeviceBufferRange.Offset"/> plus the dynamic offset must be a multiple of it.
     /// </summary>
-    public uint UniformBufferMinOffsetAlignment => (uint)Adapter.Limits.minUniformBufferOffsetAlignment;
+    public uint UniformBufferMinOffsetAlignment => (uint)Adapter.VkLimits.minUniformBufferOffsetAlignment;
 
     /// <summary>
     /// Gets the required alignment, in bytes, of the offsets of the structured buffers: <see cref="DeviceBufferRange.Offset"/> plus the dynamic offset must be a multiple of it.
     /// </summary>
-    public uint StructuredBufferMinOffsetAlignment => (uint)Adapter.Limits.minStorageBufferOffsetAlignment;
+    public uint StructuredBufferMinOffsetAlignment => (uint)Adapter.VkLimits.minStorageBufferOffsetAlignment;
 
     /// <summary>
     /// Gets a sampler created with <see cref="SamplerDescription.Point"/>, owned by this device.

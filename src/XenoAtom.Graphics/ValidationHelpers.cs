@@ -16,18 +16,28 @@ namespace XenoAtom.Graphics
         {
             ResourceLayoutElementDescription[] elements = layout.Elements;
 
-            if (elements.Length != resources.Length)
+            // The last places can be omitted when they are in an array
+            if (resources.Length != layout.ResourceCount
+                && (resources.Length > layout.ResourceCount || !layout.IsPartiallyBound(elements.Length - 1) || resources.Length < layout.FirstResources[^1]))
             {
                 throw new GraphicsException(
-                    $"The number of resources specified ({resources.Length}) must be equal to the number of resources in the {nameof(ResourceLayout)} ({elements.Length}).");
+                    $"The number of resources specified ({resources.Length}) must be equal to the number of resources in the {nameof(ResourceLayout)} ({layout.ResourceCount}).");
             }
 
-            for (int i = 0; i < elements.Length; i++)
+            var elementIndex = 0;
+            var elementEnd = 0;
+            for (int i = 0; i < resources.Length; i++)
             {
-                ref readonly var element = ref elements[i];
+                if (i == elementEnd) elementEnd += (int)elements[elementIndex++].Count;
+                ref readonly var element = ref elements[elementIndex - 1];
                 ref readonly var range = ref resources[i];
+                if (range.Resource is null && element.Count > 1)
+                {
+                    if (layout.IsPartiallyBound(elementIndex - 1)) continue;
+                    throw new GraphicsException($"The slot {i}, in the array \"{element.Name}\", has no resource: this requires {nameof(GraphicsFeatures)}.{nameof(GraphicsFeatures.PartiallyBoundArrays)}.");
+                }
                 ValidateResourceKind(element.Kind, range, (uint)i);
-                gd.ThrowIfCannotUse(range.Resource);
+                gd.ThrowIfCannotUse(range.Resource!);
                 if (range.Generation != 0 && range.Generation != generation)
                 {
                     throw new GraphicsException($"The {nameof(TransientBufferRange)} in slot {i} can be used only by the recording that allocated it, and not in a {nameof(ResourceSet)}.");
@@ -51,7 +61,7 @@ namespace XenoAtom.Graphics
                         throw new GraphicsException($"The {nameof(DeviceBufferRange)} in slot {i}, of {range.SizeInBytes} bytes at the offset {range.Offset}, is empty or not in its buffer of {buffer.SizeInBytes} bytes.");
                     }
 
-                    var maxSize = element.Kind == ResourceKind.UniformBuffer ? gd.Adapter.Limits.maxUniformBufferRange : gd.Adapter.Limits.maxStorageBufferRange;
+                    var maxSize = element.Kind == ResourceKind.UniformBuffer ? gd.Adapter.VkLimits.maxUniformBufferRange : gd.Adapter.VkLimits.maxStorageBufferRange;
                     if (range.SizeInBytes > maxSize)
                     {
                         throw new GraphicsException($"The buffer in slot {i} has {range.SizeInBytes} bytes, but this device can bind only {maxSize} of them for a {element.Kind}: use a {nameof(DeviceBufferRange)}.");

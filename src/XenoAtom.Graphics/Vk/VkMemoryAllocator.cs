@@ -257,10 +257,10 @@ internal sealed unsafe class VkMemoryAllocator : IDisposable
         _physicalDevice = adapter.VkPhysicalDevice;
         _properties = adapter.MemoryProperties;
         _maxAllocationSize = adapter.MaxMemoryAllocationSize;
-        BufferImageGranularity = adapter.Limits.bufferImageGranularity;
-        _nonCoherentAtomSize = adapter.Limits.nonCoherentAtomSize;
+        BufferImageGranularity = adapter.VkLimits.bufferImageGranularity;
+        _nonCoherentAtomSize = adapter.VkLimits.nonCoherentAtomSize;
         _hasBudget = hasBudget;
-        MaxNativeAllocationCount = (int)Math.Min(adapter.Limits.maxMemoryAllocationCount, int.MaxValue);
+        MaxNativeAllocationCount = (int)Math.Min(adapter.VkLimits.maxMemoryAllocationCount, int.MaxValue);
         _pools = new VkMemoryPool?[_properties.memoryTypeCount];
     }
 

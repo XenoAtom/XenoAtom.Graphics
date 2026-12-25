@@ -77,6 +77,8 @@ var canUseBC = (device.Features & GraphicsFeatures.TextureCompressionBC) != 0;
 
 `RequiredExtensions` and `OptionalExtensions` enable Vulkan extensions that the library does not know, for code that uses `GraphicsDevice.VulkanInfo` to call Vulkan itself.
 
+`GraphicsAdapter.Limits` has the maximum sizes and counts, such as the size of a texture or the textures that a shader can read. `GraphicsDevice.GetPixelFormatSupport` says what is possible with a format.
+
 To start faster, store `GraphicsDevice.GetPipelineCacheData` when the application ends, and give it to `GraphicsDeviceOptions.PipelineCacheData` the next time.
 
 ## Resources and lifetime
@@ -112,6 +114,38 @@ using var layout = device.CreateResourceLayout(new ResourceLayoutDescription(
     new ResourceLayoutElementDescription("Sampler", ResourceKind.Sampler, ShaderStages.Fragment)));
 using var set = device.CreateResourceSet(new ResourceSetDescription(layout, texture, device.LinearSampler));
 ```
+
+**Arrays of textures.** A draw can choose among many textures when an element of the layout has a `Count`. The resources of the array follow each other in the set:
+
+```glsl
+#extension GL_EXT_nonuniform_qualifier : require
+layout(set = 0, binding = 0) uniform sampler Sampler;
+layout(set = 0, binding = 1) uniform texture2D Textures[];
+...
+Color = texture(sampler2D(Textures[nonuniformEXT(Index)], Sampler), Position);
+```
+
+```csharp
+var size = Math.Min(1000, Math.Min(device.Adapter.Limits.MaxTexturesPerStage, device.Adapter.Limits.MaxTexturesPerPipeline));
+using var layout = device.CreateResourceLayout(new ResourceLayoutDescription(
+    new ResourceLayoutElementDescription("Sampler", ResourceKind.Sampler, ShaderStages.Fragment),
+    new ResourceLayoutElementDescription("Textures", ResourceKind.TextureReadOnly, ShaderStages.Fragment) { Count = size }));
+BindableResource[] resources = [device.LinearSampler, .. textures]; // At most `size` textures
+using var set = device.CreateResourceSet(new ResourceSetDescription(layout, resources));
+```
+
+Vulkan 1.3 guarantees only a few textures and an index that is a constant of the shader. For the rest, test the features:
+
+| Feature | What it allows |
+|---|---|
+| `SampledImageArrayDynamicIndexing` | an index that is the same for the whole draw |
+| `SampledImageArrayNonUniformIndexing` | an index for each vertex or fragment, with `nonuniformEXT` |
+| `RuntimeSizedArrays` | an array without a size in the shader |
+| `PartiallyBoundArrays` | places without a texture (`default`), and less resources than the array has at its end. The shader must not read them |
+
+Without `PartiallyBoundArrays`, fill the empty places with any texture. When the limits are lower than what you need, make several draws.
+
+The library does not know which textures a shader reads: each one of the array counts as read by each draw or dispatch. So the barriers are right for all of them, and a texture of the array cannot be a target of the current framebuffer, even when the shader does not read it: leave its place empty during this pass. The cost for the CPU grows with the array, so do not make it larger than needed.
 
 **Threads.** All the members of the manager, the adapters and the device can be called from any thread, except the disposal of the device and of the manager. One thread at a time can use a command buffer or a swapchain.
 

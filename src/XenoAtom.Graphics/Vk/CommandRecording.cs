@@ -203,13 +203,14 @@ internal sealed unsafe partial class CommandRecording
         var setLayout = layout.VkDescriptorSetLayout;
         while (true)
         {
-            if (_descriptorPoolIndex == _descriptorPools.Count) _descriptorPools.Add(CreateDescriptorPool((uint)layout.Elements.Length));
+            var isNewPool = _descriptorPoolIndex == _descriptorPools.Count;
+            if (isNewPool) _descriptorPools.Add(CreateDescriptorPool(layout));
 
             var info = new VkDescriptorSetAllocateInfo { descriptorPool = _descriptorPools[_descriptorPoolIndex], descriptorSetCount = 1, pSetLayouts = &setLayout };
             var set = default(VkDescriptorSet);
             var result = _device.IsFailing(NativeCall.AllocateDescriptorSet) ? VK_ERROR_OUT_OF_HOST_MEMORY : vkAllocateDescriptorSets(_device.VkDevice, info, &set);
             if (result == VK_SUCCESS) return set;
-            if (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL) result.VkCheck("Unable to allocate a descriptor set.");
+            if (isNewPool || (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL)) result.VkCheck("Unable to allocate a descriptor set.");
             _descriptorPoolIndex++;
         }
     }
@@ -286,7 +287,8 @@ internal sealed unsafe partial class CommandRecording
         _hasDescriptorSets = false;
     }
 
-    private VkDescriptorPool CreateDescriptorPool(uint minimumDescriptorCount)
+    // The pool can have at least one set of the layout
+    private VkDescriptorPool CreateDescriptorPool(ResourceLayout layout)
     {
         const uint SetCount = 256;
         ReadOnlySpan<VkDescriptorType> types =
@@ -297,7 +299,12 @@ internal sealed unsafe partial class CommandRecording
         var sizes = stackalloc VkDescriptorPoolSize[types.Length];
         for (var i = 0; i < types.Length; i++)
         {
-            sizes[i] = new VkDescriptorPoolSize { type = types[i], descriptorCount = Math.Max(SetCount * 2, minimumDescriptorCount) };
+            var count = 0u;
+            foreach (ref readonly var element in layout.Elements.AsSpan())
+            {
+                if (VkFormats.VdToVkDescriptorType(element.Kind, element.Options) == types[i]) count += element.Count;
+            }
+            sizes[i] = new VkDescriptorPoolSize { type = types[i], descriptorCount = Math.Max(SetCount * 2, count) };
         }
         var info = new VkDescriptorPoolCreateInfo { maxSets = SetCount, poolSizeCount = (uint)types.Length, pPoolSizes = sizes };
         vkCreateDescriptorPool(_device.VkDevice, info, null, out var pool).VkCheck("Unable to create a descriptor pool.");

@@ -158,8 +158,28 @@ public enum GraphicsFeatures : ulong
     DualSourceBlend = 1UL << 42,
 
     /// <summary>
+    /// Arrays of textures or of samplers in a shader (<see cref="ResourceLayoutElementDescription.Count"/>), with an index that is not a constant but is the same for all the vertices, fragments
+    /// or groups of a draw or of a dispatch. Without it, the index is a constant of the shader.
+    /// </summary>
+    SampledImageArrayDynamicIndexing = 1UL << 43,
+
+    /// <summary>
+    /// Arrays of textures in a shader (<see cref="ResourceLayoutElementDescription.Count"/>), with another index for each vertex or fragment of a draw: <c>nonuniformEXT</c> in GLSL,
+    /// <c>NonUniformResourceIndex</c> in HLSL.
+    /// </summary>
+    SampledImageArrayNonUniformIndexing = 1UL << 44,
+
+    /// <summary>
+    /// Arrays of textures or of samplers with places that have no resource, as long as no shader uses them: see <see cref="ResourceSetDescription.BoundResources"/>.
+    /// </summary>
+    PartiallyBoundArrays = 1UL << 45,
+
+    /// <summary>Arrays of textures or of samplers whose size is not in the shader: <c>uniform texture2D Textures[]</c> in GLSL.</summary>
+    RuntimeSizedArrays = 1UL << 46,
+
+    /// <summary>
     /// The features enabled by default when the adapter supports them: all the ones that cost nothing when they are not used, that is, all but
     /// <see cref="RobustBufferAccess"/> and <see cref="RobustImageAccess"/>.
     /// </summary>
-    Default = ((1UL << 43) - 1) & ~(RobustBufferAccess | RobustImageAccess)
+    Default = ((1UL << 47) - 1) & ~(RobustBufferAccess | RobustImageAccess)
 }

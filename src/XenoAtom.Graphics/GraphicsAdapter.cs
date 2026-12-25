@@ -24,9 +24,10 @@ public sealed unsafe partial class GraphicsAdapter
     private readonly HashSet<string> _extensions;
 
     internal readonly VkPhysicalDevice VkPhysicalDevice;
-    internal readonly VkPhysicalDeviceLimits Limits;
+    internal readonly VkPhysicalDeviceLimits VkLimits;
     internal readonly VkPhysicalDeviceMemoryProperties MemoryProperties;
     internal readonly ulong MaxMemoryAllocationSize;
+    internal readonly uint MaxPerSetDescriptors;
     internal readonly Guid PipelineCacheUuid;
 
     // The family with graphics and compute used by the devices, or uint.MaxValue.
@@ -51,7 +52,8 @@ public sealed unsafe partial class GraphicsAdapter
         var version = new VkVersion(baseProperties.apiVersion);
         _apiVersion = new((int)version.Major, (int)version.Minor, (int)version.Patch, 0);
         var hasMinimumVersion = baseProperties.apiVersion >= GraphicsManager.VkApiVersion;
-        Limits = baseProperties.limits;
+        VkLimits = baseProperties.limits;
+        Limits = new GraphicsLimits(baseProperties.limits);
         vkGetPhysicalDeviceMemoryProperties(physicalDevice, out MemoryProperties);
 
         // An older adapter cannot create a device: it is listed with its identity, which exists since Vulkan 1.1
@@ -72,6 +74,7 @@ public sealed unsafe partial class GraphicsAdapter
         MaxSubgroupSize = vulkan13.maxSubgroupSize;
         SupportsComputeSubgroupSize = (vulkan13.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
         MaxMemoryAllocationSize = vulkan11.maxMemoryAllocationSize;
+        MaxPerSetDescriptors = vulkan11.maxPerSetDescriptors;
         MaxTimelineValueDifference = vulkan12.maxTimelineSemaphoreValueDifference;
 
         DeviceName = Marshal.PtrToStringUTF8((nint)baseProperties.deviceName)!;
@@ -157,6 +160,11 @@ public sealed unsafe partial class GraphicsAdapter
     /// Gets the optional features that a device of this adapter can enable.
     /// </summary>
     public GraphicsFeatures SupportedFeatures { get; }
+
+    /// <summary>
+    /// Gets the maximum sizes and counts of this adapter.
+    /// </summary>
+    public GraphicsLimits Limits { get; internal set; }
 
     /// <summary>
     /// Gets the names of the Vulkan device extensions that a device of this adapter can enable.

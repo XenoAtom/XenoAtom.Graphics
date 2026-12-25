@@ -10,7 +10,7 @@ namespace XenoAtom.Graphics;
 /// Describes a <see cref="ResourceSet"/>, for its creation by <see cref="GraphicsDevice.CreateResourceSet(in ResourceSetDescription)"/>.
 /// </summary>
 /// <param name="layout">The layout of the set.</param>
-/// <param name="boundResources">The resources, one per element of the layout, in the same order.</param>
+/// <param name="boundResources">The resources, in the order of the layout: see <see cref="BoundResources"/>.</param>
 public struct ResourceSetDescription(ResourceLayout layout, params BindableResource[] boundResources) : IEquatable<ResourceSetDescription>
 {
     /// <summary>
@@ -19,8 +19,12 @@ public struct ResourceSetDescription(ResourceLayout layout, params BindableResou
     public ResourceLayout Layout = layout;
 
     /// <summary>
-    /// The resources, one per element of the <see cref="Layout"/>, in the same order.
+    /// The resources, one per element of the <see cref="Layout"/>, in the same order. An array has its <see cref="ResourceLayoutElementDescription.Count"/> of consecutive places.
     /// </summary>
+    /// <remarks>
+    /// With <see cref="GraphicsFeatures.PartiallyBoundArrays"/>, a place of an array can have no resource (<c>default</c>), and the last places can be omitted when the last element is an array. A shader
+    /// must not use them: Vulkan does not say what happens.
+    /// </remarks>
     public BindableResource[] BoundResources = boundResources;
 
     /// <inheritdoc />

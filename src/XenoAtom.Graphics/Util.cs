@@ -51,7 +51,7 @@ internal static unsafe class Util
     internal static ulong ComputeMipOffset(Texture texture, uint mipLevel)
     {
         // Enough for the texels of all the formats, and for the copies of the depth formats
-        var alignment = Math.Max(16, texture.Device.Adapter.Limits.nonCoherentAtomSize);
+        var alignment = Math.Max(16, texture.Device.Adapter.VkLimits.nonCoherentAtomSize);
         var offset = 0UL;
         for (var level = 0u; level < mipLevel; level++)
         {

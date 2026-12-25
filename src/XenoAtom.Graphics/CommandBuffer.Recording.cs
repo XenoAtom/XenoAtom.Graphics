@@ -107,6 +107,7 @@ public sealed unsafe partial class CommandBuffer
 
     // Where the uses of transient resources are collected, before a slot takes them
     private ResourceUse[] _collectedUses = [];
+    private DescriptorData[] _descriptorData = [];
 
     private VertexBufferSlot[] _vertexBuffers = new VertexBufferSlot[4];
     private DeviceBuffer? _indexBuffer;
@@ -270,14 +271,17 @@ public sealed unsafe partial class CommandBuffer
         ValidationHelpers.ValidateResources(Device, layout, resources, recording.Generation);
 
         recording.Resources.Retain(layout);
-        foreach (ref readonly var resource in resources) recording.Resources.Retain(resource.Resource!);
+        foreach (ref readonly var resource in resources)
+        {
+            if (resource.Resource is { } used) recording.Resources.Retain(used);
+        }
 
         if (_collectedUses.Length < resources.Length) _collectedUses = new ResourceUse[resources.Length];
-        var data = stackalloc DescriptorData[resources.Length];
-        ResourceUse.Collect(layout, resources, data, _collectedUses, out var readCount, out var useCount);
+        if (_descriptorData.Length < resources.Length) _descriptorData = new DescriptorData[resources.Length];
+        ResourceUse.Collect(layout, resources, _descriptorData, _collectedUses, out var readCount, out var useCount);
 
         var descriptorSet = recording.AllocateDescriptorSet(layout);
-        layout.UpdateSet(descriptorSet, data);
+        fixed (DescriptorData* data = _descriptorData) layout.UpdateSet(descriptorSet, resources, data);
 
         // The slot keeps its previous resources when something fails before
         ref var slot = ref point.Slots[index];

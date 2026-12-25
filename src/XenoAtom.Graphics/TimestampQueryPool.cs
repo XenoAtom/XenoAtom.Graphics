@@ -75,7 +75,7 @@ public sealed unsafe class TimestampQueryPool : GraphicsDeviceObject
 
         Device.CheckDeviceResult(result, "Unable to get the result of a query.");
         // A double cannot hold all the bits of the ticks
-        time = TimeSpan.FromTicks(long.CreateSaturating(ticks * (decimal)(double)Device.Adapter.Limits.timestampPeriod / TimeSpan.NanosecondsPerTick));
+        time = TimeSpan.FromTicks(long.CreateSaturating(ticks * (decimal)(double)Device.Adapter.VkLimits.timestampPeriod / TimeSpan.NanosecondsPerTick));
         return true;
     }
 

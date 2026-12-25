@@ -258,7 +258,7 @@ public class DescriptionTests : GraphicsDeviceTestBase
     public void TexturesAboveTheGuaranteedLimits_DependOnTheirFormat()
     {
         // As an adapter whose formats support more than the limits that all of them have
-        ref var limits = ref Unsafe.AsRef(in GD.Adapter.Limits);
+        ref var limits = ref Unsafe.AsRef(in GD.Adapter.VkLimits);
         var actualLimits = limits;
         limits.maxImageDimension1D = limits.maxImageDimension2D = limits.maxImageDimension3D = limits.maxImageDimensionCube = 16;
         limits.maxImageArrayLayers = 2;

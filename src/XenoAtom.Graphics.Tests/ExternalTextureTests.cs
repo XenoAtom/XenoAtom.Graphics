@@ -206,7 +206,7 @@ public class ExternalTextureTests : GraphicsDeviceTestBase
         foreach (var invalid in new[]
         {
             valid with { MipLevels = 6 }, valid with { MipLevels = 0 }, valid with { ArrayLayers = 0 }, valid with { MipLevels = 2, SampleCount = TextureSampleCount.Count4 },
-            valid with { Width = GD.Adapter.Limits.maxFramebufferWidth + 1 }, valid with { ArrayLayers = GD.Adapter.Limits.maxImageArrayLayers + 1 }, sampled with { Format = PixelFormat.D32_Float_S8_UInt }, sampled with { Format = PixelFormat.D24_UNorm_S8_UInt }
+            valid with { Width = GD.Adapter.VkLimits.maxFramebufferWidth + 1 }, valid with { ArrayLayers = GD.Adapter.VkLimits.maxImageArrayLayers + 1 }, sampled with { Format = PixelFormat.D32_Float_S8_UInt }, sampled with { Format = PixelFormat.D24_UNorm_S8_UInt }
         })
         {
             Assert.Throws<GraphicsException>(() => GD.CreateExportableTexture(invalid, export));
