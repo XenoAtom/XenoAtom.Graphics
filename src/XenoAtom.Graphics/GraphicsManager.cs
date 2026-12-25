@@ -250,9 +250,14 @@ public sealed unsafe class GraphicsManager : GraphicsObject
     /// Creates a new <see cref="GraphicsManager"/> with the specified options.
     /// </summary>
     /// <param name="options">Options for the graphics manager.</param>
+    /// <remarks>
+    /// On macOS, the Vulkan loader is the one in the folder of the application, or in the folder <c>lib</c> of the environment variable <c>VULKAN_SDK</c>, or the one that the system finds, or the one
+    /// in <c>/usr/local/lib</c> or <c>/opt/homebrew/lib</c>. An application that sets <see cref="vulkan.VulkanDllImporterResolver"/> before the first call chooses it itself.
+    /// </remarks>
     /// <exception cref="GraphicsException">Vulkan or a required instance extension is not available on this system, or its loader is older than <see cref="MinimumApiVersion"/>.</exception>
     public static GraphicsManager Create(in GraphicsManagerOptions options)
     {
+        VulkanLoader.Register();
         try
         {
             return new GraphicsManager(options);

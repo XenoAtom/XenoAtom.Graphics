@@ -18,6 +18,8 @@ XenoAtom.Graphics is a low-level graphics library for .NET powered by Vulkan 1.3
 
 You need .NET 11 and a driver for Vulkan 1.3. A software driver such as Lavapipe is enough. No window system is needed.
 
+On macOS, install the [Vulkan SDK](https://vulkan.lunarg.com/), whose driver KosmicKrisp translates Vulkan to Metal. The library finds the Vulkan loader in the folder of the application, in `lib` of the environment variable `VULKAN_SDK`, in `/usr/local/lib` and in `/opt/homebrew/lib`. When several drivers are installed, the variable `VK_DRIVER_FILES` of the loader chooses one: MoltenVK supports only Vulkan 1.2 in its older versions. There is no swapchain for the windows of macOS.
+
 ```console
 $ dotnet add package XenoAtom.Graphics
 ```
