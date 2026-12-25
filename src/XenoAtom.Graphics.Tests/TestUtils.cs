@@ -51,6 +51,14 @@ namespace XenoAtom.Graphics.Tests
             {
                 return;
             }
+
+            // Skip a false report of old validation layers, such as 1.4.309. For a copy between a buffer and an image, they count bufferRowLength * bufferImageHeight texels
+            // from the start of the copy, which can go beyond the buffer, into the memory of the image. Vulkan accesses only the texels of the copy.
+            // The layers have no such check since 1.4.316: https://github.com/KhronosGroup/Vulkan-ValidationLayers/issues/10125
+            if (kind == DebugLogKind.Validation && message.Contains("Detected overlap between source and dest regions in memory"))
+            {
+                return;
+            }
             lock (_logBuilder)
             {
                 _hasWarningOrErrorLogs = true;
