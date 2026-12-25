@@ -32,6 +32,9 @@ public class TextureArrayBenchmarks : GraphicsBenchmark
 
     protected override void Initialize()
     {
+        const GraphicsFeatures Required = GraphicsFeatures.RuntimeSizedArrays | GraphicsFeatures.SampledImageArrayNonUniformIndexing;
+        if ((Device.Features & Required) != Required) throw new NotSupportedException($"The shader needs {Required & ~Device.Features}.");
+
         _commands = Device.CreateCommandBuffer();
         _target = Device.CreateTexture(TextureDescription.Texture2D(16, 16, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget));
         _framebuffer = Device.CreateFramebuffer(new FramebufferDescription(null, _target));
@@ -61,6 +64,7 @@ public class TextureArrayBenchmarks : GraphicsBenchmark
 
     protected override void Uninitialize()
     {
+        if (_commands is null) return;
         _commands.Dispose();
         _set.Dispose();
         foreach (var texture in _textures) texture.Dispose();

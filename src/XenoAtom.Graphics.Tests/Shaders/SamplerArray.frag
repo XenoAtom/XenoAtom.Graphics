@@ -15,5 +15,5 @@ layout(location = 0) out vec4 Color;
 void main()
 {
     // In the middle of two texels: one of them with a filter by points, the mean with a linear one
-    Color = textureLod(sampler2D(Textures[nonuniformEXT(Index / 2)], Samplers[nonuniformEXT(Index % 2)]), vec2(0.5, 0.5), 0.0) + Added;
+    Color = textureLod(nonuniformEXT(sampler2D(Textures[nonuniformEXT(Index / 2)], Samplers[nonuniformEXT(Index % 2)])), vec2(0.5, 0.5), 0.0) + Added;
 }

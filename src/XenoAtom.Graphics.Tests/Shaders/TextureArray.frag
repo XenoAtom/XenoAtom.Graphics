@@ -9,5 +9,5 @@ layout(location = 0) out vec4 Color;
 
 void main()
 {
-    Color = textureLod(sampler2D(Textures[nonuniformEXT(Index)], Sampler), vec2(0.5), 0.0);
+    Color = textureLod(nonuniformEXT(sampler2D(Textures[nonuniformEXT(Index)], Sampler)), vec2(0.5), 0.0);
 }

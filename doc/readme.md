@@ -122,11 +122,13 @@ using var set = device.CreateResourceSet(new ResourceSetDescription(layout, text
 layout(set = 0, binding = 0) uniform sampler Sampler;
 layout(set = 0, binding = 1) uniform texture2D Textures[];
 ...
-Color = texture(sampler2D(Textures[nonuniformEXT(Index)], Sampler), Position);
+Color = texture(nonuniformEXT(sampler2D(Textures[nonuniformEXT(Index)], Sampler)), Position);
 ```
 
 ```csharp
-var size = Math.Min(1000, Math.Min(device.Adapter.Limits.MaxTexturesPerStage, device.Adapter.Limits.MaxTexturesPerPipeline));
+var limits = device.Adapter.Limits;
+var size = Math.Min(1000u, Math.Min(limits.MaxTexturesPerStage, limits.MaxTexturesPerPipeline));
+size = Math.Min(size, limits.MaxResourcesPerStage - 1); // The color target counts, and so do the buffers and the other textures, but not the samplers
 using var layout = device.CreateResourceLayout(new ResourceLayoutDescription(
     new ResourceLayoutElementDescription("Sampler", ResourceKind.Sampler, ShaderStages.Fragment),
     new ResourceLayoutElementDescription("Textures", ResourceKind.TextureReadOnly, ShaderStages.Fragment) { Count = size }));
@@ -142,6 +144,8 @@ Vulkan 1.3 guarantees only a few textures and an index that is a constant of the
 | `SampledImageArrayNonUniformIndexing` | an index for each vertex or fragment, with `nonuniformEXT` |
 | `RuntimeSizedArrays` | an array without a size in the shader |
 | `PartiallyBoundArrays` | places without a texture (`default`), and fewer resources than the array has, at its end. The shader must not read them |
+
+Write `nonuniformEXT` both around the index and around the `sampler2D`, as above. Without the second one, the shader compiles and works with some drivers only.
 
 Without `PartiallyBoundArrays`, fill the empty places with any texture. When the limits are lower than what you need, make several draws.
 
