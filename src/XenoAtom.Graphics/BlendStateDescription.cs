@@ -58,6 +58,12 @@ namespace XenoAtom.Graphics
         public static BlendStateDescription SingleOverrideBlend => new(default, BlendAttachmentDescription.OverrideBlend);
 
         /// <summary>
+        /// Describes a blend state in which a single color target is blended with <see cref="BlendAttachmentDescription.PremultipliedAlphaBlend"/>.
+        /// </summary>
+        /// <remarks>It has a new array at each call: read it once for several pipelines.</remarks>
+        public static BlendStateDescription SinglePremultipliedAlphaBlend => new(default, BlendAttachmentDescription.PremultipliedAlphaBlend);
+
+        /// <summary>
         /// Describes a blend state in which a single color target is blended with <see cref="BlendAttachmentDescription.AlphaBlend"/>.
         /// </summary>
         /// <remarks>It has a new array at each call: read it once for several pipelines.</remarks>

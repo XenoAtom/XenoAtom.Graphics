@@ -5,11 +5,13 @@ namespace XenoAtom.Graphics.Tests
 {
     internal static class TestShaders
     {
-        public static Shader[] LoadVertexFragment(GraphicsDevice device, string setName)
+        public static Shader[] LoadVertexFragment(GraphicsDevice device, string setName) => LoadVertexFragment(device, setName, setName);
+
+        public static Shader[] LoadVertexFragment(GraphicsDevice device, string vertexName, string fragmentName)
         {
             return device.CreateFromSpirv(
-                new ShaderDescription(ShaderStages.Vertex, File.ReadAllBytes(GetPath(setName, ShaderStages.Vertex)), "main"u8),
-                new ShaderDescription(ShaderStages.Fragment, File.ReadAllBytes(GetPath(setName, ShaderStages.Fragment)), "main"u8),
+                new ShaderDescription(ShaderStages.Vertex, File.ReadAllBytes(GetPath(vertexName, ShaderStages.Vertex)), "main"u8),
+                new ShaderDescription(ShaderStages.Fragment, File.ReadAllBytes(GetPath(fragmentName, ShaderStages.Fragment)), "main"u8),
                 new CrossCompileOptions(false, false, new SpecializationConstant[]
                 {
                     new SpecializationConstant(100, false)

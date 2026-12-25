@@ -53,5 +53,25 @@
         /// Each component is multiplied by (1 - the matching component in constant factor specified in <see cref="BlendStateDescription.BlendFactor"/>).
         /// </summary>
         InverseBlendFactor,
+        /// <summary>
+        /// Each component is multiplied by the matching component of the second color of the fragment shader.
+        /// </summary>
+        /// <remarks>
+        /// The second color is the output <c>layout(location = 0, index = 1)</c>, beside the one with <c>index = 0</c> which is the source color. This factor and the next three need
+        /// <see cref="GraphicsFeatures.DualSourceBlend"/>, and a pipeline with a single color target.
+        /// </remarks>
+        Source1Color,
+        /// <summary>
+        /// Each component is multiplied by (1 - the matching component of the second color of the fragment shader). See <see cref="Source1Color"/>.
+        /// </summary>
+        InverseSource1Color,
+        /// <summary>
+        /// Each component is multiplied by the alpha component of the second color of the fragment shader. See <see cref="Source1Color"/>.
+        /// </summary>
+        Source1Alpha,
+        /// <summary>
+        /// Each component is multiplied by (1 - the alpha component of the second color of the fragment shader). See <see cref="Source1Color"/>.
+        /// </summary>
+        InverseSource1Alpha,
     }
 }

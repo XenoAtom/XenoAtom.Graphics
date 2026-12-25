@@ -6,6 +6,7 @@ XenoAtom.Graphics is a low-level graphics library for .NET powered by Vulkan 1.3
 - [Adapters, devices and features](#adapters-devices-and-features)
 - [Resources and lifetime](#resources-and-lifetime)
 - [Commands and submissions](#commands-and-submissions)
+- [Colors and blending](#colors-and-blending)
 - [Synchronization](#synchronization)
 - [Swapchains](#swapchains)
 - [Writing a swapchain](#writing-a-swapchain)
@@ -156,6 +157,35 @@ commands.Draw(6);
 ```
 
 A range is valid only in the recording that allocated it, which is checked.
+
+## Colors and blending
+
+A `BlendAttachmentDescription` says how a color target combines what a fragment shader writes, the source, with what it already has, the destination. The presets are:
+
+| Preset | Result | The shader writes |
+|---|---|---|
+| `OverrideBlend` | source | any color |
+| `PremultipliedAlphaBlend` | source + destination × (1 - source alpha) | a color already multiplied by its alpha |
+| `AlphaBlend` | source × source alpha + destination × (1 - source alpha) | a color that is not multiplied |
+| `AdditiveBlend` | source × source alpha + destination | a color that is not multiplied |
+
+Only `PremultipliedAlphaBlend` gives a target that can itself be drawn on another one with the same preset: `AlphaBlend` also multiplies the alpha by itself.
+
+**Two sources.** A fragment shader can write a second color for the factors of the blending. The text for the sub-pixels of a screen needs it, because each channel has its own coverage:
+
+```glsl
+layout(location = 0, index = 0) out vec4 Color;    // The premultiplied color, multiplied by the coverage
+layout(location = 0, index = 1) out vec4 Coverage; // The alpha of the color, multiplied by the coverage of each channel
+```
+
+```csharp
+var canUseTwoSources = (device.Features & GraphicsFeatures.DualSourceBlend) != 0;
+var text = new BlendAttachmentDescription(true,
+    BlendFactor.One, BlendFactor.InverseSource1Color, BlendFunction.Add,
+    BlendFactor.One, BlendFactor.InverseSource1Alpha, BlendFunction.Add);
+```
+
+A pipeline that blends with the second color has a single color target.
 
 ## Synchronization
 
@@ -524,7 +554,7 @@ using var manager = GraphicsManager.Create(options);
 - There is no conversion of YCbCr images: a format such as NV12 cannot be imported.
 - A dma-buf has one file descriptor for all its planes.
 - Vulkan says when a present is finished only with `VK_EXT_swapchain_maintenance1` or `VK_KHR_swapchain_maintenance1`. Without them, the library destroys the old images of a window when the queue has completed the work submitted until their replacement. This is the usual way, but Vulkan does not guarantee that it is enough.
-- There is no tessellation, no blending with two sources, and no ASTC compression.
+- There is no tessellation and no ASTC compression.
 
 ## Migrating from the previous API
 
@@ -559,4 +589,4 @@ What is renamed or removed:
 | `BlendStateDescription.SingleOverrideBlend` and the others, fields | properties, which give a new value at each call |
 | `BlendAttachmentDescription.Disabled`, `BlendStateDescription.SingleDisabled` | `OverrideBlend`, `SingleOverrideBlend`: they give the same result, and no longer enable the blending |
 | `ShaderDescription.Debug` | removed: it had no effect |
-| the tessellation stages, `DualSourceBlend`, `TextureCompressionASTC` | removed: they were not complete |
+| the tessellation stages, `TextureCompressionASTC` | removed: they were not complete |

@@ -154,9 +154,12 @@ public enum GraphicsFeatures : ulong
     /// <summary><see cref="VertexLayoutDescription.InstanceStepRate"/> above 1 (<c>VK_KHR_vertex_attribute_divisor</c>).</summary>
     VertexAttributeDivisor = 1UL << 41,
 
+    /// <summary>Blending with a second color of the fragment shader: <see cref="BlendFactor.Source1Color"/> and the three other factors like it.</summary>
+    DualSourceBlend = 1UL << 42,
+
     /// <summary>
     /// The features enabled by default when the adapter supports them: all the ones that cost nothing when they are not used, that is, all but
     /// <see cref="RobustBufferAccess"/> and <see cref="RobustImageAccess"/>.
     /// </summary>
-    Default = ((1UL << 42) - 1) & ~(RobustBufferAccess | RobustImageAccess)
+    Default = ((1UL << 43) - 1) & ~(RobustBufferAccess | RobustImageAccess)
 }

@@ -190,6 +190,7 @@ internal unsafe struct VkFeatureSet
             GraphicsFeatures.GeometryShader => Bit(ref core.geometryShader, enable),
             GraphicsFeatures.MultipleViewports => Bit(ref core.multiViewport, enable),
             GraphicsFeatures.IndependentBlend => Bit(ref core.independentBlend, enable),
+            GraphicsFeatures.DualSourceBlend => Bit(ref core.dualSrcBlend, enable),
             GraphicsFeatures.SampleRateShading => Bit(ref core.sampleRateShading, enable),
             GraphicsFeatures.FillModeNonSolid => Bit(ref core.fillModeNonSolid, enable),
             GraphicsFeatures.DepthClamp => Bit(ref core.depthClamp, enable),

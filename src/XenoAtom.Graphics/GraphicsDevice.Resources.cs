@@ -69,6 +69,16 @@ public sealed unsafe partial class GraphicsDevice
             }
         }
 
+        // The attachments that the pipeline does not have are ignored
+        if (description.Outputs.ColorAttachments.Length != 0 && Array.Exists(blendAttachments, attachment => attachment.UsesSecondSource))
+        {
+            if ((Features & GraphicsFeatures.DualSourceBlend) == 0)
+            {
+                throw new GraphicsException($"{nameof(BlendFactor)}.{nameof(BlendFactor.Source1Color)} and the other factors of the second color require {nameof(GraphicsFeatures)}.{nameof(GraphicsFeatures.DualSourceBlend)}.");
+            }
+            if (blendAttachments.Length != 1) throw new GraphicsException($"A pipeline that blends with the second color of the fragment shader must have one color target, not {blendAttachments.Length}.");
+        }
+
         var stages = ShaderStages.None;
         foreach (var shader in description.ShaderSet.Shaders)
         {

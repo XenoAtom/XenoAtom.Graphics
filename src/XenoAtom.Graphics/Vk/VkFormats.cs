@@ -327,6 +327,14 @@ namespace XenoAtom.Graphics.Vk
                     return VK_BLEND_FACTOR_CONSTANT_COLOR;
                 case BlendFactor.InverseBlendFactor:
                     return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
+                case BlendFactor.Source1Color:
+                    return VK_BLEND_FACTOR_SRC1_COLOR;
+                case BlendFactor.InverseSource1Color:
+                    return VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR;
+                case BlendFactor.Source1Alpha:
+                    return VK_BLEND_FACTOR_SRC1_ALPHA;
+                case BlendFactor.InverseSource1Alpha:
+                    return VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
                 default:
                     throw Illegal.Value<BlendFactor>();
             }

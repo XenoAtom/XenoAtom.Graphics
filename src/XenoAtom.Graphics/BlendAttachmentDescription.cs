@@ -132,7 +132,30 @@ namespace XenoAtom.Graphics
         };
 
         /// <summary>
-        /// Describes a blend attachment state in which the source and destination are blended in an inverse relationship.
+        /// Describes a blend attachment state in which the source covers the destination by its alpha, for colors that are already multiplied by their alpha. The result is premultiplied too.
+        /// Settings:
+        ///     BlendEnabled = true
+        ///     ColorWriteMask = ColorWriteMask.All
+        ///     SourceColorFactor = BlendFactor.One
+        ///     DestinationColorFactor = BlendFactor.InverseSourceAlpha
+        ///     ColorFunction = BlendFunction.Add
+        ///     SourceAlphaFactor = BlendFactor.One
+        ///     DestinationAlphaFactor = BlendFactor.InverseSourceAlpha
+        ///     AlphaFunction = BlendFunction.Add
+        /// </summary>
+        public static readonly BlendAttachmentDescription PremultipliedAlphaBlend = new()
+        {
+            BlendEnabled = true,
+            SourceColorFactor = BlendFactor.One,
+            DestinationColorFactor = BlendFactor.InverseSourceAlpha,
+            ColorFunction = BlendFunction.Add,
+            SourceAlphaFactor = BlendFactor.One,
+            DestinationAlphaFactor = BlendFactor.InverseSourceAlpha,
+            AlphaFunction = BlendFunction.Add,
+        };
+
+        /// <summary>
+        /// Describes a blend attachment state in which the source and destination are blended in an inverse relationship, for colors that are not multiplied by their alpha.
         /// Settings:
         ///     BlendEnabled = true
         ///     ColorWriteMask = ColorWriteMask.All
@@ -176,5 +199,12 @@ namespace XenoAtom.Graphics
             DestinationAlphaFactor = BlendFactor.One,
             AlphaFunction = BlendFunction.Add,
         };
+
+        /// <summary>
+        /// Gets a value indicating whether a factor reads the second color of the fragment shader. Vulkan checks it even when the blending is not enabled.
+        /// </summary>
+        internal readonly bool UsesSecondSource => IsSecondSource(SourceColorFactor) || IsSecondSource(DestinationColorFactor) || IsSecondSource(SourceAlphaFactor) || IsSecondSource(DestinationAlphaFactor);
+
+        private static bool IsSecondSource(BlendFactor factor) => factor is >= BlendFactor.Source1Color and <= BlendFactor.InverseSource1Alpha;
     }
 }
