@@ -257,7 +257,6 @@ public sealed unsafe class GraphicsManager : GraphicsObject
     /// <exception cref="GraphicsException">Vulkan or a required instance extension is not available on this system, or its loader is older than <see cref="MinimumApiVersion"/>.</exception>
     public static GraphicsManager Create(in GraphicsManagerOptions options)
     {
-        VulkanLoader.Register();
         try
         {
             return new GraphicsManager(options);

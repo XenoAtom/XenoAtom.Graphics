@@ -1,7 +1,5 @@
 using System;
-using System.IO;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
-using XenoAtom.Graphics.Vk;
 using static XenoAtom.Interop.vulkan;
 
 namespace XenoAtom.Graphics.Tests;
@@ -86,20 +84,5 @@ public class GraphicsAdapterTests
 
         Assert.IsFalse(manager.TryGetAdapterByUuid(Guid.Empty, out _));
         Assert.IsFalse(manager.TryGetAdapterByDrmNode(new DrmNode(uint.MaxValue, uint.MaxValue), out _));
-    }
-
-    /// <summary>
-    /// The SDK that the user has chosen comes before the loader that the system finds.
-    /// </summary>
-    [TestMethod]
-    [DataRow(null)]
-    [DataRow("")]
-    [DataRow("VulkanSDK")]
-    [DataRow("/VulkanSDK/macOS")]
-    public void LoaderOnMacOS_IsSearchedInAbsoluteFolders(string? sdkFolder)
-    {
-        string?[] folders = [null, "/usr/local/lib", "/opt/homebrew/lib"];
-        if (Path.IsPathFullyQualified(sdkFolder ?? "")) folders = [Path.Combine(sdkFolder!, "lib"), .. folders];
-        CollectionAssert.AreEqual(folders, new System.Collections.Generic.List<string?>(VulkanLoader.GetFolders(sdkFolder)));
     }
 }
