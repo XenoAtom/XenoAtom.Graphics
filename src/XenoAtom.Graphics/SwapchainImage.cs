@@ -20,7 +20,7 @@ public readonly record struct SwapchainImage(Texture Texture, ExternalTextureSta
     }
 
     /// <summary>
-    /// Gets the state in which the target gives the texture back, to keep its content from one use to the next. By default, the content is discarded, as it is by the first use.
+    /// Gets the state in which the target gives the texture back, to keep its content from one use to the next: see <see cref="SwapchainAcquisition.IsContentKept"/>. By default, the content is discarded, as it is by the first use.
     /// </summary>
     public ExternalTextureState AcquireState { get; init; }
 }

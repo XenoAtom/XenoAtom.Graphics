@@ -12,6 +12,7 @@ namespace XenoAtom.Graphics.Tests;
 internal sealed class SoftwareSwapchain : Swapchain
 {
     private const int FrameCount = 2;
+    private const TextureUsage Usage = TextureUsage.RenderTarget;
 
     // The copies of the images that the CPU reads
     private Texture[] _staging = [];
@@ -43,7 +44,7 @@ internal sealed class SoftwareSwapchain : Swapchain
 
     protected override void ResizeCore(uint width, uint height)
     {
-        var description = TextureDescription.Texture2D(width, height, 1, 1, PixelFormat.B8_G8_R8_A8_UNorm, _colorFormat is null ? TextureUsage.RenderTarget : TextureUsage.RenderTarget | TextureUsage.MutableFormat);
+        var description = TextureDescription.Texture2D(width, height, 1, 1, PixelFormat.B8_G8_R8_A8_UNorm, _colorFormat is null ? Usage : Usage | TextureUsage.MutableFormat);
         var display = new byte[width * height * 4];
         var staging = new Texture[FrameCount];
         var textures = new Texture[FrameCount];
@@ -71,8 +72,8 @@ internal sealed class SoftwareSwapchain : Swapchain
 
     protected override SwapchainStatus AcquireCore(TimeSpan timeout, out SwapchainAcquisition acquisition)
     {
-        // PresentCore waits for the GPU: an image is always free
-        acquisition = new SwapchainAcquisition(_nextFrame);
+        // PresentCore waits for the GPU: an image is always free. The copies do not change it.
+        acquisition = new SwapchainAcquisition(_nextFrame) { IsContentKept = true };
         _nextFrame = (_nextFrame + 1) % FrameCount;
         return SwapchainStatus.Success;
     }

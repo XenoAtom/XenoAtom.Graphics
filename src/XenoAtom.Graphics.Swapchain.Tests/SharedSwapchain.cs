@@ -14,7 +14,7 @@ namespace XenoAtom.Graphics.Tests;
 internal sealed class SharedSwapchain : Swapchain
 {
     private const int FrameCount = 3;
-    private const TextureUsage Usage = TextureUsage.RenderTarget | TextureUsage.TransferSource;
+    private const TextureUsage Usage = TextureUsage.RenderTarget | TextureUsage.TransferSource | TextureUsage.TransferDestination;
 
     private readonly Compositor _compositor;
     private readonly PixelFormat? _colorFormat;
@@ -80,7 +80,7 @@ internal sealed class SharedSwapchain : Swapchain
             isAttached = true;
 
             // Last: from here, the images belong to the base class and the next frame uses them
-            SetImages(textures.Select(texture => new SwapchainImage(texture, Compositor.SharedState)).ToArray(), _colorFormat, null, null);
+            SetImages(textures.Select(texture => new SwapchainImage(texture, Compositor.SharedState) { AcquireState = Compositor.SharedState }).ToArray(), _colorFormat, null, null);
         }
         catch
         {
@@ -126,7 +126,7 @@ internal sealed class SharedSwapchain : Swapchain
             }
             CloseFence(ref frame);
         }
-        acquisition = new SwapchainAcquisition(_nextFrame, wait);
+        acquisition = new SwapchainAcquisition(_nextFrame, wait) { IsContentKept = true }; // The compositor only reads it
         _nextFrame = (_nextFrame + 1) % FrameCount;
         return SwapchainStatus.Success;
     }

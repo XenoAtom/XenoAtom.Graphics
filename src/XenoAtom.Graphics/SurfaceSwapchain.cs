@@ -112,7 +112,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         if (status is SwapchainStatus.Success or SwapchainStatus.Suboptimal)
         {
             semaphore.SetSignaled(true);
-            acquisition = new SwapchainAcquisition((int)imageIndex, semaphore);
+            acquisition = new SwapchainAcquisition((int)imageIndex, semaphore) { IsContentKept = true };
         }
         return status;
     }
@@ -243,8 +243,8 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             preTransform = (capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0 ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : capabilities.currentTransform,
             compositeAlpha = ChooseCompositeAlpha(capabilities.supportedCompositeAlpha),
 
-            // The hidden part of an image that is clipped cannot be read
-            clipped = (usage & TextureUsage.TransferSource) == 0
+            // An image that is clipped loses its hidden parts: it could not be read, nor completed by a next frame
+            clipped = false
         };
 
         if (_swapchain is null)
@@ -277,7 +277,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             textures = Array.ConvertAll(images, image => new Texture(Device, description, image.Value.Handle));
             var presentState = new ExternalTextureState(TextureLayout.PresentSource);
             swapchain.Textures = textures;
-            SetImages(Array.ConvertAll(textures, texture => new SwapchainImage(texture, presentState)), colorFormat, _depthFormat, null);
+            SetImages(Array.ConvertAll(textures, texture => new SwapchainImage(texture, presentState) { AcquireState = presentState }), colorFormat, _depthFormat, null);
         }
         catch
         {

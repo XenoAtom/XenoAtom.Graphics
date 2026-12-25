@@ -43,6 +43,54 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
     }
 
     /// <summary>
+    /// The images are not cleared between the frames: each one has the color of the frame that its age says.
+    /// </summary>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ImageAge_IsTheOneOfTheContent(bool vsync)
+    {
+        using var swapchain = CreateSwapchain(vsync);
+        const int FrameCount = 30;
+        const int ResizedFrame = 20;
+        var colors = new RgbaByte[FrameCount];
+        var ages = new int[FrameCount];
+        for (var frame = 0; frame < FrameCount; frame++)
+        {
+            if (frame == ResizedFrame)
+            {
+                ResizeWindow(InitialWidth / 2, InitialHeight);
+                swapchain.Resize(InitialWidth / 2, InitialHeight);
+            }
+            Assert.AreEqual(SwapchainStatus.Success, swapchain.Acquire());
+            var age = ages[frame] = swapchain.ImageAge;
+            var image = swapchain.Framebuffer.ColorTargets[0].Target;
+            if ((image.Usage & TextureUsage.TransferSource) == 0) Assert.Inconclusive("The images of the surface cannot be read.");
+            var color = new RgbaFloat(frame * 8 / 255f, 1, 0, 1);
+            colors[frame] = image.Format is PixelFormat.B8_G8_R8_A8_UNorm ? new RgbaByte(0, 255, (byte)(frame * 8), 255) : new RgbaByte((byte)(frame * 8), 255, 0, 255);
+
+            using var readback = GD.CreateTexture(TextureDescription.Texture2D(image.Width, image.Height, 1, 1, image.Format, TextureUsage.Staging));
+            using var commands = GD.CreateCommandBuffer();
+            commands.Begin();
+            commands.CopyTexture(image, readback);
+            commands.SetFramebuffer(swapchain.Framebuffer);
+            commands.ClearColorTarget(0, color);
+            commands.End();
+            var submission = GD.Submit(commands, swapchain);
+            Assert.AreEqual(SwapchainStatus.Success, swapchain.Present());
+            submission.Wait();
+            if (age == 0) continue;
+
+            Assert.AreEqual(colors[frame - age], GD.Map<RgbaByte>(readback, MapMode.Read)[7, 9], $"Frame {frame} with the age {age}");
+            GD.Unmap(readback);
+        }
+        TestContext!.WriteLine($"{swapchain.ImageCount} images with the ages {string.Join(' ', ages)}");
+        Assert.AreEqual(0, ages[0]);
+        Assert.AreEqual(0, ages[ResizedFrame]);
+        Assert.IsTrue(ages[ResizedFrame - 1] > 0 && ages[^1] > 0);
+    }
+
+    /// <summary>
     /// A surface that has only the other kind of format gives the wanted one through a view.
     /// </summary>
     [TestMethod]

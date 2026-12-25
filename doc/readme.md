@@ -324,6 +324,23 @@ swapchain.Dispose();
 - `SwapchainSource` creates the surface of a Win32, Xlib or Wayland window. `CreateHeadless` gives a surface that nothing shows, for tests. With Xlib, call `XInitThreads` before any other function of Xlib. The display and the window belong to you, and must live longer than the swapchain.
 - With `SyncToVerticalBlank`, each frame is shown and `Acquire` waits for the display. Without it, a new frame replaces the one that waits or is shown at once, with a possible tearing, when the system can.
 
+**Partial frames.** An image that comes back still has an older frame. `ImageAge` says how many frames ago it was presented, so that a user interface draws only what has changed since:
+
+```csharp
+changes.Add(areaOfThisFrame); // One area per frame that is presented, the last one is the current frame
+var age = swapchain.ImageAge;
+if (age == 0 || age > changes.Count)
+{
+    DrawAll(commands);
+}
+else
+{
+    for (var i = 1; i <= age; i++) DrawArea(commands, changes[^i]);
+}
+```
+
+The age is 0 when the content is not certain, for example for a new image, or after a present that has failed: draw everything. The images can come back in any order. `ClearColorTarget` clears the whole target: in a partial frame, draw the background inside of a scissor.
+
 The device needs `GraphicsFeatures.Presentation` for these surfaces, which is enabled when the system has it. A swapchain written outside of the library does not need it.
 
 ## Writing a swapchain
@@ -377,7 +394,7 @@ sealed class MemorySwapchain : Swapchain
 
     protected override SwapchainStatus AcquireCore(TimeSpan timeout, out SwapchainAcquisition acquisition)
     {
-        acquisition = new SwapchainAcquisition(_next); // Always free: PresentCore waits for the GPU
+        acquisition = new SwapchainAcquisition(_next) { IsContentKept = true }; // Always free: PresentCore waits for the GPU
         _next = (_next + 1) % FrameCount;
         return SwapchainStatus.Success;
     }
@@ -446,7 +463,7 @@ sealed class SharedSwapchain(GraphicsDevice device, ICompositor compositor) : Sw
             }
 
             // Last: from here, the images belong to the base class
-            SetImages(Array.ConvertAll(textures, texture => new SwapchainImage(texture!, state)), null, null);
+            SetImages(Array.ConvertAll(textures, texture => new SwapchainImage(texture!, state) { AcquireState = state }), null, null);
         }
         catch
         {
@@ -479,7 +496,7 @@ sealed class SharedSwapchain(GraphicsDevice device, ICompositor compositor) : Sw
             _compositor.Close(fence);
         }
 
-        acquisition = new SwapchainAcquisition(_next, frame.Acquired!);
+        acquisition = new SwapchainAcquisition(_next, frame.Acquired!) { IsContentKept = true };
         _next = (_next + 1) % FrameCount;
         return SwapchainStatus.Success;
     }
@@ -527,6 +544,7 @@ What to decide in a real one:
 - **Shutdown.** `DisposeCore` stops the target. If the target may go on after it, because it is in another process or could not be stopped, let an object that lives longer dispose the result of `HoldImages`, before the disposal of the device.
 - **Abandoned frames.** A `Resize` or a disposal can come after `Acquire` or after the submission. The base class consumes the signals of the semaphores that nobody waits for, then calls `CancelAcquireCore`: the semaphores and the image are free when the token that it receives is completed.
 - **Images from elsewhere.** When the display allocates the images (with GBM for example), import them: see `ImportTexture` below. Give what must live as long as the images to the last parameter of `SetImages`: it is disposed when the GPU and the target have both finished with them.
+- **Partial frames.** `ImageAge` is 0 until the implementation says that nothing but the frames writes to the images: with `SwapchainAcquisition.IsContentKept`, and for the external ones with the `AcquireState` in which the target gives them back. The base class counts the frames.
 - **Linear colors.** When the target wants images without sRGB, create them with `TextureUsage.MutableFormat`, and give the format with sRGB to `SetImages`: the framebuffers have it, and the images keep theirs.
 - **Errors.** When `ResizeCore` throws, the swapchain has nothing to acquire until the next `Resize`. Call `SetImages` last, so that the target already knows the images; until then the textures are yours to dispose. When `PresentCore` throws, the image is still submitted and `Present` can be called again. Call `Fault` first when the target is lost: the swapchain can then only be disposed. The base class does it when the fence of the frame was already exported.
 

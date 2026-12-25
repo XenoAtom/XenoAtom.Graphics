@@ -12,7 +12,7 @@ namespace XenoAtom.Graphics;
 /// </summary>
 /// <remarks>
 /// <para>A frame is made of <see cref="Acquire()"/>, one submission with <see cref="SubmitDescription.Swapchain"/> that renders to the <see cref="Framebuffer"/>, then
-/// <see cref="Present"/>. Several command buffers can render to the image, all in this submission. The content of the image is undefined when it is acquired.</para>
+/// <see cref="Present"/>. Several command buffers can render to the image, all in this submission. The image has the content of an older frame, or an undefined one: see <see cref="ImageAge"/>.</para>
 /// <para>One thread at a time can use a swapchain, its submission included. It owns its images, its framebuffers and its depth texture.</para>
 /// <para>
 /// To write another swapchain, derive from this class, and give images to <see cref="SetImages(ReadOnlySpan{SwapchainImage}, PixelFormat?, IDisposable?)"/> in the constructor and in <see cref="ResizeCore"/>. They are external textures when the target
@@ -31,6 +31,8 @@ public abstract class Swapchain : GraphicsDeviceObject
 
     // The frame
     private int _imageIndex;
+    private int _imageAge;
+    private bool _isRendered;
     private SemaphoreOperation? _acquireSemaphore;
     private SemaphoreOperation? _presentSemaphore;
 
@@ -61,6 +63,20 @@ public abstract class Swapchain : GraphicsDeviceObject
     /// <exception cref="InvalidOperationException">No image is acquired.</exception>
     public Framebuffer Framebuffer
         => State is SwapchainState.Acquired or SwapchainState.Submitted ? _images!.Framebuffers[_imageIndex] : throw new InvalidOperationException("The swapchain has no acquired image.");
+
+    /// <summary>
+    /// Gets how many frames ago the content of the acquired image was presented: 1 for the previous frame, or 0 when the content is undefined.
+    /// </summary>
+    /// <remarks>
+    /// <para>A renderer can draw only what has changed since the image was presented: the changes of this frame, and with an age of <c>n</c> the ones of the <c>n - 1</c> frames before it. With 0, it
+    /// must draw everything. A clear of the target by <see cref="CommandBuffer.ClearColorTarget"/> replaces the whole content.</para>
+    /// <para>A frame is counted when <see cref="Present"/> returns <see cref="SwapchainStatus.Success"/> or <see cref="SwapchainStatus.Suboptimal"/>. The age is 0 whenever the content is not certain:
+    /// for new images, for all the images after a <see cref="Present"/> with another status, for an image that was presented without a command buffer, and always when the implementation does not keep
+    /// the content.</para>
+    /// <para>The value is the one of the acquisition: it does not change with the submission of the frame.</para>
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">No image is acquired.</exception>
+    public int ImageAge => State is SwapchainState.Acquired or SwapchainState.Submitted ? _imageAge : throw new InvalidOperationException("The swapchain has no acquired image.");
 
     /// <summary>
     /// Gets the formats of the framebuffers, for the creation of a <see cref="Pipeline"/>. They can change with <see cref="Resize"/>.
@@ -136,6 +152,8 @@ public abstract class Swapchain : GraphicsDeviceObject
         }
         _imageIndex = acquisition.ImageIndex;
         _acquireSemaphore = GetOperation(acquisition.WaitSemaphore);
+        _imageAge = _images!.TakeContent(_imageIndex, acquisition.IsContentKept);
+        _isRendered = false;
         State = SwapchainState.Acquired;
         return status;
     }
@@ -169,6 +187,7 @@ public abstract class Swapchain : GraphicsDeviceObject
             if (exception is GraphicsDeviceLostException || _presentSemaphore is { Semaphore.IsConsumed: true }) Fault(exception);
             throw;
         }
+        _images!.OnPresented(_imageIndex, status is SwapchainStatus.Success or SwapchainStatus.Suboptimal, _isRendered);
         State = SwapchainState.Idle;
         return status;
     }
@@ -422,6 +441,7 @@ public abstract class Swapchain : GraphicsDeviceObject
                 SwapchainTexture = image.Texture
             });
             _images.IsUsed[_imageIndex] = true;
+            _isRendered = !description.CommandBuffers.IsEmpty;
             State = SwapchainState.Submitted;
             return LastSubmission;
         }
@@ -515,10 +535,15 @@ public abstract class Swapchain : GraphicsDeviceObject
         private readonly IDisposable? _resources;
         private readonly Texture? _depth;
 
+        // The number of the last frame presented, and of the one that each image contains: 0 when its content is not certain
+        private readonly ulong[] _contents;
+        private ulong _lastFrame;
+
         public ImageSet(GraphicsDevice device, ReadOnlySpan<SwapchainImage> images, PixelFormat? colorFormat, PixelFormat? depthFormat, IDisposable? resources)
         {
             Images = images.ToArray();
             IsUsed = new bool[images.Length];
+            _contents = new ulong[images.Length];
             Framebuffers = new Framebuffer[images.Length];
             try
             {
@@ -559,6 +584,30 @@ public abstract class Swapchain : GraphicsDeviceObject
         public Framebuffer[] Framebuffers { get; }
 
         public bool[] IsUsed { get; }
+
+        /// <summary>
+        /// Gets the age of an acquired image. Its content is then not certain any more, until <see cref="OnPresented"/>.
+        /// </summary>
+        public int TakeContent(int imageIndex, bool isKept)
+        {
+            ref readonly var image = ref Images[imageIndex];
+            var content = _contents[imageIndex];
+            _contents[imageIndex] = 0;
+            if (content == 0 || !isKept || (image.Texture.IsExternal && image.AcquireState.Layout == TextureLayout.Undefined)) return 0;
+            return int.CreateSaturating(_lastFrame - content + 1);
+        }
+
+        public void OnPresented(int imageIndex, bool isShown, bool isRendered)
+        {
+            // The changes of a frame that is not shown would be missing in the count
+            if (!isShown)
+            {
+                Array.Clear(_contents);
+                return;
+            }
+            _lastFrame++;
+            if (isRendered) _contents[imageIndex] = _lastFrame;
+        }
 
         public void ReleaseAll()
         {

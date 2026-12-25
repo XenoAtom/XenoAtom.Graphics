@@ -428,6 +428,150 @@ public class SwapchainTests : GraphicsDeviceTestBase
         RenderFrame(swapchain, RgbaFloat.Red);
     }
 
+    /// <summary>
+    /// The images come back in any order: the age says which frame each of them contains.
+    /// </summary>
+    [TestMethod]
+    public void ImageAge_IsTheOneOfTheContent()
+    {
+        using var swapchain = new FakeSwapchain(GD);
+        Assert.Throws<InvalidOperationException>(() => _ = swapchain.ImageAge);
+        SetThreeImages(swapchain);
+        int[] order = [0, 1, 2, 0, 2, 1, 1, 0, 0, 0, 1, 0, 1, 2];
+        int[] ages = [0, 0, 0, 3, 2, 4, 1, 4, 1, 1, 4, 2, 2, 9];
+        for (var i = 0; i < order.Length; i++)
+        {
+            swapchain.ImageIndex = order[i];
+            Assert.AreEqual(ages[i], RenderFrame(swapchain, i), $"Frame {i}");
+        }
+        Assert.Throws<InvalidOperationException>(() => _ = swapchain.ImageAge);
+    }
+
+    [TestMethod]
+    public void ImageAge_IsZeroWhenTheContentIsNotCertain()
+    {
+        using var swapchain = new FakeSwapchain(GD);
+        SetThreeImages(swapchain);
+        var frame = 0;
+        Render(0, 0);
+        Render(1, 0);
+        Render(0, 2);
+
+        // The implementation does not keep the content of this frame. It does again for the next one.
+        swapchain.KeepsContent = false;
+        Render(0, 0);
+        swapchain.KeepsContent = true;
+        Render(0, 1);
+        Render(1, 4);
+
+        // A frame that nothing has rendered is counted, but its image has no age
+        swapchain.ImageIndex = 0;
+        swapchain.Acquire();
+        Assert.AreEqual(2, swapchain.ImageAge);
+        swapchain.Present();
+        frame++;
+        Render(1, 2);
+        Render(0, 0);
+
+        // The same with a submission that has no command buffer
+        swapchain.Acquire();
+        GD.Submit(new SubmitDescription { Swapchain = swapchain });
+        Assert.AreEqual(1, swapchain.ImageAge);
+        swapchain.Present();
+        frame++;
+        Render(0, 0);
+        Render(1, 4);
+
+        // A present that fails and is tried again is one frame
+        swapchain.PresentError = new GraphicsException("The target is busy");
+        swapchain.ImageIndex = 0;
+        swapchain.Acquire();
+        using (var commands = Clear(swapchain.Framebuffer, Colors[frame % Colors.Length])) GD.Submit(commands, swapchain);
+        Assert.Throws<GraphicsException>(() => swapchain.Present());
+        Assert.AreEqual(2, swapchain.ImageAge);
+        swapchain.PresentError = null;
+        Assert.AreEqual(SwapchainStatus.Success, swapchain.Present());
+        frame++;
+        Render(1, 2);
+        Render(0, 2);
+
+        // A frame that is shown but not at the best size is a frame
+        swapchain.PresentStatus = SwapchainStatus.Suboptimal;
+        Render(0, 1, SwapchainStatus.Suboptimal);
+        swapchain.PresentStatus = SwapchainStatus.Success;
+        Render(1, 3);
+
+        // The changes of a frame that is not shown are in no image
+        foreach (var status in (SwapchainStatus[])[SwapchainStatus.OutOfDate, SwapchainStatus.SurfaceLost])
+        {
+            swapchain.PresentStatus = status;
+            Render(0, 2, status);
+            swapchain.PresentStatus = SwapchainStatus.Success;
+            Render(0, 0);
+            Render(1, 0);
+        }
+
+        // New images, after a frame that is abandoned
+        swapchain.Acquire();
+        swapchain.Resize(16, 16);
+        SetThreeImages(swapchain);
+        Render(0, 0);
+        Render(1, 0);
+        Render(0, 2);
+
+        void Render(int imageIndex, int age, SwapchainStatus status = SwapchainStatus.Success)
+        {
+            swapchain.ImageIndex = imageIndex;
+            Assert.AreEqual(age, RenderFrame(swapchain, frame, status), $"Frame {frame}");
+            frame++;
+        }
+    }
+
+    /// <summary>
+    /// Without a state in which it is given back, the content of an external image is discarded, whatever the implementation says.
+    /// </summary>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ImageAge_OfAnExternalImage_NeedsItsState(bool hasState)
+    {
+        // The image is one of the same device
+        var description = TextureDescription.Texture2D(16, 16, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget | TextureUsage.TransferSource);
+        var original = GD.CreateTexture(description);
+        GD.Flush().Wait();
+        var state = new ExternalTextureState(TextureLayout.General);
+        using var swapchain = new FakeSwapchain(GD);
+        swapchain.SetSwapchainImages(new SwapchainImage(GD.WrapTexture(description, original.Handle), state) { AcquireState = hasState ? state : default });
+        for (var i = 0; i < 4; i++) Assert.AreEqual(hasState && i > 0 ? 1 : 0, RenderFrame(swapchain, i));
+        swapchain.Dispose();
+        GD.WaitForIdle();
+    }
+
+    /// <summary>
+    /// The frames draw only what changes, as a user interface does: the target still shows the whole picture.
+    /// </summary>
+    [TestMethod]
+    public void SoftwareSwapchain_ShowsPartialFrames()
+    {
+        using var swapchain = new SoftwareSwapchain(GD, 64, 64, null);
+        RenderPartialFrames(swapchain, (x, y) =>
+        {
+            var texel = (int)(y * swapchain.Width + x) * 4;
+            return new RgbaByte(swapchain.Display[texel + 2], swapchain.Display[texel + 1], swapchain.Display[texel], swapchain.Display[texel + 3]);
+        });
+    }
+
+    [TestMethod]
+    [DataRow(ExternalMemoryHandleType.OpaqueFd)]
+    [DataRow(ExternalMemoryHandleType.OpaqueWin32)]
+    [DataRow(ExternalMemoryHandleType.DmaBuf)]
+    public void SharedSwapchain_ShowsPartialFrames(ExternalMemoryHandleType memory)
+    {
+        using var compositor = CreateCompositor(memory);
+        using var swapchain = new SharedSwapchain(GD, compositor, 64, 64);
+        RenderPartialFrames(swapchain, compositor.ReadOutput);
+    }
+
     [TestMethod]
     public void Resize_FailsAfterTheImagesAreSet()
     {
@@ -558,6 +702,103 @@ public class SwapchainTests : GraphicsDeviceTestBase
         return new Compositor(GD.Adapter, mode);
     }
 
+    // Each frame changes one cell of a grid
+    private void RenderPartialFrames(Swapchain swapchain, Func<uint, uint, RgbaByte> readOutput)
+    {
+        const int CellCount = 8;
+        const int FrameCount = 40;
+        var cellSize = swapchain.Width / CellCount;
+        var cells = new RgbaByte[CellCount * CellCount];
+        Array.Fill(cells, RgbaByte.Black);
+
+        // The whole picture, from which the cells are copied
+        var format = swapchain.OutputDescription.ColorAttachments[0].Format;
+        var picture = GD.CreateTexture(TextureDescription.Texture2D(swapchain.Width, swapchain.Height, 1, 1, format, TextureUsage.Sampled));
+        for (var cell = 0; cell < cells.Length; cell++) UpdateCell(cell);
+        var changes = new int[FrameCount];
+        var partialFrameCount = 0;
+        for (var frame = 0; frame < FrameCount; frame++)
+        {
+            if (frame == 25) swapchain.Resize(swapchain.Width, swapchain.Height);
+            changes[frame] = frame * 13 % cells.Length;
+            cells[changes[frame]] = new RgbaByte((byte)(frame * 5), (byte)(255 - frame), (byte)(frame * 37), 255);
+            UpdateCell(changes[frame]);
+
+            Assert.AreEqual(SwapchainStatus.Success, swapchain.Acquire());
+            var age = swapchain.ImageAge;
+            using var commands = GD.CreateCommandBuffer();
+            commands.Begin();
+            var image = swapchain.Framebuffer.ColorTargets[0].Target;
+            if (age == 0)
+            {
+                for (var cell = 0; cell < cells.Length; cell++) DrawCell(commands, image, cell);
+            }
+            else
+            {
+                partialFrameCount++;
+                for (var i = 0; i < age; i++) DrawCell(commands, image, changes[frame - i]);
+            }
+            commands.End();
+            GD.Submit(commands, swapchain);
+            Assert.AreEqual(SwapchainStatus.Success, swapchain.Present());
+
+            for (var cell = 0; cell < cells.Length; cell++)
+            {
+                Assert.AreEqual(cells[cell], readOutput(GetX(cell) + 1, GetY(cell) + 1), $"Frame {frame} with the age {age}, cell {cell}");
+            }
+        }
+        Assert.AreEqual(FrameCount - 2 * swapchain.ImageCount, partialFrameCount);
+
+        void UpdateCell(int cell)
+        {
+            var color = cells[cell];
+            if (format == PixelFormat.B8_G8_R8_A8_UNorm) color = new RgbaByte(color.B, color.G, color.R, color.A);
+            var texels = new RgbaByte[cellSize * cellSize];
+            Array.Fill(texels, color);
+            GD.UpdateTexture(picture, texels, GetX(cell), GetY(cell), 0, cellSize, cellSize, 1, 0, 0);
+        }
+
+        void DrawCell(CommandBuffer commands, Texture image, int cell)
+            => commands.CopyTexture(picture, GetX(cell), GetY(cell), 0, 0, 0, image, GetX(cell), GetY(cell), 0, 0, 0, cellSize, cellSize, 1, 1);
+
+        uint GetX(int cell) => (uint)(cell % CellCount) * cellSize;
+
+        uint GetY(int cell) => (uint)(cell / CellCount) * cellSize;
+    }
+
+    // The three images of the fake swapchain, whose content can be read
+    private void SetThreeImages(FakeSwapchain swapchain)
+    {
+        var description = TextureDescription.Texture2D(16, 16, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget);
+        swapchain.SetTextures(GD.CreateTexture(description), GD.CreateTexture(description), GD.CreateTexture(description));
+    }
+
+    // Checks the content of the image before it gets the color of the frame, and returns its age
+    private int RenderFrame(Swapchain swapchain, int frame, SwapchainStatus expectedStatus = SwapchainStatus.Success)
+    {
+        Assert.AreEqual(SwapchainStatus.Success, swapchain.Acquire());
+        var age = swapchain.ImageAge;
+        var framebuffer = swapchain.Framebuffer;
+        var image = framebuffer.ColorTargets[0].Target;
+        using var staging = GD.CreateTexture(TextureDescription.Texture2D(image.Width, image.Height, 1, 1, image.Format, TextureUsage.Staging));
+        using var commands = GD.CreateCommandBuffer();
+        commands.Begin();
+        commands.CopyTexture(image, staging);
+        commands.SetFramebuffer(framebuffer);
+        commands.ClearColorTarget(0, Colors[frame % Colors.Length]);
+        commands.End();
+        var submission = GD.Submit(commands, swapchain);
+        Assert.AreEqual(age, swapchain.ImageAge);
+        Assert.AreEqual(expectedStatus, swapchain.Present());
+        submission.Wait();
+        if (age > 0)
+        {
+            Assert.AreEqual(ToBytes(Colors[(frame - age) % Colors.Length]), GD.Map<RgbaByte>(staging, MapMode.Read)[3, 5], $"The content of the frame {frame - age}");
+            GD.Unmap(staging);
+        }
+        return age;
+    }
+
     private void RenderFrame(Swapchain swapchain, RgbaFloat color)
     {
         Assert.AreEqual(SwapchainStatus.Success, swapchain.Acquire());
@@ -594,13 +835,14 @@ public class SwapchainTests : GraphicsDeviceTestBase
         public Exception? DisposeError { get; init; }
         public GraphicsSemaphore? PresentSemaphore { get; init; }
         public int ImageIndex { get; set; }
+        public bool KeepsContent { get; set; } = true;
         public int CancelCount { get; private set; }
         public int DisposeCount { get; private set; }
         public int ResourcesDisposedCount { get; private set; }
 
         protected override SwapchainStatus AcquireCore(TimeSpan timeout, out SwapchainAcquisition acquisition)
         {
-            acquisition = new SwapchainAcquisition(ImageIndex);
+            acquisition = new SwapchainAcquisition(ImageIndex) { IsContentKept = KeepsContent };
             return AcquireStatus;
         }
 
@@ -642,6 +884,8 @@ public class SwapchainTests : GraphicsDeviceTestBase
         public void SetTextures(params Texture[] textures) => SetTextures(null, textures);
 
         public void SetTextures(PixelFormat? colorFormat, params Texture[] textures) => SetImages(Array.ConvertAll(textures, texture => new SwapchainImage(texture)), colorFormat, null, null);
+
+        public void SetSwapchainImages(params SwapchainImage[] images) => SetImages(images, null, null);
 
         public IDisposable Hold() => HoldImages();
 
