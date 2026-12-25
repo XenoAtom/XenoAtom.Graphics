@@ -23,6 +23,15 @@ namespace XenoAtom.Graphics
         /// <see cref="Texture"/>.
         /// </summary>
         public uint MipLevel;
+        /// <summary>
+        /// The format in which the texture is rendered, or <c>null</c> for the format of the <see cref="Target"/>.
+        /// </summary>
+        /// <remarks>
+        /// <para>With the sRGB counterpart of a <c>UNorm</c> format, the shaders write linear colors, the blending is linear, and the texels are the same as without it for the other uses of the texture.
+        /// The pipelines have this format: see <see cref="Framebuffer.OutputDescription"/>.</para>
+        /// <para>Another format than the one of the texture needs a color target with <see cref="TextureUsage.MutableFormat"/>, and a format with the same size and count of components.</para>
+        /// </remarks>
+        public PixelFormat? Format;
 
         /// <summary>
         /// Constructs a new FramebufferAttachmentDescription.
@@ -81,7 +90,7 @@ namespace XenoAtom.Graphics
         /// <returns>True if all elements and all array elements are equal; false otherswise.</returns>
         public bool Equals(FramebufferAttachmentDescription other)
         {
-            return ReferenceEquals(Target, other.Target) && ArrayLayer.Equals(other.ArrayLayer) && MipLevel.Equals(other.MipLevel);
+            return ReferenceEquals(Target, other.Target) && ArrayLayer.Equals(other.ArrayLayer) && MipLevel.Equals(other.MipLevel) && Format == other.Format;
         }
 
         /// <inheritdoc />
@@ -93,7 +102,7 @@ namespace XenoAtom.Graphics
         /// <returns>A 32-bit signed integer that is the hash code for this instance.</returns>
         public override int GetHashCode()
         {
-            return HashHelper.Combine(Target?.GetHashCode() ?? 0, ArrayLayer.GetHashCode(), MipLevel.GetHashCode());
+            return HashHelper.Combine(Target?.GetHashCode() ?? 0, ArrayLayer.GetHashCode(), MipLevel.GetHashCode(), Format.GetHashCode());
         }
     }
 }

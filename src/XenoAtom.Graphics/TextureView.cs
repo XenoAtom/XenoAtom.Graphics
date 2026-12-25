@@ -20,6 +20,9 @@ public sealed unsafe class TextureView : GraphicsDeviceObject
 
     internal readonly VkImageView VkImageView;
 
+    // What the shaders can do with the view
+    internal readonly VkImageUsageFlags VkUsage;
+
     internal TextureView(GraphicsDevice device, in TextureViewDescription description) : base(device)
     {
         Target = description.Target;
@@ -33,6 +36,7 @@ public sealed unsafe class TextureView : GraphicsDeviceObject
             Target.AddReference();
             _hasTarget = true;
             VkImageView = CreateNativeView(Target, description);
+            VkUsage = GetUsage(Target, Format);
         }
         catch
         {
@@ -79,10 +83,14 @@ public sealed unsafe class TextureView : GraphicsDeviceObject
         var isDepth = (texture.Usage & TextureUsage.DepthStencil) != 0;
         var isArray = description.ArrayLayers > 1;
         var range = GetRange(texture, description.BaseMipLevel, description.MipLevels, description.BaseArrayLayer, description.ArrayLayers);
+        var format = description.Format ?? texture.Format;
+        var usage = new VkImageViewUsageCreateInfo { usage = GetUsage(texture, format) };
+        if (usage.usage == 0) throw new GraphicsException($"The adapter cannot use the format {format} in the shaders.");
         var info = new VkImageViewCreateInfo
         {
+            pNext = &usage,
             image = texture.VkImage,
-            format = VkFormats.VdToVkPixelFormat(description.Format ?? texture.Format, isDepth),
+            format = VkFormats.VdToVkPixelFormat(format, isDepth),
             viewType = (texture.Usage & TextureUsage.Cubemap) != 0 ? isArray ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY : VK_IMAGE_VIEW_TYPE_CUBE
                 : texture.Kind == TextureKind.Texture1D ? isArray ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D
                 : texture.Kind == TextureKind.Texture2D ? isArray ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D
@@ -98,6 +106,21 @@ public sealed unsafe class TextureView : GraphicsDeviceObject
         };
         vkCreateImageView(texture.Device.VkDevice, info, null, out var view).VkCheck("Unable to create a view of a texture.");
         return view;
+    }
+
+    // The format of a view may support less than the one of its texture: many adapters cannot write an sRGB format with a shader
+    private static VkImageUsageFlags GetUsage(Texture texture, PixelFormat format)
+    {
+        var usage = texture.VkUsage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
+        if (format == texture.Format) return usage;
+
+        // The creation of an external texture has checked only this one, for its own tiling
+        if (texture.IsExternal) return usage & VK_IMAGE_USAGE_SAMPLED_BIT;
+
+        var features = texture.Device.GetFormatFeatures(VkFormats.VdToVkPixelFormat(format));
+        if ((features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) == 0) usage &= ~VK_IMAGE_USAGE_SAMPLED_BIT;
+        if ((features & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) == 0) usage &= ~VK_IMAGE_USAGE_STORAGE_BIT;
+        return usage;
     }
 
     private protected override void SetNativeName(string name) => Device.SetNativeName(VK_OBJECT_TYPE_IMAGE_VIEW, VkImageView.Value.Handle, name);

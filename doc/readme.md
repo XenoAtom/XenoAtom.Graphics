@@ -187,6 +187,17 @@ var text = new BlendAttachmentDescription(true,
 
 A pipeline that blends with the second color has a single color target.
 
+**Linear blending.** The GPU converts the colors of an `SRgb` format: the shaders read and write linear colors, and the blending is linear. White with an alpha of 50 % on black gives the byte 188 in a target with sRGB, and 128 without it. When a texture has only the format without sRGB, for example because a display or another process gave it, render it through its sRGB counterpart:
+
+```csharp
+var description = TextureDescription.Texture2D(256, 256, 1, 1, PixelFormat.B8_G8_R8_A8_UNorm, TextureUsage.RenderTarget | TextureUsage.MutableFormat);
+using var texture = device.CreateTexture(description);
+using var framebuffer = device.CreateFramebuffer(new FramebufferDescription(null,
+    [new FramebufferAttachmentDescription(texture, 0) { Format = PixelFormat.B8_G8_R8_A8_UNorm_SRgb }]));
+```
+
+`Framebuffer.OutputDescription`, with which the pipelines are created, has the format of the target. To read the texture in another format, give this format to a `TextureView`. The formats have the same size and the same components, and the texture needs `TextureUsage.MutableFormat`.
+
 ## Synchronization
 
 The commands see all that the previous ones wrote, in the same command buffer and in those submitted before. The library follows the use of each resource, and records the barriers and the layout transitions with the precise stages. There is no API for them, with one exception.
@@ -275,6 +286,7 @@ swapchain.Dispose();
 - Dispose the swapchain before the window. The disposal waits for the last frames and frees the window, even when command buffers have used the images. If `IsWindowInUse` is still true, after a failure or a lost device, dispose the device too before the window.
 - `Resize` to a size that is not empty, the first `Acquire` after a change of `SyncToVerticalBlank`, and the disposal end the use of the images: a recording that has used one is lost, and its next command throws. Begin a new one for each frame, and let no other thread record with these images during these calls.
 - On Windows, call the swapchain from the thread of the window. The driver can send messages to the window during these calls, which never end if this thread waits for the one that makes them.
+- With `SwapchainDescription.ColorSrgb`, the format of the framebuffers has sRGB, for [linear blending](#colors-and-blending). It is a view of the images when the surface has only formats without sRGB.
 - `SwapchainSource` creates the surface of a Win32, Xlib or Wayland window. `CreateHeadless` gives a surface that nothing shows, for tests. With Xlib, call `XInitThreads` before any other function of Xlib. The display and the window belong to you, and must live longer than the swapchain.
 - With `SyncToVerticalBlank`, each frame is shown and `Acquire` waits for the display. Without it, a new frame replaces the one that waits or is shown at once, with a possible tearing, when the system can.
 
@@ -481,6 +493,7 @@ What to decide in a real one:
 - **Shutdown.** `DisposeCore` stops the target. If the target may go on after it, because it is in another process or could not be stopped, let an object that lives longer dispose the result of `HoldImages`, before the disposal of the device.
 - **Abandoned frames.** A `Resize` or a disposal can come after `Acquire` or after the submission. The base class consumes the signals of the semaphores that nobody waits for, then calls `CancelAcquireCore`: the semaphores and the image are free when the token that it receives is completed.
 - **Images from elsewhere.** When the display allocates the images (with GBM for example), import them: see `ImportTexture` below. Give what must live as long as the images to the last parameter of `SetImages`: it is disposed when the GPU and the target have both finished with them.
+- **Linear colors.** When the target wants images without sRGB, create them with `TextureUsage.MutableFormat`, and give the format with sRGB to `SetImages`: the framebuffers have it, and the images keep theirs.
 - **Errors.** When `ResizeCore` throws, the swapchain has nothing to acquire until the next `Resize`. Call `SetImages` last, so that the target already knows the images; until then the textures are yours to dispose. When `PresentCore` throws, the image is still submitted and `Present` can be called again. Call `Fault` first when the target is lost: the swapchain can then only be disposed. The base class does it when the fence of the frame was already exported.
 
 Two complete implementations are in [XenoAtom.Graphics.Swapchain.Tests](../src/XenoAtom.Graphics.Swapchain.Tests): [SoftwareSwapchain](../src/XenoAtom.Graphics.Swapchain.Tests/SoftwareSwapchain.cs), and [SharedSwapchain](../src/XenoAtom.Graphics.Swapchain.Tests/SharedSwapchain.cs) with its [Compositor](../src/XenoAtom.Graphics.Swapchain.Tests/Compositor.cs) on a second device. They use only the public API.
@@ -526,6 +539,7 @@ device.Submit(new SubmitDescription
 - Acquire a texture with `ExternalTextureState.Discarded` when its content is not needed, such as before its first use.
 - The texture can stay with the device for several submissions: acquire it in the first one, and release it in the last one. A command buffer that uses a texture that is not acquired is refused.
 - An external texture has only the usages that you ask for. Add `TransferSource` or `TransferDestination` to copy it. A layout outside, such as `TextureLayout.TransferSource`, needs its usage too.
+- With `TextureUsage.MutableFormat`, the texture can be read and rendered in its format with or without sRGB, and in no other one.
 - The images of a swapchain are transferred by the swapchain only: a submission that lists one of them is refused.
 
 **Semaphores.** `ExportHandle` and `ImportHandle` share a semaphore. A sync file (`SyncFd`) is one signal of a binary semaphore: export it after the submission that signals it, and import it before the submission that waits for it, at each frame. The semaphore that imports it must be unsignaled, and not shared by an opaque handle. An opaque handle is the semaphore itself: share it once. The device then cannot see what the other side submits: before you use a binary semaphore whose signal depends on a value of a shared timeline, be sure that the other side has submitted the signal of this value.

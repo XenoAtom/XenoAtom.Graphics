@@ -29,7 +29,8 @@ public sealed unsafe class Framebuffer : GraphicsDeviceObject
         _colorTargets = new FramebufferAttachment[colorTargets.Length];
         for (var i = 0; i < colorTargets.Length; i++)
         {
-            _colorTargets[i] = new FramebufferAttachment(colorTargets[i].Target, colorTargets[i].ArrayLayer, colorTargets[i].MipLevel);
+            ref readonly var color = ref colorTargets[i];
+            _colorTargets[i] = new FramebufferAttachment(color.Target, color.ArrayLayer, color.MipLevel) { Format = color.Format ?? color.Target.Format };
         }
         if (description.DepthTarget is { } depth)
         {
@@ -128,10 +129,14 @@ public sealed unsafe class Framebuffer : GraphicsDeviceObject
 
     private VkImageView CreateView(in FramebufferAttachment attachment)
     {
+        // The format of the view may not support the other usages of the texture
+        var isDepth = (attachment.Target.Usage & TextureUsage.DepthStencil) != 0;
+        var usage = new VkImageViewUsageCreateInfo { usage = isDepth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT };
         var info = new VkImageViewCreateInfo
         {
+            pNext = &usage,
             image = attachment.Target.VkImage,
-            format = attachment.Target.VkFormat,
+            format = VkFormats.VdToVkPixelFormat(attachment.Format, isDepth),
             viewType = VK_IMAGE_VIEW_TYPE_2D,
             subresourceRange = new VkImageSubresourceRange
             {

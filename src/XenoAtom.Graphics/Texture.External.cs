@@ -228,11 +228,15 @@ public sealed unsafe partial class Texture
 
     private static ref readonly TextureDescription Validate(GraphicsDevice device, in TextureDescription description, ExternalMemoryHandleType? handleType)
     {
-        const TextureUsage Forbidden = TextureUsage.Staging | TextureUsage.Cubemap | TextureUsage.MutableFormat;
+        const TextureUsage Forbidden = TextureUsage.Staging | TextureUsage.Cubemap;
         if (VkFormats.VdToVkTextureUsage(description.Usage, isExternal: true) == 0) throw new GraphicsException("An external texture must have a usage.");
         device.ThrowIfInvalid(description, isExternal: true);
         if (description.Kind != TextureKind.Texture2D) throw new GraphicsException("An external texture must be a 2D one.");
         if ((description.Usage & Forbidden) != 0) throw new GraphicsException($"An external texture cannot have {nameof(TextureUsage)}.{description.Usage & Forbidden}.");
+        if ((description.Usage & TextureUsage.MutableFormat) != 0 && FormatHelpers.GetSrgbCounterpart(description.Format) is null)
+        {
+            throw new GraphicsException($"An external texture with {nameof(TextureUsage)}.{nameof(TextureUsage.MutableFormat)} must have a format that exists with and without sRGB, not {description.Format}.");
+        }
         if (handleType is { } type)
         {
             var feature = GraphicsAdapter.GetRequiredFeature(type);
@@ -287,10 +291,14 @@ public sealed unsafe partial class Texture
 
     private VkImage CreateExternalImage(ExternalMemoryHandleType handleType, void* pNext)
     {
-        var externalInfo = new VkExternalMemoryImageCreateInfo { pNext = pNext, handleTypes = GraphicsAdapter.ToVulkan(handleType) };
+        var viewFormats = stackalloc VkFormat[2];
+        var formatList = VkFormats.GetViewFormatList(Format, viewFormats);
+        formatList.pNext = pNext;
+        var externalInfo = new VkExternalMemoryImageCreateInfo { pNext = (Usage & TextureUsage.MutableFormat) != 0 ? &formatList : pNext, handleTypes = GraphicsAdapter.ToVulkan(handleType) };
         var info = new VkImageCreateInfo
         {
             pNext = &externalInfo,
+            flags = GetCreateFlags(Usage),
             mipLevels = MipLevels,
             arrayLayers = ArrayLayers,
             imageType = VK_IMAGE_TYPE_2D,

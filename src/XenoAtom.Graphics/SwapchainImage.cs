@@ -5,7 +5,7 @@
 namespace XenoAtom.Graphics;
 
 /// <summary>
-/// An image given to the base class by an implementation of <see cref="Swapchain"/>: see <see cref="Swapchain.SetImages"/>.
+/// An image given to the base class by an implementation of <see cref="Swapchain"/>: see <see cref="Swapchain.SetImages(System.ReadOnlySpan{SwapchainImage}, PixelFormat?, System.IDisposable?)"/>.
 /// </summary>
 /// <param name="Texture">A texture with <see cref="TextureUsage.RenderTarget"/>.</param>
 /// <param name="PresentState">The state that the target of the swapchain needs: each frame releases an external texture in this state. It is ignored for another texture.</param>

@@ -42,6 +42,28 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
         for (var i = 0; i < swapchain.ImageCount * 3; i++) RenderFrame(swapchain, i % 2 == 0 ? RgbaFloat.Red : RgbaFloat.Green);
     }
 
+    /// <summary>
+    /// A surface that has only the other kind of format gives the wanted one through a view.
+    /// </summary>
+    [TestMethod]
+    [DataRow(false, 128)]
+    [DataRow(true, 188)]
+    public void Frames_AreRenderedInAnotherFormatThanTheSurface(bool srgb, int expected)
+    {
+        var source = CreateSource();
+        if (!GD.CanUseMutableSwapchains) Assert.Inconclusive("VK_KHR_swapchain_mutable_format is not supported.");
+        GD.IgnoresWantedSurfaceFormats = true;
+        using var swapchain = CreateSwapchain(source, vsync: false, srgb, depth: true);
+        var format = swapchain.OutputDescription.ColorAttachments[0].Format;
+        Assert.AreEqual(srgb, format is PixelFormat.R8_G8_B8_A8_UNorm_SRgb or PixelFormat.B8_G8_R8_A8_UNorm_SRgb);
+        for (var i = 0; i < swapchain.ImageCount * 2; i++)
+        {
+            var image = Render(swapchain, new RgbaFloat(0.5f, 0, 0.5f, 1), out var texel);
+            Assert.AreEqual(FormatHelpers.GetSrgbCounterpart(format), image.Format);
+            if (texel is { } color) Assert.AreEqual(new RgbaByte((byte)expected, 0, (byte)expected, 255), color);
+        }
+    }
+
     [TestMethod]
     public void Resize_CreatesNewImages()
     {
@@ -341,6 +363,14 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
 
     private void RenderFrame(Swapchain swapchain, RgbaFloat color)
     {
+        Render(swapchain, color, out var texel);
+        if (texel is not null) Assert.AreEqual(new RgbaByte((byte)(color.R * 255), (byte)(color.G * 255), (byte)(color.B * 255), 255), texel);
+    }
+
+    // The texel is null when the image cannot be read
+    private Texture Render(Swapchain swapchain, RgbaFloat color, out RgbaByte? texel)
+    {
+        texel = null;
         Assert.AreEqual(SwapchainStatus.Success, swapchain.Acquire());
         var framebuffer = swapchain.Framebuffer;
         var image = framebuffer.ColorTargets[0].Target;
@@ -357,12 +387,12 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
         Assert.AreEqual(SwapchainStatus.Success, swapchain.Present());
 
         submission.Wait();
-        if (!isReadable) return;
+        if (!isReadable) return image;
         var map = GD.Map<RgbaByte>(readback, MapMode.Read);
-        var texel = map[image.Width - 1, image.Height - 1];
+        var value = map[image.Width - 1, image.Height - 1];
         GD.Unmap(readback);
-        if (image.Format is PixelFormat.B8_G8_R8_A8_UNorm or PixelFormat.B8_G8_R8_A8_UNorm_SRgb) texel = new RgbaByte(texel.B, texel.G, texel.R, texel.A);
-        Assert.AreEqual(new RgbaByte((byte)(color.R * 255), (byte)(color.G * 255), (byte)(color.B * 255), 255), texel);
+        texel = image.Format is PixelFormat.B8_G8_R8_A8_UNorm or PixelFormat.B8_G8_R8_A8_UNorm_SRgb ? new RgbaByte(value.B, value.G, value.R, value.A) : value;
+        return image;
     }
 
     private SwapchainSource CreateSource()

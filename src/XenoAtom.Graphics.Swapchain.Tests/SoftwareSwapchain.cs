@@ -17,9 +17,12 @@ internal sealed class SoftwareSwapchain : Swapchain
     private Texture[] _staging = [];
     private int _nextFrame;
 
-    public SoftwareSwapchain(GraphicsDevice device, uint width, uint height, PixelFormat? depthFormat) : base(device)
+    private readonly PixelFormat? _colorFormat;
+
+    public SoftwareSwapchain(GraphicsDevice device, uint width, uint height, PixelFormat? depthFormat, PixelFormat? colorFormat = null) : base(device)
     {
         DepthFormat = depthFormat;
+        _colorFormat = colorFormat;
         try
         {
             Resize(width, height);
@@ -40,7 +43,7 @@ internal sealed class SoftwareSwapchain : Swapchain
 
     protected override void ResizeCore(uint width, uint height)
     {
-        var description = TextureDescription.Texture2D(width, height, 1, 1, PixelFormat.B8_G8_R8_A8_UNorm, TextureUsage.RenderTarget);
+        var description = TextureDescription.Texture2D(width, height, 1, 1, PixelFormat.B8_G8_R8_A8_UNorm, _colorFormat is null ? TextureUsage.RenderTarget : TextureUsage.RenderTarget | TextureUsage.MutableFormat);
         var display = new byte[width * height * 4];
         var staging = new Texture[FrameCount];
         var textures = new Texture[FrameCount];
@@ -53,7 +56,7 @@ internal sealed class SoftwareSwapchain : Swapchain
             }
 
             // Last: from here, the images belong to the base class and the next frame uses them
-            SetImages(Array.ConvertAll(textures, texture => new SwapchainImage(texture)), DepthFormat, null);
+            SetImages(Array.ConvertAll(textures, texture => new SwapchainImage(texture)), _colorFormat, DepthFormat, null);
         }
         catch
         {

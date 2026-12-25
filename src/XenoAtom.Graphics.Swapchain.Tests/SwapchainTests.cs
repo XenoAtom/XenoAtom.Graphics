@@ -504,9 +504,52 @@ public class SwapchainTests : GraphicsDeviceTestBase
         }
     }
 
-    private Compositor CreateCompositor(ExternalMemoryHandleType memory)
+    /// <summary>
+    /// The images are UNorm, and a linear 0.5 is 188 in sRGB.
+    /// </summary>
+    [TestMethod]
+    public void SoftwareSwapchain_IsRenderedInItsColorFormat()
     {
-        var description = TextureDescription.Texture2D(64, 64, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget | TextureUsage.TransferSource);
+        const PixelFormat ColorFormat = PixelFormat.B8_G8_R8_A8_UNorm_SRgb;
+        using var swapchain = new SoftwareSwapchain(GD, 16, 16, PixelFormat.R32_Float, ColorFormat);
+        Assert.AreEqual(ColorFormat, swapchain.OutputDescription.ColorAttachments[0].Format);
+        for (var i = 0; i < 4; i++)
+        {
+            RenderFrame(swapchain, i % 2 == 0 ? new RgbaFloat(0.5f, 0, 1, 0.5f) : RgbaFloat.Black);
+            CollectionAssert.AreEqual(i % 2 == 0 ? new byte[] { 255, 0, 188, 128 } : [0, 0, 0, 255], swapchain.Display[^4..]);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(ExternalMemoryHandleType.OpaqueFd)]
+    [DataRow(ExternalMemoryHandleType.OpaqueWin32)]
+    [DataRow(ExternalMemoryHandleType.DmaBuf)]
+    public void SharedSwapchain_IsRenderedInItsColorFormat(ExternalMemoryHandleType memory)
+    {
+        using var compositor = CreateCompositor(memory, TextureUsage.MutableFormat);
+        using var swapchain = new SharedSwapchain(GD, compositor, 64, 32, PixelFormat.R8_G8_B8_A8_UNorm_SRgb);
+        for (var i = 0; i < 4; i++) RenderFrame(swapchain, new RgbaFloat(0.5f, 0, 1, 0.5f));
+        Assert.AreEqual(new RgbaByte(188, 0, 255, 128), compositor.ReadOutput(0, 0));
+    }
+
+    [TestMethod]
+    public void SetImages_WithAnImpossibleColorFormat_Fails()
+    {
+        using var swapchain = new FakeSwapchain(GD);
+        var description = TextureDescription.Texture2D(16, 16, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget);
+        var mutable = GD.CreateTexture(description with { Usage = TextureUsage.RenderTarget | TextureUsage.MutableFormat });
+
+        // Each image needs the usage, and the textures still belong to the caller
+        Assert.Throws<GraphicsException>(() => swapchain.SetTextures(PixelFormat.R8_G8_B8_A8_UNorm_SRgb, mutable, GD.CreateTexture(description)));
+        Assert.Throws<GraphicsException>(() => swapchain.SetTextures(PixelFormat.R16_Float, mutable));
+        RenderFrame(swapchain, RgbaFloat.Red);
+        swapchain.SetTextures(PixelFormat.R8_G8_B8_A8_UNorm_SRgb, mutable);
+        RenderFrame(swapchain, RgbaFloat.Red);
+    }
+
+    private Compositor CreateCompositor(ExternalMemoryHandleType memory, TextureUsage usage = 0)
+    {
+        var description = TextureDescription.Texture2D(64, 64, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget | TextureUsage.TransferSource | usage);
         if (SharingMode.Find(GD.Adapter, description, memory) is not { } mode)
         {
             Assert.Inconclusive($"{memory} or a kind of semaphore is not supported by the adapter.");
@@ -596,7 +639,9 @@ public class SwapchainTests : GraphicsDeviceTestBase
             if (LateResizeError is not null) throw LateResizeError;
         }
 
-        public void SetTextures(params Texture[] textures) => SetImages(Array.ConvertAll(textures, texture => new SwapchainImage(texture)), null, null);
+        public void SetTextures(params Texture[] textures) => SetTextures(null, textures);
+
+        public void SetTextures(PixelFormat? colorFormat, params Texture[] textures) => SetImages(Array.ConvertAll(textures, texture => new SwapchainImage(texture)), colorFormat, null, null);
 
         public IDisposable Hold() => HoldImages();
 

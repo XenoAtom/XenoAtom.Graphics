@@ -38,6 +38,10 @@ namespace XenoAtom.Graphics
         /// <summary>
         /// Indicates whether the color target of the Swapchain will use an sRGB PixelFormat.
         /// </summary>
+        /// <remarks>
+        /// When the surface has only the other kind of format, the framebuffers have this one through a view of the images, if the adapter supports <c>VK_KHR_swapchain_mutable_format</c>. The images
+        /// then have <see cref="TextureUsage.MutableFormat"/>. The creation of the swapchain fails when neither is possible.
+        /// </remarks>
         public bool ColorSrgb { get; init; }
 
         /// <summary>

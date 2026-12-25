@@ -40,7 +40,8 @@ namespace XenoAtom.Graphics
         GenerateMipmaps = 1 << 6,
 
         /// <summary>
-        /// Indicates that a <see cref="TextureView"/> can have another format than the texture. It can make the accesses of the GPU slower.
+        /// Indicates that a <see cref="TextureView"/> or a target of a <see cref="Framebuffer"/> can have another format than the texture. It can make the accesses of the GPU slower.
+        /// The views of an external texture (see <see cref="Texture.IsExternal"/>) can only have its format with or without sRGB.
         /// </summary>
         MutableFormat = 1 << 7,
 

@@ -215,7 +215,10 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         _functions.vkGetPhysicalDeviceSurfaceCapabilitiesKHR.Invoke(physicalDevice, _surface!.Handle, out var capabilities).VkCheck("Unable to get the capabilities of a surface.");
         if (capabilities.maxImageExtent.width == 0 || capabilities.maxImageExtent.height == 0) return false;
 
-        var (format, pixelFormat) = ChooseFormat();
+        var (format, pixelFormat, colorFormat) = ChooseFormat();
+        var isMutable = colorFormat != pixelFormat;
+        var viewFormats = stackalloc VkFormat[2];
+        var formatList = VkFormats.GetViewFormatList(pixelFormat, viewFormats);
         var maxImageCount = capabilities.maxImageCount == 0 ? uint.MaxValue : capabilities.maxImageCount;
         var extent = new VkExtent2D(
             Math.Clamp(_requestedWidth, capabilities.minImageExtent.width, capabilities.maxImageExtent.width),
@@ -226,6 +229,8 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
 
         var info = new VkSwapchainCreateInfoKHR
         {
+            pNext = isMutable ? &formatList : null,
+            flags = isMutable ? VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR : default,
             surface = _surface.Handle,
             presentMode = ChoosePresentMode(),
             imageFormat = format.format,
@@ -268,11 +273,11 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             _functions.vkGetSwapchainImagesKHR.Invoke(Device.VkDevice, handle, images).VkCheck("Unable to get the images of a swapchain.");
             swapchain.CreatePresentObjects((int)count);
 
-            var description = TextureDescription.Texture2D(extent.width, extent.height, 1, 1, pixelFormat, usage);
+            var description = TextureDescription.Texture2D(extent.width, extent.height, 1, 1, pixelFormat, isMutable ? usage | TextureUsage.MutableFormat : usage);
             textures = Array.ConvertAll(images, image => new Texture(Device, description, image.Value.Handle));
             var presentState = new ExternalTextureState(TextureLayout.PresentSource);
             swapchain.Textures = textures;
-            SetImages(Array.ConvertAll(textures, texture => new SwapchainImage(texture, presentState)), _depthFormat, null);
+            SetImages(Array.ConvertAll(textures, texture => new SwapchainImage(texture, presentState)), colorFormat, _depthFormat, null);
         }
         catch
         {
@@ -313,7 +318,8 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         DestroyRetiredSwapchains();
     }
 
-    private (VkSurfaceFormatKHR, PixelFormat) ChooseFormat()
+    // Returns the format of the surface, the one of its images, and the one in which they are rendered
+    private (VkSurfaceFormatKHR, PixelFormat, PixelFormat) ChooseFormat()
     {
         var physicalDevice = Device.Adapter.VkPhysicalDevice;
         _functions.vkGetPhysicalDeviceSurfaceFormatsKHR.Invoke(physicalDevice, _surface!.Handle, out var count).VkCheck("Unable to get the formats of a surface.");
@@ -322,14 +328,26 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
 
         var rgba = _colorSrgb ? PixelFormat.R8_G8_B8_A8_UNorm_SRgb : PixelFormat.R8_G8_B8_A8_UNorm;
         var bgra = _colorSrgb ? PixelFormat.B8_G8_R8_A8_UNorm_SRgb : PixelFormat.B8_G8_R8_A8_UNorm;
-        foreach (var wanted in (ReadOnlySpan<PixelFormat>)(_preferBgraOrder ? [bgra, rgba] : [rgba, bgra]))
+        ReadOnlySpan<PixelFormat> wantedFormats = _preferBgraOrder ? [bgra, rgba] : [rgba, bgra];
+        foreach (var wanted in wantedFormats)
         {
-            foreach (var format in formats)
-            {
-                if (format.format == VkFormats.VdToVkPixelFormat(wanted) && format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) return (format, wanted);
-            }
+            if (!Device.IgnoresWantedSurfaceFormats && TryFind(wanted, out var format)) return (format, wanted, wanted);
+        }
+
+        // Many surfaces have only one of the two kinds of formats: a view of the images gives the other one
+        foreach (var wanted in Device.CanUseMutableSwapchains ? wantedFormats : [])
+        {
+            var counterpart = FormatHelpers.GetSrgbCounterpart(wanted)!.Value;
+            if (TryFind(counterpart, out var format)) return (format, counterpart, wanted);
         }
         throw new GraphicsException($"The surface has no {(_colorSrgb ? "sRGB" : "UNorm")} format of 32 bits.");
+
+        bool TryFind(PixelFormat wanted, out VkSurfaceFormatKHR found)
+        {
+            var vkFormat = VkFormats.VdToVkPixelFormat(wanted);
+            found = Array.Find(formats, format => format.format == vkFormat && format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+            return found.format == vkFormat;
+        }
     }
 
     private static VkCompositeAlphaFlagsKHR ChooseCompositeAlpha(VkCompositeAlphaFlagsKHR supported)

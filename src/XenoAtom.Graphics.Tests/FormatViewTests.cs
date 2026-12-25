@@ -1,0 +1,182 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System;
+using System.Numerics;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+namespace XenoAtom.Graphics.Tests;
+
+/// <summary>
+/// Renders and reads textures in another format than their own.
+/// </summary>
+[TestClass]
+public sealed class FormatViewTests : GraphicsDeviceTestBase
+{
+    private const TextureUsage MutableTarget = TextureUsage.RenderTarget | TextureUsage.MutableFormat;
+
+    /// <summary>
+    /// A linear 0.5 is 188 in sRGB. The blending of the encoded values would give 128.
+    /// </summary>
+    [TestMethod]
+    [DataRow(PixelFormat.R8_G8_B8_A8_UNorm, PixelFormat.R8_G8_B8_A8_UNorm_SRgb, 188)]
+    [DataRow(PixelFormat.B8_G8_R8_A8_UNorm, PixelFormat.B8_G8_R8_A8_UNorm_SRgb, 188)]
+    [DataRow(PixelFormat.R8_G8_B8_A8_UNorm, null, 128)]
+    [DataRow(PixelFormat.R8_G8_B8_A8_UNorm_SRgb, null, 188)]
+    [DataRow(PixelFormat.R8_G8_B8_A8_UNorm_SRgb, PixelFormat.R8_G8_B8_A8_UNorm, 128)]
+    public void HalfWhiteOnBlack_IsBlendedInTheFormatOfTheTarget(PixelFormat textureFormat, PixelFormat? targetFormat, int expected)
+    {
+        var texture = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, textureFormat, MutableTarget));
+        var framebuffer = GD.CreateFramebuffer(new FramebufferDescription(null, [new FramebufferAttachmentDescription(texture, 0) { Format = targetFormat }]));
+        Assert.AreEqual(targetFormat ?? textureFormat, framebuffer.ColorTargets[0].Format);
+        Assert.AreEqual(targetFormat ?? textureFormat, framebuffer.OutputDescription.ColorAttachments[0].Format);
+
+        using var commands = GD.CreateCommandBuffer();
+        commands.Begin();
+        commands.SetFramebuffer(framebuffer);
+        commands.ClearColorTarget(0, RgbaFloat.Black);
+        commands.SetPipeline(CreatePipeline(framebuffer.OutputDescription));
+        commands.PushConstant(ShaderStages.Fragment, new Vector4(0.5f));
+        commands.Draw(3);
+        commands.End();
+        GD.Submit(commands);
+        AssertTexel(expected, 255, ReadTexel(texture));
+    }
+
+    [TestMethod]
+    public void Clear_HasALinearColor()
+    {
+        var texture = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, MutableTarget));
+        var framebuffer = GD.CreateFramebuffer(new FramebufferDescription(null, [new FramebufferAttachmentDescription(texture, 0) { Format = PixelFormat.R8_G8_B8_A8_UNorm_SRgb }]));
+        using var commands = GD.CreateCommandBuffer();
+        commands.Begin();
+        commands.SetFramebuffer(framebuffer);
+        commands.ClearColorTarget(0, new RgbaFloat(0.5f, 0.5f, 0.5f, 0.5f));
+        commands.End();
+        GD.Submit(commands);
+        AssertTexel(188, 128, ReadTexel(texture));
+    }
+
+    /// <summary>
+    /// The clear of an integer target takes other values than the one of a normalized one.
+    /// </summary>
+    [TestMethod]
+    public void Clear_HasTheKindOfTheFormatOfTheTarget()
+    {
+        var texture = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, MutableTarget));
+        var framebuffer = GD.CreateFramebuffer(new FramebufferDescription(null, [new FramebufferAttachmentDescription(texture, 0) { Format = PixelFormat.R8_G8_B8_A8_UInt }]));
+        using var commands = GD.CreateCommandBuffer();
+        commands.Begin();
+        commands.SetFramebuffer(framebuffer);
+        commands.ClearColorTarget(0, new RgbaFloat(7, 7, 7, 9));
+        commands.End();
+        GD.Submit(commands);
+        AssertTexel(7, 9, ReadTexel(texture), tolerance: 0);
+    }
+
+    [TestMethod]
+    public void Pipeline_MustHaveTheFormatOfTheTarget()
+    {
+        var texture = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, MutableTarget));
+        var framebuffer = GD.CreateFramebuffer(new FramebufferDescription(null, [new FramebufferAttachmentDescription(texture, 0) { Format = PixelFormat.R8_G8_B8_A8_UNorm_SRgb }]));
+        using var commands = GD.CreateCommandBuffer();
+        commands.Begin();
+        commands.SetFramebuffer(framebuffer);
+        commands.SetPipeline(CreatePipeline(new OutputDescription(null, new OutputAttachmentDescription(texture.Format))));
+        commands.PushConstant(ShaderStages.Fragment, Vector4.One);
+        Assert.Throws<GraphicsException>(() => commands.Draw(3));
+    }
+
+    [TestMethod]
+    public void Target_WithAnImpossibleFormat_IsRefused()
+    {
+        var description = TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, MutableTarget);
+        AssertRefused(GD.CreateTexture(description with { Usage = TextureUsage.RenderTarget }), PixelFormat.R8_G8_B8_A8_UNorm_SRgb, nameof(TextureUsage.MutableFormat));
+        AssertRefused(GD.CreateTexture(description), PixelFormat.B8_G8_R8_A8_UNorm, "not compatible");
+        AssertRefused(GD.CreateTexture(description), PixelFormat.R32_Float, "not compatible");
+
+        // Its own format needs nothing
+        using var framebuffer = GD.CreateFramebuffer(new FramebufferDescription(null,
+            [new FramebufferAttachmentDescription(GD.CreateTexture(description with { Usage = TextureUsage.RenderTarget }), 0) { Format = description.Format }]));
+
+        var depth = GD.CreateTexture(description with { Format = PixelFormat.R32_Float, Usage = TextureUsage.DepthStencil });
+        Assert.Throws<GraphicsException>(() => GD.CreateFramebuffer(new FramebufferDescription(new FramebufferAttachmentDescription(depth, 0) { Format = PixelFormat.R32_UInt }, [])));
+
+        void AssertRefused(Texture texture, PixelFormat format, string message)
+        {
+            var exception = Assert.Throws<GraphicsException>(() => GD.CreateFramebuffer(new FramebufferDescription(null, [new FramebufferAttachmentDescription(texture, 0) { Format = format }])));
+            StringAssert.Contains(exception.Message, message);
+        }
+    }
+
+    /// <summary>
+    /// Many adapters cannot write an sRGB format with a shader: the view is then only for the reads.
+    /// </summary>
+    [TestMethod]
+    public void View_CanDoWhatItsFormatSupports()
+    {
+        const PixelFormat ViewFormat = PixelFormat.R8_G8_B8_A8_UNorm_SRgb;
+        var texture = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Sampled | TextureUsage.Storage | MutableTarget));
+        var view = GD.CreateTextureView(new TextureViewDescription(texture, ViewFormat));
+        var readLayout = GD.CreateResourceLayout(new ResourceLayoutDescription(new ResourceLayoutElementDescription("Texture", ResourceKind.TextureReadOnly, ShaderStages.Compute)));
+        var writeLayout = GD.CreateResourceLayout(new ResourceLayoutDescription(new ResourceLayoutElementDescription("Texture", ResourceKind.TextureReadWrite, ShaderStages.Compute)));
+        GD.CreateResourceSet(new ResourceSetDescription(readLayout, view));
+        GD.CreateResourceSet(new ResourceSetDescription(writeLayout, texture));
+        if (GD.GetPixelFormatSupport(ViewFormat, TextureKind.Texture2D, TextureUsage.Storage)) GD.CreateResourceSet(new ResourceSetDescription(writeLayout, view));
+        else Assert.Throws<GraphicsException>(() => GD.CreateResourceSet(new ResourceSetDescription(writeLayout, view)));
+    }
+
+    /// <summary>
+    /// The other side of a shared texture must know all its formats: they are the ones with and without sRGB.
+    /// </summary>
+    [TestMethod]
+    public void ExternalTexture_HasOnlyViewsWithAndWithoutSrgb()
+    {
+        // The image does not exist: the checks come before its use
+        var description = TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Sampled | MutableTarget);
+        var texture = GD.WrapTexture(description, 1);
+        Assert.Throws<GraphicsException>(() => GD.CreateTextureView(new TextureViewDescription(texture, PixelFormat.R8_G8_B8_A8_UInt)));
+        Assert.Throws<GraphicsException>(() => GD.CreateFramebuffer(new FramebufferDescription(null, [new FramebufferAttachmentDescription(texture, 0) { Format = PixelFormat.R8_G8_B8_A8_UInt }])));
+        Assert.Throws<GraphicsException>(() => GD.WrapTexture(description with { Format = PixelFormat.R32_Float }, 1));
+        Assert.IsFalse(GD.Adapter.TryGetExternalTextureProperties(description with { Format = PixelFormat.R32_Float }, ExternalMemoryHandleType.OpaqueFd, null, out _));
+    }
+
+    [TestMethod]
+    public void AttachmentDescription_ComparesItsFormat()
+    {
+        var texture = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, MutableTarget));
+        var description = new FramebufferAttachmentDescription(texture, 0);
+        Assert.AreEqual(description, new FramebufferAttachmentDescription(texture, 0));
+        Assert.AreNotEqual(description, description with { Format = PixelFormat.R8_G8_B8_A8_UNorm_SRgb });
+        Assert.AreEqual(texture.Format, new FramebufferAttachment(texture, 0).Format);
+    }
+
+    private Pipeline CreatePipeline(OutputDescription outputs)
+        => GD.CreateGraphicsPipeline(new GraphicsPipelineDescription(BlendStateDescription.SinglePremultipliedAlphaBlend, DepthStencilStateDescription.Disabled, RasterizerStateDescription.CullNone,
+            PrimitiveTopology.TriangleList, new ShaderSetDescription([], TestShaders.LoadVertexFragment(GD, "FullScreenUInt", "FullScreenColor")), Array.Empty<ResourceLayout>(), outputs)
+        {
+            PushConstantRanges = [new PushConstantRangeDescription(ShaderStages.Fragment, 0, 16)]
+        });
+
+    private RgbaByte ReadTexel(Texture texture)
+    {
+        var staging = GD.CreateTexture(TextureDescription.Texture2D(texture.Width, texture.Height, 1, 1, texture.Format, TextureUsage.Staging));
+        using var commands = GD.CreateCommandBuffer();
+        commands.Begin();
+        commands.CopyTexture(texture, staging);
+        commands.End();
+        GD.Submit(commands).Wait();
+        var texel = GD.Map<RgbaByte>(staging, MapMode.Read)[1, 2];
+        GD.Unmap(staging);
+        return texel;
+    }
+
+    private static void AssertTexel(int expectedColor, int expectedAlpha, RgbaByte texel, int tolerance = 1)
+    {
+        Assert.AreEqual(expectedColor, texel.R, tolerance, texel.ToString());
+        Assert.AreEqual(expectedColor, texel.G, tolerance, texel.ToString());
+        Assert.AreEqual(expectedColor, texel.B, tolerance, texel.ToString());
+        Assert.AreEqual(expectedAlpha, texel.A, tolerance, texel.ToString());
+    }
+}

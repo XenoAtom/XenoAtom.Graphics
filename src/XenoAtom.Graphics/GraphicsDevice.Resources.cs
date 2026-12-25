@@ -176,7 +176,8 @@ public sealed unsafe partial class GraphicsDevice
     /// <returns>A new framebuffer, to be disposed by the caller.</returns>
     /// <exception cref="ArgumentException">The description has no target.</exception>
     /// <exception cref="GraphicsException">
-    /// A texture is not a target or belongs to another device, a target is smaller than the first one or has another count of samples, or the driver failed.
+    /// A texture is not a target or belongs to another device, a target is smaller than the first one or has another count of samples, a texture cannot be rendered in the format of its target,
+    /// or the driver failed.
     /// </exception>
     /// <exception cref="ObjectDisposedException">A texture is disposed.</exception>
     public Framebuffer CreateFramebuffer(in FramebufferDescription description)
@@ -191,6 +192,7 @@ public sealed unsafe partial class GraphicsDevice
         {
             throw new GraphicsException($"The depth target of a framebuffer must have {nameof(TextureUsage)}.{nameof(TextureUsage.DepthStencil)}.");
         }
+        if (description.DepthTarget is { Format: { } depthFormat } target) ThrowIfCannotView(target.Target, depthFormat);
         foreach (var color in description.ColorTargets ?? [])
         {
             ThrowIfCannotUse(color.Target);
@@ -198,6 +200,7 @@ public sealed unsafe partial class GraphicsDevice
             {
                 throw new GraphicsException($"A color target of a framebuffer must have {nameof(TextureUsage)}.{nameof(TextureUsage.RenderTarget)}.");
             }
+            if (color.Format is { } format) ThrowIfCannotRender(color.Target, format);
         }
 
         return OnCreated(new Framebuffer(this, description));
@@ -397,8 +400,30 @@ public sealed unsafe partial class GraphicsDevice
         {
             throw new GraphicsException($"A view of several cubemaps requires {nameof(GraphicsFeatures)}.{nameof(GraphicsFeatures.ImageCubeArray)}.");
         }
-        if (description.Format is not { } format || format == target.Format) return;
+        if (description.Format is { } format) ThrowIfCannotView(target, format);
+    }
 
+    /// <summary>
+    /// Checks the format of a color target of a framebuffer.
+    /// </summary>
+    internal void ThrowIfCannotRender(Texture target, PixelFormat format)
+    {
+        if (format == target.Format) return;
+        ThrowIfCannotView(target, format);
+
+        // The creation of an external texture has checked it for its own tiling
+        if (!target.IsExternal && (GetFormatFeatures(VkFormats.VdToVkPixelFormat(format)) & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) == 0)
+        {
+            throw new GraphicsException($"The adapter cannot render to the format {format}.");
+        }
+    }
+
+    /// <summary>
+    /// Checks the format of a view of a texture, or of a target of a framebuffer.
+    /// </summary>
+    internal static void ThrowIfCannotView(Texture target, PixelFormat format)
+    {
+        if (format == target.Format) return;
         if ((target.Usage & TextureUsage.DepthStencil) != 0) throw new GraphicsException("The view of a depth texture must have the format of the texture.");
         if (!FormatHelpers.IsFormatViewCompatible(format, target.Format))
         {
@@ -407,6 +432,10 @@ public sealed unsafe partial class GraphicsDevice
         if ((target.Usage & TextureUsage.MutableFormat) == 0)
         {
             throw new GraphicsException($"A view with another format than its texture requires a texture with {nameof(TextureUsage)}.{nameof(TextureUsage.MutableFormat)}.");
+        }
+        if (target.IsExternal && format != FormatHelpers.GetSrgbCounterpart(target.Format))
+        {
+            throw new GraphicsException($"The view of an external texture can only have its format with or without sRGB: {format} is not possible for {target.Format}.");
         }
     }
 

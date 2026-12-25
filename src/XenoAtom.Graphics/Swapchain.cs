@@ -15,7 +15,7 @@ namespace XenoAtom.Graphics;
 /// <see cref="Present"/>. Several command buffers can render to the image, all in this submission. The content of the image is undefined when it is acquired.</para>
 /// <para>One thread at a time can use a swapchain, its submission included. It owns its images, its framebuffers and its depth texture.</para>
 /// <para>
-/// To write another swapchain, derive from this class, and give images to <see cref="SetImages"/> in the constructor and in <see cref="ResizeCore"/>. They are external textures when the target
+/// To write another swapchain, derive from this class, and give images to <see cref="SetImages(ReadOnlySpan{SwapchainImage}, PixelFormat?, IDisposable?)"/> in the constructor and in <see cref="ResizeCore"/>. They are external textures when the target
 /// reads them (see <see cref="GraphicsDevice.CreateExportableTexture"/>, <see cref="GraphicsDevice.ImportTexture"/> and <see cref="GraphicsDevice.WrapTexture"/>), or ordinary ones when
 /// <see cref="RecordPresentCore"/> copies them. This class checks the order of the calls, transfers the external images between the device and the target, orders the submission with the
 /// semaphores and keeps the images alive as long as they are used. It calls the protected methods from the thread that uses the swapchain, without holding any lock.
@@ -42,7 +42,7 @@ public abstract class Swapchain : GraphicsDeviceObject
     private ExternalTextureTransfer[] _released = new ExternalTextureTransfer[2];
 
     /// <summary>
-    /// Initializes a swapchain, which has no image until <see cref="SetImages"/>.
+    /// Initializes a swapchain, which has no image until <see cref="SetImages(ReadOnlySpan{SwapchainImage}, PixelFormat?, IDisposable?)"/>.
     /// </summary>
     /// <param name="device">The device that renders to the images. It must be disposed after the swapchain.</param>
     protected Swapchain(GraphicsDevice device) : base(device)
@@ -217,7 +217,30 @@ public abstract class Swapchain : GraphicsDeviceObject
     /// <exception cref="InvalidOperationException">An image is acquired.</exception>
     /// <exception cref="GraphicsException">The driver failed.</exception>
     /// <exception cref="ObjectDisposedException">The swapchain or an image is disposed.</exception>
-    protected void SetImages(ReadOnlySpan<SwapchainImage> images, PixelFormat? depthFormat, IDisposable? resources)
+    protected void SetImages(ReadOnlySpan<SwapchainImage> images, PixelFormat? depthFormat, IDisposable? resources) => SetImages(images, null, depthFormat, resources);
+
+    /// <summary>
+    /// Gives new images to this class, and renders them in another format than their own.
+    /// </summary>
+    /// <param name="images">The images, with the same size and the same format. When this method throws, they still belong to the caller.</param>
+    /// <param name="colorFormat">
+    /// The format of the color target of the framebuffers, or <c>null</c> for the one of the images. For example, a linear renderer needs the sRGB counterpart of a <c>UNorm</c> format. Another format
+    /// than the one of the images needs <see cref="TextureUsage.MutableFormat"/>: see <see cref="FramebufferAttachmentDescription.Format"/>.
+    /// </param>
+    /// <param name="depthFormat">The format of the depth texture shared by the framebuffers, or <c>null</c>.</param>
+    /// <param name="resources">
+    /// What must live as long as the images, or <c>null</c>. It is disposed once, when they are destroyed: released, and used by no command buffer and no pending submission any more. This
+    /// can happen in any thread that uses the device, or in the one that disposes a command buffer. It must not throw: its exceptions are ignored.
+    /// </param>
+    /// <remarks>
+    /// It can be called by the constructor, <see cref="ResizeCore"/> and <see cref="AcquireCore"/>, once everything else that can fail is done. When they throw after this call, there is nothing to
+    /// acquire until the next <see cref="Resize"/>.
+    /// </remarks>
+    /// <exception cref="ArgumentException">There is no image, or they are not different render targets of the device with the same size and format, or one is already in a swapchain, or is an ordinary texture that a command buffer has used.</exception>
+    /// <exception cref="InvalidOperationException">An image is acquired.</exception>
+    /// <exception cref="GraphicsException">The images cannot be rendered in this format, or the driver failed.</exception>
+    /// <exception cref="ObjectDisposedException">The swapchain or an image is disposed.</exception>
+    protected void SetImages(ReadOnlySpan<SwapchainImage> images, PixelFormat? colorFormat, PixelFormat? depthFormat, IDisposable? resources)
     {
         ThrowIfNotUsable();
         if (State is SwapchainState.Acquired or SwapchainState.Submitted) throw new InvalidOperationException("The images cannot change while one of them is acquired.");
@@ -243,7 +266,7 @@ public abstract class Swapchain : GraphicsDeviceObject
             if (texture.Tracking is { GuardedTexture: null, IsRecorded: true }) throw new ArgumentException("A texture that a command buffer has already used cannot be an image of a swapchain.", nameof(images));
         }
 
-        var set = new ImageSet(Device, images, depthFormat, resources);
+        var set = new ImageSet(Device, images, colorFormat, depthFormat, resources);
         var previous = _images;
         _images = set;
         State = SwapchainState.Idle;
@@ -251,7 +274,7 @@ public abstract class Swapchain : GraphicsDeviceObject
     }
 
     /// <summary>
-    /// Keeps the images of the last <see cref="SetImages"/> and their resources alive while the target uses them, for example while a display still scans one of them after a resize.
+    /// Keeps the images of the last <see cref="SetImages(ReadOnlySpan{SwapchainImage}, PixelFormat?, IDisposable?)"/> and their resources alive while the target uses them, for example while a display still scans one of them after a resize.
     /// </summary>
     /// <returns>
     /// What to dispose when the target does not use the images any more. This can be done once, by any thread, also after the disposal of the swapchain but before the one of the device.
@@ -270,7 +293,7 @@ public abstract class Swapchain : GraphicsDeviceObject
     }
 
     /// <summary>
-    /// Gets an image of the last <see cref="SetImages"/>.
+    /// Gets an image of the last <see cref="SetImages(ReadOnlySpan{SwapchainImage}, PixelFormat?, IDisposable?)"/>.
     /// </summary>
     /// <param name="imageIndex">The index of the image.</param>
     /// <returns>The texture, which belongs to this class.</returns>
@@ -352,7 +375,7 @@ public abstract class Swapchain : GraphicsDeviceObject
     }
 
     /// <summary>
-    /// Creates images with a new size, prepares the target, then gives the images to <see cref="SetImages"/>. If it does not call it, or throws, there is nothing to acquire until the next
+    /// Creates images with a new size, prepares the target, then gives the images to <see cref="SetImages(ReadOnlySpan{SwapchainImage}, PixelFormat?, IDisposable?)"/>. If it does not call it, or throws, there is nothing to acquire until the next
     /// <see cref="Resize"/>.
     /// </summary>
     /// <param name="width">The width that is asked for, not 0.</param>
@@ -485,14 +508,14 @@ public abstract class Swapchain : GraphicsDeviceObject
     }
 
     /// <summary>
-    /// The images of one <see cref="SetImages"/>. Each texture has a reference, so that the resources are disposed after the last texture is destroyed.
+    /// The images of one <see cref="SetImages(ReadOnlySpan{SwapchainImage}, PixelFormat?, IDisposable?)"/>. Each texture has a reference, so that the resources are disposed after the last texture is destroyed.
     /// </summary>
     private sealed class ImageSet : GraphicsObject
     {
         private readonly IDisposable? _resources;
         private readonly Texture? _depth;
 
-        public ImageSet(GraphicsDevice device, ReadOnlySpan<SwapchainImage> images, PixelFormat? depthFormat, IDisposable? resources)
+        public ImageSet(GraphicsDevice device, ReadOnlySpan<SwapchainImage> images, PixelFormat? colorFormat, PixelFormat? depthFormat, IDisposable? resources)
         {
             Images = images.ToArray();
             IsUsed = new bool[images.Length];
@@ -506,7 +529,13 @@ public abstract class Swapchain : GraphicsDeviceObject
                     device.ThrowIfInvalid(description, isExternal: false);
                     _depth = new Texture(device, description);
                 }
-                for (var i = 0; i < Framebuffers.Length; i++) Framebuffers[i] = new Framebuffer(device, new FramebufferDescription(_depth, Images[i].Texture));
+                for (var i = 0; i < Framebuffers.Length; i++)
+                {
+                    var texture = Images[i].Texture;
+                    if (colorFormat is { } renderFormat) device.ThrowIfCannotRender(texture, renderFormat);
+                    var color = new FramebufferAttachmentDescription(texture, 0) { Format = colorFormat };
+                    Framebuffers[i] = new Framebuffer(device, new FramebufferDescription(_depth is null ? null : new FramebufferAttachmentDescription(_depth, 0), [color]));
+                }
             }
             catch
             {

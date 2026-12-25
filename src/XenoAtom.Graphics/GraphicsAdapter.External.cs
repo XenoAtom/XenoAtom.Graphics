@@ -73,15 +73,32 @@ public sealed unsafe partial class GraphicsAdapter
         if ((SupportedFeatures & GetRequiredFeature(handleType)) == 0) return false;
         if (drmFormatModifier is not null && (SupportedFeatures & GraphicsFeatures.DrmFormatModifier) == 0) return false;
 
+        var isMutable = (description.Usage & TextureUsage.MutableFormat) != 0;
+        if (isMutable)
+        {
+            // The views read or render the texture in this format
+            if (FormatHelpers.GetSrgbCounterpart(description.Format) is not { } viewFormat) return false;
+            var viewUsage = description.Usage & (TextureUsage.RenderTarget | TextureUsage.Sampled);
+            if (viewUsage == 0 || !TryGetExternalTextureProperties(description with { Format = viewFormat, Usage = viewUsage }, handleType, drmFormatModifier, out _)) return false;
+        }
+
+        var viewFormats = stackalloc VkFormat[2];
+        var formatList = VkFormats.GetViewFormatList(description.Format, viewFormats);
         var modifierInfo = new VkPhysicalDeviceImageDrmFormatModifierInfoEXT { drmFormatModifier = drmFormatModifier.GetValueOrDefault(), sharingMode = VK_SHARING_MODE_EXCLUSIVE };
         var externalInfo = new VkPhysicalDeviceExternalImageFormatInfo { handleType = ToVulkan(handleType), pNext = drmFormatModifier is null ? null : &modifierInfo };
+        if (isMutable)
+        {
+            formatList.pNext = externalInfo.pNext;
+            externalInfo.pNext = &formatList;
+        }
         var info = new VkPhysicalDeviceImageFormatInfo2
         {
             pNext = &externalInfo,
             format = VkFormats.VdToVkPixelFormat(description.Format, (description.Usage & TextureUsage.DepthStencil) != 0),
             type = VkFormats.VdToVkTextureType(description.Kind),
             tiling = GetTiling(handleType, drmFormatModifier),
-            usage = VkFormats.VdToVkTextureUsage(description.Usage, isExternal: true)
+            usage = VkFormats.VdToVkTextureUsage(description.Usage, isExternal: true),
+            flags = Texture.GetCreateFlags(description.Usage & TextureUsage.MutableFormat)
         };
         var externalProperties = new VkExternalImageFormatProperties();
         var imageProperties = new VkImageFormatProperties2 { pNext = &externalProperties };

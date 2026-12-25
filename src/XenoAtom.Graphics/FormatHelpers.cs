@@ -110,7 +110,7 @@ namespace XenoAtom.Graphics
         {
             if (IsCompressedFormat(realFormat))
             {
-                return IsSrgbCounterpart(viewFormat, realFormat);
+                return viewFormat == realFormat || viewFormat == GetSrgbCounterpart(realFormat);
             }
             else
             {
@@ -118,16 +118,26 @@ namespace XenoAtom.Graphics
             }
         }
 
-        private static bool IsSrgbCounterpart(PixelFormat viewFormat, PixelFormat realFormat) => GetLinearFormat(viewFormat) == GetLinearFormat(realFormat);
-
-        private static PixelFormat GetLinearFormat(PixelFormat format) => format switch
+        /// <summary>
+        /// Gets the same format with sRGB when it is linear, and without it when it is sRGB. Null when there is none.
+        /// </summary>
+        internal static PixelFormat? GetSrgbCounterpart(PixelFormat format) => format switch
         {
+            PixelFormat.R8_G8_B8_A8_UNorm => PixelFormat.R8_G8_B8_A8_UNorm_SRgb,
+            PixelFormat.R8_G8_B8_A8_UNorm_SRgb => PixelFormat.R8_G8_B8_A8_UNorm,
+            PixelFormat.B8_G8_R8_A8_UNorm => PixelFormat.B8_G8_R8_A8_UNorm_SRgb,
+            PixelFormat.B8_G8_R8_A8_UNorm_SRgb => PixelFormat.B8_G8_R8_A8_UNorm,
+            PixelFormat.BC1_Rgb_UNorm => PixelFormat.BC1_Rgb_UNorm_SRgb,
             PixelFormat.BC1_Rgb_UNorm_SRgb => PixelFormat.BC1_Rgb_UNorm,
+            PixelFormat.BC1_Rgba_UNorm => PixelFormat.BC1_Rgba_UNorm_SRgb,
             PixelFormat.BC1_Rgba_UNorm_SRgb => PixelFormat.BC1_Rgba_UNorm,
+            PixelFormat.BC2_UNorm => PixelFormat.BC2_UNorm_SRgb,
             PixelFormat.BC2_UNorm_SRgb => PixelFormat.BC2_UNorm,
+            PixelFormat.BC3_UNorm => PixelFormat.BC3_UNorm_SRgb,
             PixelFormat.BC3_UNorm_SRgb => PixelFormat.BC3_UNorm,
+            PixelFormat.BC7_UNorm => PixelFormat.BC7_UNorm_SRgb,
             PixelFormat.BC7_UNorm_SRgb => PixelFormat.BC7_UNorm,
-            _ => format
+            _ => null
         };
 
         internal static uint GetNumRows(uint height, PixelFormat format)

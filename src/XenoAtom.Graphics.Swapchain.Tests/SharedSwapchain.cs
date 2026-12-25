@@ -17,6 +17,7 @@ internal sealed class SharedSwapchain : Swapchain
     private const TextureUsage Usage = TextureUsage.RenderTarget | TextureUsage.TransferSource;
 
     private readonly Compositor _compositor;
+    private readonly PixelFormat? _colorFormat;
     private readonly Frame[] _frames = new Frame[FrameCount];
     private readonly GraphicsSemaphore? _timeline;
     private readonly GraphicsSemaphore? _compositorTimeline;
@@ -29,9 +30,10 @@ internal sealed class SharedSwapchain : Swapchain
     private ulong _frameNumber;
     private int _nextFrame;
 
-    public SharedSwapchain(GraphicsDevice device, Compositor compositor, uint width, uint height) : base(device)
+    public SharedSwapchain(GraphicsDevice device, Compositor compositor, uint width, uint height, PixelFormat? colorFormat = null) : base(device)
     {
         _compositor = compositor;
+        _colorFormat = colorFormat;
         try
         {
             if (compositor.Mode.UsesSyncFiles)
@@ -63,7 +65,7 @@ internal sealed class SharedSwapchain : Swapchain
 
     protected override void ResizeCore(uint width, uint height)
     {
-        var description = TextureDescription.Texture2D(width, height, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, Usage);
+        var description = TextureDescription.Texture2D(width, height, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, _colorFormat is null ? Usage : Usage | TextureUsage.MutableFormat);
         var surface = _surface + 1;
         var isAttached = false;
         var textures = new List<Texture>();
@@ -78,7 +80,7 @@ internal sealed class SharedSwapchain : Swapchain
             isAttached = true;
 
             // Last: from here, the images belong to the base class and the next frame uses them
-            SetImages(textures.Select(texture => new SwapchainImage(texture, Compositor.SharedState)).ToArray(), null, null);
+            SetImages(textures.Select(texture => new SwapchainImage(texture, Compositor.SharedState)).ToArray(), _colorFormat, null, null);
         }
         catch
         {

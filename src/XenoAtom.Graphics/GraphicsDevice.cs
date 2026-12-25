@@ -26,6 +26,7 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
     private const string MemoryBudgetExtensionName = "VK_EXT_memory_budget";
     private const string SwapchainMaintenanceExtensionName = "VK_EXT_swapchain_maintenance1";
     private const string SwapchainMaintenanceKhrExtensionName = "VK_KHR_swapchain_maintenance1";
+    private const string MutableSwapchainExtensionName = "VK_KHR_swapchain_mutable_format";
 
     private readonly HashSet<string> _enabledExtensions;
     private readonly ConcurrentDictionary<VkFormat, VkFormatFeatureFlags> _formatFeatures = new();
@@ -52,6 +53,7 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
             VkDevice = CreateVkDevice(adapter, options, out var features, out _enabledExtensions, out var hasPresentFences);
             Features = features;
             UsesPresentFences = hasPresentFences;
+            CanUseMutableSwapchains = _enabledExtensions.Contains(MutableSwapchainExtensionName);
             vkGetDeviceQueue(VkDevice, QueueFamilyIndex, 0, out VkQueue);
             ExternalFunctions = new ExternalFunctions(VkDevice, features);
 
@@ -142,6 +144,16 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
     /// True when a present can signal a fence.
     /// </summary>
     internal bool UsesPresentFences { get; set; }
+
+    /// <summary>
+    /// True when the images of a window can be rendered in another format than the one of its surface.
+    /// </summary>
+    internal bool CanUseMutableSwapchains { get; }
+
+    /// <summary>
+    /// A test sets it, to have a surface without the format that is asked for.
+    /// </summary>
+    internal bool IgnoresWantedSurfaceFormats { get; set; }
 
     /// <summary>
     /// Gets the maximum count of samples of a 2D texture that is both a target and sampled.
@@ -370,6 +382,7 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
         var maintenanceExtension = (features & GraphicsFeatures.Presentation) != 0 ? GetSwapchainMaintenanceExtension(adapter.SupportedExtensions, adapter.Manager.EnabledInstanceExtensions) : null;
         hasPresentFences = maintenanceExtension is not null;
         if (maintenanceExtension is not null) extensions.Add(maintenanceExtension);
+        if ((features & GraphicsFeatures.Presentation) != 0 && adapter.SupportedExtensions.Contains(MutableSwapchainExtensionName)) extensions.Add(MutableSwapchainExtensionName);
         var presentFenceFeature = new VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT { swapchainMaintenance1 = true };
 
         var priority = 1.0f;

@@ -1,4 +1,5 @@
 using System;
+using static XenoAtom.Interop.vulkan;
 
 namespace XenoAtom.Graphics
 {
@@ -106,6 +107,10 @@ namespace XenoAtom.Graphics
                             $"{nameof(ResourceLayout)}. It must be a {nameof(Texture)} or {nameof(TextureView)} whose target " +
                             $"has {nameof(TextureUsage)}.{nameof(TextureUsage.Sampled)}.");
                     }
+                    if (resource.Resource is TextureView view && (view.VkUsage & VK_IMAGE_USAGE_SAMPLED_BIT) == 0)
+                    {
+                        throw new GraphicsException($"The view in slot {slot} cannot be a {nameof(ResourceKind)}.{kind}: the adapter does not support it for the format {view.Format}.");
+                    }
                     break;
                 }
                 case ResourceKind.TextureReadWrite:
@@ -116,6 +121,10 @@ namespace XenoAtom.Graphics
                             $"Resource in slot {slot} does not match {nameof(ResourceKind)}.{kind} specified in the " +
                             $"{nameof(ResourceLayout)}. It must be a {nameof(Texture)} or {nameof(TextureView)} whose target " +
                             $"has {nameof(TextureUsage)}.{nameof(TextureUsage.Storage)}.");
+                    }
+                    if (resource.Resource is TextureView view && (view.VkUsage & VK_IMAGE_USAGE_STORAGE_BIT) == 0)
+                    {
+                        throw new GraphicsException($"The view in slot {slot} cannot be a {nameof(ResourceKind)}.{kind}: the adapter does not support it for the format {view.Format}.");
                     }
                     break;
                 }

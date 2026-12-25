@@ -441,7 +441,7 @@ public sealed unsafe partial class CommandBuffer
 
     private void ClearColorTargetCore(uint index, RgbaFloat color)
     {
-        var value = new VkClearValue { color = GetClearColor(color, _framebuffer!.ColorTargets[(int)index].Target.Format) };
+        var value = new VkClearValue { color = GetClearColor(color, _framebuffer!.ColorTargets[(int)index].Format) };
         ClearAttachment((int)index, VK_IMAGE_ASPECT_COLOR_BIT, value);
     }
 

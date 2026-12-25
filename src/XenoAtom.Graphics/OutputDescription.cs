@@ -62,13 +62,13 @@ namespace XenoAtom.Graphics
             OutputAttachmentDescription? depthAttachment = null;
             if (fb.DepthTarget != null)
             {
-                depthAttachment = new OutputAttachmentDescription(fb.DepthTarget.Value.Target.Format);
+                depthAttachment = new OutputAttachmentDescription(fb.DepthTarget.Value.Format);
                 sampleCount = fb.DepthTarget.Value.Target.SampleCount;
             }
             OutputAttachmentDescription[] colorAttachments = new OutputAttachmentDescription[fb.ColorTargets.Length];
             for (int i = 0; i < colorAttachments.Length; i++)
             {
-                colorAttachments[i] = new OutputAttachmentDescription(fb.ColorTargets[i].Target.Format);
+                colorAttachments[i] = new OutputAttachmentDescription(fb.ColorTargets[i].Format);
                 sampleCount = fb.ColorTargets[i].Target.SampleCount;
             }
 
