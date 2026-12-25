@@ -192,6 +192,22 @@ commands.Draw(6);
 
 A range is valid only in the recording that allocated it, which is checked.
 
+### Reusing a part of a buffer or of a texture
+
+The library keeps the resources of a recording alive, but it does not know which part of them the shaders read. An atlas or a large buffer shared by many draws must not write a place again while a recording can still read it. A `SubmissionToken` is not enough for that: the recording may be submitted later, several times, or never. `CurrentRecording` gives a token for the recording itself:
+
+```csharp
+// Before the recording: find a page that nothing can read any more
+AtlasPage page = pages.Find(static page => page.LastRecording.IsReleased) ?? AddPage();
+
+commands.Begin();
+page.LastRecording = commands.CurrentRecording;
+```
+
+`IsReleased` is true once the command buffer has let go of the recording and the GPU has completed all its submissions. The command buffer lets go of it at its next `Begin`, or with `Reset` or `Dispose`: a recording that is never submitted is then released at once. When several command buffers take turns, call `Reset` on the ones that wait for a long time.
+
+A token costs nothing to keep, and a check does not call the driver: it sees what the last submission, wait or `Refresh` has seen.
+
 ## Colors and blending
 
 A `BlendAttachmentDescription` says how a color target combines what a fragment shader writes, the source, with what it already has, the destination. The presets are:

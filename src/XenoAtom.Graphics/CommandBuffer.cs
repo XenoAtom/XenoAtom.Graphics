@@ -42,6 +42,13 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     public nint Handle => _recording?.CommandBuffer.Value.Handle ?? 0;
 
     /// <summary>
+    /// Gets a token that says when nothing can execute the current recording any more. It can be read from <see cref="Begin()"/> until the next one, also after the submission.
+    /// </summary>
+    /// <exception cref="GraphicsException">There is no recording: <see cref="State"/> is <see cref="CommandBufferState.Ready"/>.</exception>
+    public RecordingToken CurrentRecording
+        => new(_recording ?? throw new GraphicsException($"There is no recording: {nameof(CommandBuffer)}.{nameof(Begin)} must be called before."));
+
+    /// <summary>
     /// Begins a recording that can be submitted several times, once the previous submission is completed.
     /// </summary>
     /// <inheritdoc cref="Begin(CommandBufferBeginFlags)" path="/exception" />

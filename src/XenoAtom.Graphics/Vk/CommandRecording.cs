@@ -33,6 +33,9 @@ internal sealed unsafe partial class CommandRecording
     private int _pendingCount;
     private bool _isSubmitted;
 
+    // The generation of the last recording that was released. The generations of this object only increase.
+    private ulong _releasedGeneration;
+
     public CommandRecording(GraphicsDevice device)
     {
         _device = device;
@@ -62,6 +65,11 @@ internal sealed unsafe partial class CommandRecording
     /// A number that no other recording of the device has, before or after.
     /// </summary>
     public ulong Generation { get; private set; }
+
+    /// <summary>
+    /// Checks whether a recording made with this object is released. It can be called from any thread, also when the object is used by another recording since.
+    /// </summary>
+    public bool IsReleased(ulong generation) => Volatile.Read(ref _releasedGeneration) >= generation;
 
     public void Begin(CommandBufferBeginFlags flags)
     {
@@ -252,6 +260,7 @@ internal sealed unsafe partial class CommandRecording
     public void Release()
     {
         if (Interlocked.Decrement(ref _referenceCount) > 0) return;
+        Volatile.Write(ref _releasedGeneration, Generation);
         ReleaseResources();
         if ((_device.IsFailing(NativeCall.ResetCommandPool) ? VK_ERROR_OUT_OF_HOST_MEMORY : vkResetCommandPool(_device.VkDevice, _pool, 0)) == VK_SUCCESS)
         {
