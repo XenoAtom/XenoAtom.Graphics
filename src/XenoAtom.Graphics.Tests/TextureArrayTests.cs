@@ -29,14 +29,19 @@ public sealed class TextureArrayTests : GraphicsDeviceTestBase
     [DataRow(300u, true)]
     [DataRow(300u, false)]
     [DataRow(16u, false)]
-    public void ThousandTextures_AreDrawn(uint maxTexturesPerStage, bool usesSets)
+    [DataRow(uint.MaxValue, false, 128u)]
+    public void ThousandTextures_AreDrawn(uint maxTexturesPerStage, bool usesSets, uint maxResourcesPerStage = uint.MaxValue)
     {
         const int TextureCount = 1000;
         RequireArrays(GraphicsFeatures.PartiallyBoundArrays);
         var limits = GD.Adapter.Limits;
-        limits = GD.Adapter.Limits = limits with { MaxTexturesPerStage = Math.Min(limits.MaxTexturesPerStage, maxTexturesPerStage) };
+        GD.Adapter.Limits = limits with
+        {
+            MaxTexturesPerStage = Math.Min(limits.MaxTexturesPerStage, maxTexturesPerStage),
+            MaxResourcesPerStage = Math.Min(limits.MaxResourcesPerStage, maxResourcesPerStage)
+        };
 
-        var arraySize = (int)Math.Min(TextureCount, Math.Min(limits.MaxTexturesPerStage, limits.MaxTexturesPerPipeline));
+        var arraySize = (int)Math.Min(TextureCount, MaxTextureCount);
         var textures = CreateTextures(TextureCount);
         var scene = new Scene(GD, TextureCount, (uint)arraySize);
         var expectedDrawCount = (TextureCount + arraySize - 1) / arraySize;
@@ -71,7 +76,7 @@ public sealed class TextureArrayTests : GraphicsDeviceTestBase
     public void PlacesWithoutResource_AreNotUsed(bool usesSets)
     {
         const int TextureCount = 200;
-        RequireArrays(GraphicsFeatures.PartiallyBoundArrays);
+        RequireArrays(GraphicsFeatures.PartiallyBoundArrays, TextureCount + 50);
         var textures = CreateTextures(TextureCount);
         var scene = new Scene(GD, TextureCount, TextureCount + 50);
 
@@ -123,7 +128,7 @@ public sealed class TextureArrayTests : GraphicsDeviceTestBase
     public void WrittenTextures_AreSeenByTheNextDraw(bool usesSets)
     {
         const int TextureCount = 64;
-        RequireArrays();
+        RequireArrays(textureCount: TextureCount);
         var textures = CreateTextures(TextureCount, TextureUsage.Sampled | TextureUsage.RenderTarget);
         var framebuffers = Array.ConvertAll(textures, texture => GD.CreateFramebuffer(new FramebufferDescription(null, texture)));
         var source = GD.CreateTexture(TextureDescription.Texture2D(1, 1, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Sampled));
@@ -176,7 +181,7 @@ public sealed class TextureArrayTests : GraphicsDeviceTestBase
     public void WrittenTextures_AreSeenByTheNextDispatch(bool usesSets)
     {
         const int TextureCount = 64;
-        RequireArrays();
+        RequireArrays(textureCount: TextureCount);
         var textures = CreateTextures(TextureCount);
         var newTextures = CreateTextures(TextureCount * 2)[TextureCount..];
         var arrayLayout = GD.CreateResourceLayout(new ResourceLayoutDescription(new ResourceLayoutElementDescription("Textures", ResourceKind.TextureReadOnly, ShaderStages.Compute) { Count = TextureCount }));
@@ -237,7 +242,7 @@ public sealed class TextureArrayTests : GraphicsDeviceTestBase
     public void SameTexture_InAllThePlaces()
     {
         const int Count = 100;
-        RequireArrays();
+        RequireArrays(textureCount: Count);
         var textures = CreateTextures(2);
         var scene = new Scene(GD, Count, Count);
         var set = GD.CreateResourceSet(new ResourceSetDescription(scene.Layout, [GD.PointSampler, .. Enumerable.Range(0, Count).Select(i => (BindableResource)textures[i == 50 ? 0 : 1])]));
@@ -346,9 +351,9 @@ public sealed class TextureArrayTests : GraphicsDeviceTestBase
     [TestMethod]
     public void Layout_IsLimited()
     {
-        GD.Adapter.Limits = GD.Adapter.Limits with { MaxTexturesPerStage = 20, MaxTexturesPerPipeline = 30, MaxSamplersPerStage = 5, MaxSamplersPerPipeline = 7, MaxResourcesPerStage = 24 };
-        var textures = CreateLayout(ResourceKind.TextureReadOnly, ShaderStages.Fragment, 20);
-        AssertRefused(() => CreateLayout(ResourceKind.TextureReadOnly, ShaderStages.Fragment, 21), nameof(GraphicsLimits.MaxTexturesPerStage));
+        GD.Adapter.Limits = GD.Adapter.Limits with { MaxTexturesPerStage = 16, MaxTexturesPerPipeline = 26, MaxSamplersPerStage = 5, MaxSamplersPerPipeline = 7, MaxResourcesPerStage = 20 };
+        var textures = CreateLayout(ResourceKind.TextureReadOnly, ShaderStages.Fragment, 16);
+        AssertRefused(() => CreateLayout(ResourceKind.TextureReadOnly, ShaderStages.Fragment, 17), nameof(GraphicsLimits.MaxTexturesPerStage));
         AssertRefused(() => CreateLayout(ResourceKind.TextureReadOnly, ShaderStages.Fragment, uint.MaxValue), nameof(GraphicsLimits.MaxTexturesPerStage));
         AssertRefused(() => CreateLayout(ResourceKind.Sampler, ShaderStages.Vertex, 6), nameof(GraphicsLimits.MaxSamplersPerStage));
 
@@ -359,11 +364,17 @@ public sealed class TextureArrayTests : GraphicsDeviceTestBase
         AssertRefused(() => CreatePipeline(target, textures, CreateLayout(ResourceKind.TextureReadOnly, ShaderStages.Vertex, 11)), nameof(GraphicsLimits.MaxTexturesPerPipeline));
         AssertRefused(() => CreatePipeline(target, CreateLayout(ResourceKind.Sampler, ShaderStages.Vertex, 5), CreateLayout(ResourceKind.Sampler, ShaderStages.Fragment, 3)), nameof(GraphicsLimits.MaxSamplersPerPipeline));
 
-        // 20 textures, 3 buffers and the target
+        // 16 textures, 3 buffers and the target
         var buffers = GD.CreateResourceLayout(new ResourceLayoutDescription(
             [.. Enumerable.Range(0, 3).Select(i => new ResourceLayoutElementDescription($"Buffer{i}", ResourceKind.UniformBuffer, ShaderStages.Fragment))]));
         CreatePipeline(target, textures, buffers, CreateLayout(ResourceKind.Sampler, ShaderStages.Fragment, 5));
         AssertRefused(() => CreatePipeline(new OutputDescription(null, target.ColorAttachments[0], target.ColorAttachments[0]), textures, buffers), nameof(GraphicsLimits.MaxResourcesPerStage));
+
+        // The limit on resources is for stages that the pipeline runs, not every stage of a shared layout.
+        GD.Adapter.Limits = GD.Adapter.Limits with { MaxResourcesPerStage = 1 };
+        var compute = CreateLayout(ResourceKind.TextureReadOnly, ShaderStages.Compute, 2);
+        CreatePipeline(target, compute);
+        AssertRefused(() => CreatePipeline(target, textures), nameof(GraphicsLimits.MaxResourcesPerStage));
 
         void CreatePipeline(OutputDescription outputs, params ResourceLayout[] layouts)
             => GD.CreateGraphicsPipeline(new GraphicsPipelineDescription(
@@ -416,7 +427,7 @@ public sealed class TextureArrayTests : GraphicsDeviceTestBase
     public void RecordAndSubmit_DoNotAllocate()
     {
         const int TextureCount = 500;
-        RequireArrays(GraphicsFeatures.PartiallyBoundArrays);
+        RequireArrays(GraphicsFeatures.PartiallyBoundArrays, TextureCount);
         var scene = new Scene(GD, TextureCount, TextureCount);
         BindableResource[] full = [GD.PointSampler, .. CreateTextures(TextureCount)];
         var partial = full[..^10];
@@ -444,8 +455,12 @@ public sealed class TextureArrayTests : GraphicsDeviceTestBase
         Assert.AreEqual(0, GC.GetAllocatedBytesForCurrentThread() - before);
     }
 
-    private void RequireArrays(GraphicsFeatures features = GraphicsFeatures.None)
+    // The target of a draw, or the destination buffer of a dispatch, counts as one more resource.
+    private uint MaxTextureCount => Math.Min(GD.Adapter.Limits.MaxResourcesPerStage - 1, Math.Min(GD.Adapter.Limits.MaxTexturesPerStage, GD.Adapter.Limits.MaxTexturesPerPipeline));
+
+    private void RequireArrays(GraphicsFeatures features = GraphicsFeatures.None, uint textureCount = 0)
     {
+        if (textureCount > MaxTextureCount) Assert.Inconclusive($"The adapter supports {MaxTextureCount} textures, not {textureCount}.");
         features |= ShaderFeatures;
         if ((GD.Features & features) != features) Assert.Inconclusive($"{features & ~GD.Features} is not supported.");
     }

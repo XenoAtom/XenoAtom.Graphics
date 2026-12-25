@@ -89,7 +89,7 @@ public sealed unsafe partial class GraphicsDevice
             stages |= shader.Stage;
         }
         if ((stages & ShaderStages.Vertex) == 0) throw new GraphicsException("A graphics pipeline must have a vertex shader.");
-        ThrowIfInvalidLayout(description.ResourceLayouts, description.PushConstantRanges, description.Outputs.ColorAttachments.Length, isCompute: false);
+        ThrowIfInvalidLayout(description.ResourceLayouts, description.PushConstantRanges, description.Outputs.ColorAttachments.Length, stages);
 
         foreach (VertexLayoutDescription layoutDesc in description.ShaderSet.VertexLayouts)
         {
@@ -135,7 +135,7 @@ public sealed unsafe partial class GraphicsDevice
         ThrowIfDisposed();
         ThrowIfCannotUse(description.ComputeShader);
         if (description.ComputeShader.Stage != ShaderStages.Compute) throw new GraphicsException($"The shader of a compute pipeline cannot be a {description.ComputeShader.Stage} one.");
-        ThrowIfInvalidLayout(description.ResourceLayouts, description.PushConstantRanges, 0, isCompute: true);
+        ThrowIfInvalidLayout(description.ResourceLayouts, description.PushConstantRanges, 0, ShaderStages.Compute);
         if (description.RequestedSubgroupSize is not 0 and var subgroupSize)
         {
             if (!uint.IsPow2(subgroupSize) || subgroupSize < Adapter.MinSubgroupSize || subgroupSize > Adapter.MaxSubgroupSize)
@@ -149,7 +149,7 @@ public sealed unsafe partial class GraphicsDevice
     }
 
     // Checks what the draws and the dispatches give to the shaders
-    private void ThrowIfInvalidLayout(ResourceLayout[]? resourceLayouts, PushConstantRangeDescription[]? pushConstantRanges, int colorTargetCount, bool isCompute)
+    private void ThrowIfInvalidLayout(ResourceLayout[]? resourceLayouts, PushConstantRangeDescription[]? pushConstantRanges, int colorTargetCount, ShaderStages activeStages)
     {
         var elements = new List<ResourceLayoutElementDescription>();
         foreach (var layout in resourceLayouts ?? [])
@@ -157,8 +157,9 @@ public sealed unsafe partial class GraphicsDevice
             ThrowIfCannotUse(layout);
             elements.AddRange(layout.Elements);
         }
-        ThrowIfTooManyResources(CollectionsMarshal.AsSpan(elements), colorTargetCount);
+        ThrowIfTooManyResources(CollectionsMarshal.AsSpan(elements), colorTargetCount, activeStages);
 
+        var isCompute = activeStages == ShaderStages.Compute;
         var maxSize = Adapter.VkLimits.maxPushConstantsSize;
         var stages = ShaderStages.None;
         foreach (var range in pushConstantRanges ?? [])
@@ -178,7 +179,7 @@ public sealed unsafe partial class GraphicsDevice
     }
 
     // Checks the elements of a layout, or of all the ones of a pipeline
-    private void ThrowIfTooManyResources(ReadOnlySpan<ResourceLayoutElementDescription> elements, int colorTargetCount)
+    private void ThrowIfTooManyResources(ReadOnlySpan<ResourceLayoutElementDescription> elements, int colorTargetCount, ShaderStages activeStages)
     {
         var limits = Adapter.Limits;
         const ShaderStages AllStages = ShaderStages.Vertex | ShaderStages.Geometry | ShaderStages.Fragment | ShaderStages.Compute;
@@ -204,7 +205,9 @@ public sealed unsafe partial class GraphicsDevice
             {
                 ThrowIfOver(textureCount, limits.MaxTexturesPerStage, nameof(GraphicsLimits.MaxTexturesPerStage), stages);
                 ThrowIfOver(samplerCount, limits.MaxSamplersPerStage, nameof(GraphicsLimits.MaxSamplersPerStage), stages);
-                ThrowIfOver(resourceCount, limits.MaxResourcesPerStage, nameof(GraphicsLimits.MaxResourcesPerStage), stages);
+
+                // The limits above are the ones of a layout, for all its stages. This one is the limit of a pipeline, for the stages that it runs.
+                if ((activeStages & stages) != 0) ThrowIfOver(resourceCount, limits.MaxResourcesPerStage, nameof(GraphicsLimits.MaxResourcesPerStage), stages);
             }
         }
 
@@ -595,7 +598,7 @@ public sealed unsafe partial class GraphicsDevice
                 throw new GraphicsException($"The element \"{element.Name}\" is a {element.Kind}: only a {nameof(ResourceKind.TextureReadOnly)} or a {nameof(ResourceKind.Sampler)} can be an array.");
             }
         }
-        ThrowIfTooManyResources(description.Elements, 0);
+        ThrowIfTooManyResources(description.Elements, 0, ShaderStages.None);
 
         // The limits of some adapters are the largest integer
         if (resourceCount > (ulong)Array.MaxLength) throw new GraphicsException($"The layout has more resources than a set can have: {resourceCount}.");
