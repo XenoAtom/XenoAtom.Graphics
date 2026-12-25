@@ -578,8 +578,10 @@ public sealed unsafe partial class GraphicsDevice
     public ResourceLayout CreateResourceLayout(in ResourceLayoutDescription description)
     {
         ThrowIfDisposed();
+        var resourceCount = 0UL;
         foreach (var element in description.Elements)
         {
+            resourceCount += element.Count;
             if (VkFormats.VdToVkPipelineStages(element.Stages, Features) == 0)
             {
                 throw new GraphicsException($"The element \"{element.Name}\" must be visible by a shader stage that is enabled on the device: it has {nameof(ShaderStages)}.{element.Stages}.");
@@ -594,6 +596,9 @@ public sealed unsafe partial class GraphicsDevice
             }
         }
         ThrowIfTooManyResources(description.Elements, 0);
+
+        // The limits of some adapters are the largest integer
+        if (resourceCount > (ulong)Array.MaxLength) throw new GraphicsException($"The layout has more resources than a set can have: {resourceCount}.");
         return OnCreated(new ResourceLayout(this, description));
     }
 

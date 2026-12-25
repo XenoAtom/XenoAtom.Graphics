@@ -338,6 +338,11 @@ public sealed class TextureArrayTests : GraphicsDeviceTestBase
         StringAssert.Contains(exception.Message, nameof(GraphicsFeatures.PartiallyBoundArrays));
     }
 
+    private static void AssertRefused(Action action, string message) => StringAssert.Contains(Assert.Throws<GraphicsException>(action).Message, message);
+
+    private ResourceLayout CreateLayout(ResourceKind kind, ShaderStages stages, uint count)
+        => GD.CreateResourceLayout(new ResourceLayoutDescription(new ResourceLayoutElementDescription("Array", kind, stages) { Count = count }));
+
     [TestMethod]
     public void Layout_IsLimited()
     {
@@ -360,11 +365,6 @@ public sealed class TextureArrayTests : GraphicsDeviceTestBase
         CreatePipeline(target, textures, buffers, CreateLayout(ResourceKind.Sampler, ShaderStages.Fragment, 5));
         AssertRefused(() => CreatePipeline(new OutputDescription(null, target.ColorAttachments[0], target.ColorAttachments[0]), textures, buffers), nameof(GraphicsLimits.MaxResourcesPerStage));
 
-        void AssertRefused(Action action, string limit) => StringAssert.Contains(Assert.Throws<GraphicsException>(action).Message, limit);
-
-        ResourceLayout CreateLayout(ResourceKind kind, ShaderStages stages, uint count)
-            => GD.CreateResourceLayout(new ResourceLayoutDescription(new ResourceLayoutElementDescription("Array", kind, stages) { Count = count }));
-
         void CreatePipeline(OutputDescription outputs, params ResourceLayout[] layouts)
             => GD.CreateGraphicsPipeline(new GraphicsPipelineDescription(
                 new BlendStateDescription(RgbaFloat.Black, [.. Enumerable.Repeat(BlendAttachmentDescription.OverrideBlend, outputs.ColorAttachments.Length)]),
@@ -373,6 +373,20 @@ public sealed class TextureArrayTests : GraphicsDeviceTestBase
             {
                 PushConstantRanges = [new PushConstantRangeDescription(ShaderStages.Fragment, 0, 16)]
             });
+    }
+
+    [TestMethod]
+    public void Layout_IsLimited_WhenTheAdapterHasNoLimit()
+    {
+        // Some drivers have the largest value for all of them: the sum of the counts then does not fit in an integer
+        GD.Adapter.Limits = GD.Adapter.Limits with
+        {
+            MaxTexturesPerStage = uint.MaxValue, MaxTexturesPerPipeline = uint.MaxValue, MaxSamplersPerStage = uint.MaxValue, MaxSamplersPerPipeline = uint.MaxValue, MaxResourcesPerStage = uint.MaxValue
+        };
+        AssertRefused(() => CreateLayout(ResourceKind.TextureReadOnly, ShaderStages.Fragment, uint.MaxValue), "more resources than a set can have");
+        AssertRefused(() => GD.CreateResourceLayout(new ResourceLayoutDescription(
+            new ResourceLayoutElementDescription("Textures", ResourceKind.TextureReadOnly, ShaderStages.Fragment) { Count = 1u << 31 },
+            new ResourceLayoutElementDescription("Samplers", ResourceKind.Sampler, ShaderStages.Fragment) { Count = 1u << 31 })), "more resources than a set can have");
     }
 
     [TestMethod]
