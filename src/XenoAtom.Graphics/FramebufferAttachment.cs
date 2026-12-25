@@ -25,7 +25,7 @@
         public PixelFormat Format
         {
             readonly get => _format ?? Target.Format;
-            init => _format = value;
+            init => _format = value == Target?.Format ? null : value;
         }
 
         /// <summary>

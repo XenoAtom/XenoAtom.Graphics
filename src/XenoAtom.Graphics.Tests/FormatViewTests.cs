@@ -143,6 +143,17 @@ public sealed class FormatViewTests : GraphicsDeviceTestBase
     }
 
     [TestMethod]
+    public void ColorTarget_InItsOwnFormat_EqualsTheOriginalAttachment()
+    {
+        var texture = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, MutableTarget));
+        var framebuffer = GD.CreateFramebuffer(new FramebufferDescription(null, texture));
+        var attachment = new FramebufferAttachment(texture, 0);
+        Assert.AreEqual(attachment, framebuffer.ColorTargets[0]);
+        Assert.AreEqual(attachment, attachment with { Format = texture.Format });
+        Assert.AreNotEqual(attachment, attachment with { Format = PixelFormat.R8_G8_B8_A8_UNorm_SRgb });
+    }
+
+    [TestMethod]
     public void AttachmentDescription_ComparesItsFormat()
     {
         var texture = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, MutableTarget));
