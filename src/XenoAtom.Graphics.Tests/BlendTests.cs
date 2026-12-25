@@ -15,6 +15,8 @@ namespace XenoAtom.Graphics.Tests;
 [TestClass]
 public sealed class BlendTests : GraphicsDeviceTestBase
 {
+    private readonly record struct HalfTexel(Half X, Half Y, Half Z, Half W);
+
     private static readonly Vector4 Background = new(0.2f, 0.6f, 1.0f, 0.8f);
 
     [TestMethod]
@@ -26,6 +28,22 @@ public sealed class BlendTests : GraphicsDeviceTestBase
         var color = new Vector4(new Vector3(1.0f, 0.5f, 0.0f) * alpha, alpha);
         var texel = Draw(BlendStateDescription.SinglePremultipliedAlphaBlend, color);
         AssertTexel(color + Background * (1 - alpha), texel);
+    }
+
+    /// <summary>
+    /// A float target keeps the colors outside of 0 to 1, and the precision of the small ones.
+    /// </summary>
+    [TestMethod]
+    public void PremultipliedAlphaBlend_InAFloatTarget()
+    {
+        var color = new Vector4(3.0f, -0.5f, 0.001f, 0.25f);
+        var texel = Draw<HalfTexel>(PixelFormat.R16_G16_B16_A16_Float, BlendStateDescription.SinglePremultipliedAlphaBlend, color, null);
+        var expected = color + Background * 0.75f;
+        var actual = new Vector4((float)texel.X, (float)texel.Y, (float)texel.Z, (float)texel.W);
+
+        // Each term is rounded to the 11 bits of a half
+        var tolerance = (Vector4.Abs(color) + Vector4.Abs(Background)) / 1024;
+        for (var i = 0; i < 4; i++) Assert.IsLessThanOrEqualTo(tolerance[i], MathF.Abs(expected[i] - actual[i]), $"{expected} {actual}");
     }
 
     /// <summary>
@@ -98,10 +116,10 @@ public sealed class BlendTests : GraphicsDeviceTestBase
     private static BlendStateDescription Blend(BlendFactor sourceColor, BlendFactor destinationColor, BlendFactor sourceAlpha, BlendFactor destinationAlpha)
         => new(default, new BlendAttachmentDescription(true, sourceColor, destinationColor, BlendFunction.Add, sourceAlpha, destinationAlpha, BlendFunction.Add));
 
-    private static Pipeline CreatePipeline(GraphicsDevice device, BlendStateDescription blend, string fragmentShader, int targetCount)
+    private static Pipeline CreatePipeline(GraphicsDevice device, BlendStateDescription blend, string fragmentShader, int targetCount, PixelFormat format = PixelFormat.R8_G8_B8_A8_UNorm)
     {
         var targets = new OutputAttachmentDescription[targetCount];
-        targets.AsSpan().Fill(new OutputAttachmentDescription(PixelFormat.R8_G8_B8_A8_UNorm));
+        targets.AsSpan().Fill(new OutputAttachmentDescription(format));
         var shaders = TestShaders.LoadVertexFragment(device, "FullScreenUInt", fragmentShader);
         try
         {
@@ -117,12 +135,14 @@ public sealed class BlendTests : GraphicsDeviceTestBase
         }
     }
 
-    private RgbaByte Draw(BlendStateDescription blend, Vector4 color, Vector4? color1 = null)
+    private RgbaByte Draw(BlendStateDescription blend, Vector4 color, Vector4? color1 = null) => Draw<RgbaByte>(PixelFormat.R8_G8_B8_A8_UNorm, blend, color, color1);
+
+    private T Draw<T>(PixelFormat format, BlendStateDescription blend, Vector4 color, Vector4? color1) where T : unmanaged
     {
-        var target = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget));
-        var staging = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Staging));
+        var target = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, format, TextureUsage.RenderTarget));
+        var staging = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, format, TextureUsage.Staging));
         var framebuffer = GD.CreateFramebuffer(new FramebufferDescription(null, target));
-        var pipeline = CreatePipeline(GD, blend, color1 is null ? "FullScreenColor" : "FullScreenTwoColors", 1);
+        var pipeline = CreatePipeline(GD, blend, color1 is null ? "FullScreenColor" : "FullScreenTwoColors", 1, format);
         using var commands = GD.CreateCommandBuffer();
         commands.Begin();
         commands.SetFramebuffer(framebuffer);
@@ -134,7 +154,7 @@ public sealed class BlendTests : GraphicsDeviceTestBase
         commands.CopyTexture(target, staging);
         commands.End();
         GD.Submit(commands).Wait();
-        var texel = GD.Map<RgbaByte>(staging, MapMode.Read)[2, 1];
+        var texel = GD.Map<T>(staging, MapMode.Read)[2, 1];
         GD.Unmap(staging);
         return texel;
     }

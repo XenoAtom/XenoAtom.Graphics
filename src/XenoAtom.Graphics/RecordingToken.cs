@@ -11,7 +11,8 @@ namespace XenoAtom.Graphics;
 /// </summary>
 /// <remarks>
 /// <para>The library keeps alive the resources that a recording uses, but not a part of their content. Code that shares a buffer or a texture between many uses, such as an atlas, keeps the
-/// token of the last recording that reads a place, and writes this place again once the token is released.</para>
+/// tokens of the recordings that read a place, and writes this place again once they are all released. The recordings are not released in the order in which they began: the token of the last
+/// one says nothing about the others.</para>
 /// <para>A <see cref="SubmissionToken"/> does not say it: a recording may not be submitted yet, may be submitted again, or may never be submitted.</para>
 /// <para>The default value is always released. Two tokens are equal when they identify the same recording. All the members can be used from any thread, also after the disposal of the
 /// command buffer and of the device.</para>

@@ -141,7 +141,7 @@ Vulkan 1.3 guarantees only a few textures and an index that is a constant of the
 | `SampledImageArrayDynamicIndexing` | an index that is the same for the whole draw |
 | `SampledImageArrayNonUniformIndexing` | an index for each vertex or fragment, with `nonuniformEXT` |
 | `RuntimeSizedArrays` | an array without a size in the shader |
-| `PartiallyBoundArrays` | places without a texture (`default`), and less resources than the array has at its end. The shader must not read them |
+| `PartiallyBoundArrays` | places without a texture (`default`), and fewer resources than the array has, at its end. The shader must not read them |
 
 Without `PartiallyBoundArrays`, fill the empty places with any texture. When the limits are lower than what you need, make several draws.
 
@@ -194,15 +194,18 @@ A range is valid only in the recording that allocated it, which is checked.
 
 ### Reusing a part of a buffer or of a texture
 
-The library keeps the resources of a recording alive, but it does not know which part of them the shaders read. An atlas or a large buffer shared by many draws must not write a place again while a recording can still read it. A `SubmissionToken` is not enough for that: the recording may be submitted later, several times, or never. `CurrentRecording` gives a token for the recording itself:
+The library keeps the resources of a recording alive, but it does not know which part of them the shaders read. Do not write a place of an atlas, or of a buffer shared by many draws, again while a recording can still read it. A `SubmissionToken` is not enough for that: the recording may be submitted later, several times, or never. `CurrentRecording` gives a token for the recording itself:
 
 ```csharp
 // Before the recording: find a page that nothing can read any more
-AtlasPage page = pages.Find(static page => page.LastRecording.IsReleased) ?? AddPage();
+foreach (var page in pages) page.Readers.RemoveAll(static reader => reader.IsReleased);
+var freePage = pages.Find(static page => page.Readers.Count == 0) ?? AddPage();
 
-commands.Begin();
-page.LastRecording = commands.CurrentRecording;
+// In each recording whose draws read this page
+freePage.Readers.Add(commands.CurrentRecording);
 ```
+
+The recordings are not released in the order in which they began, so keep the token of each one that reads the page, not only of the last one.
 
 `IsReleased` is true once the command buffer has let go of the recording and the GPU has completed all its submissions. The command buffer lets go of it at its next `Begin`, or with `Reset` or `Dispose`: a recording that is never submitted is then released at once. When several command buffers take turns, call `Reset` on the ones that wait for a long time.
 
