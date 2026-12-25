@@ -733,7 +733,7 @@ public class SwapchainTests : GraphicsDeviceTestBase
 
     private Compositor CreateCompositor(ExternalMemoryHandleType memory, TextureUsage usage = 0)
     {
-        var description = TextureDescription.Texture2D(64, 64, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget | TextureUsage.TransferSource | usage);
+        var description = TextureDescription.Texture2D(64, 64, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, SharedSwapchain.Usage | usage);
         if (SharingMode.Find(GD.Adapter, description, memory) is not { } mode)
         {
             Assert.Inconclusive($"{memory} or a kind of semaphore is not supported by the adapter.");

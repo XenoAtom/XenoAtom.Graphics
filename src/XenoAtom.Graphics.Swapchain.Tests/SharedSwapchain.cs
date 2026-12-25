@@ -14,7 +14,7 @@ namespace XenoAtom.Graphics.Tests;
 internal sealed class SharedSwapchain : Swapchain
 {
     private const int FrameCount = 3;
-    private const TextureUsage Usage = TextureUsage.RenderTarget | TextureUsage.TransferSource | TextureUsage.TransferDestination;
+    internal const TextureUsage Usage = TextureUsage.RenderTarget | TextureUsage.TransferSource | TextureUsage.TransferDestination;
 
     private readonly Compositor _compositor;
     private readonly PixelFormat? _colorFormat;

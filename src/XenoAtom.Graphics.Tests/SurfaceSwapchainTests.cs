@@ -67,7 +67,7 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
             var image = swapchain.Framebuffer.ColorTargets[0].Target;
             if ((image.Usage & TextureUsage.TransferSource) == 0) Assert.Inconclusive("The images of the surface cannot be read.");
             var color = new RgbaFloat(frame * 8 / 255f, 1, 0, 1);
-            colors[frame] = image.Format is PixelFormat.B8_G8_R8_A8_UNorm ? new RgbaByte(0, 255, (byte)(frame * 8), 255) : new RgbaByte((byte)(frame * 8), 255, 0, 255);
+            colors[frame] = image.Format is PixelFormat.B8_G8_R8_A8_UNorm or PixelFormat.B8_G8_R8_A8_UNorm_SRgb ? new RgbaByte(0, 255, (byte)(frame * 8), 255) : new RgbaByte((byte)(frame * 8), 255, 0, 255);
 
             using var readback = GD.CreateTexture(TextureDescription.Texture2D(image.Width, image.Height, 1, 1, image.Format, TextureUsage.Staging));
             using var commands = GD.CreateCommandBuffer();

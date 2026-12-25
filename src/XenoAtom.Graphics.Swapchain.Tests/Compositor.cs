@@ -94,8 +94,8 @@ internal sealed class Compositor : IDisposable
         for (var i = 0; i < images.Length; i++)
         {
             var image = images[i];
-            var usage = TextureUsage.TransferSource | TextureUsage.RenderTarget | (description.Usage & TextureUsage.MutableFormat);
-            surface.Textures[i] = _device.ImportTexture(description with { Usage = usage }, Mode.Memory switch
+            // The import of dedicated opaque memory needs an image identical to the one exported.
+            surface.Textures[i] = _device.ImportTexture(description, Mode.Memory switch
             {
                 ExternalMemoryHandleType.DmaBuf => TextureImportDescription.FromDmaBuf(image.Memory, image.DrmFormatModifier!.Value, image.Planes),
                 ExternalMemoryHandleType.OpaqueFd => TextureImportDescription.FromOpaqueFd(image.Memory, image.MemoryInfo),
