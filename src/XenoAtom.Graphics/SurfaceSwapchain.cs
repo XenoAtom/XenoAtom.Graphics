@@ -228,7 +228,15 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             if (semaphore.IsConsumed) semaphore.Dispose();
             else Device.DisposeWithDevice(semaphore);
         }
+        ClearHdrMetadata();
         _surface?.Dispose();
+    }
+
+    // A Metal layer would keep it for the next swapchain
+    private void ClearHdrMetadata()
+    {
+        if (_hdrMetadata is not null && OperatingSystem.IsMacOS()) _metalLayer?.ClearHdrMetadata();
+        _hdrMetadata = null;
     }
 
     private SwapchainStatus GetStatus(VkResult result, string message)
@@ -343,11 +351,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         if (_hdrMetadata is { } hdr)
         {
             if (hdr.Format == active) swapchain.SetHdrMetadata(hdr.Value);
-            else
-            {
-                if (OperatingSystem.IsMacOS()) _metalLayer?.ClearHdrMetadata();
-                _hdrMetadata = null;
-            }
+            else ClearHdrMetadata();
         }
         _swapchain = swapchain;
         _mustRecreate = _preferredFormat != preferredFormat || _syncToVerticalBlank != syncToVerticalBlank;

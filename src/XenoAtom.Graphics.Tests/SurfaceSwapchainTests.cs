@@ -127,7 +127,7 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
     }
 
     [TestMethod]
-    public void MetalLayer_ChangingFromPqToScRgbClearsMetadata()
+    public void MetalLayer_ChangingThePairOrDisposingClearsMetadata()
     {
         if (!OperatingSystem.IsMacOS() || !GD.EnabledExtensions.Contains("VK_EXT_hdr_metadata")) Assert.Inconclusive("Needs Metal and HDR metadata.");
         var source = CreateSource();
@@ -146,6 +146,12 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
         Assert.AreEqual(scRgb, s.ActiveFormat);
         Assert.AreEqual(0, objc_msgSend(_layer, getter));
         Assert.AreEqual(SwapchainStatus.Success, s.Present());
+
+        // The layer can get another swapchain after this one.
+        Assert.IsTrue(s.TrySetHdrMetadata(new HdrMetadata { MaxLuminance = 1000 }));
+        Assert.AreNotEqual(0, objc_msgSend(_layer, getter));
+        s.Dispose();
+        Assert.AreEqual(0, objc_msgSend(_layer, getter));
     }
 
     [TestMethod]
