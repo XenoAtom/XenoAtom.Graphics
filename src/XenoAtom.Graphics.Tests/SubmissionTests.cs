@@ -488,6 +488,154 @@ public class SubmissionTests : GraphicsDeviceTestBase
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Bindings_InOtherSlots_DoNotAllocate(bool areTransient)
+    {
+        var bindings = new Bindings(GD, areTransient);
+
+        // The recording of the device gets its size with another command buffer, and all the methods run once
+        using (var other = GD.CreateCommandBuffer())
+        {
+            for (var i = 0; i < 100; i++) Frame(other, i);
+        }
+
+        // The first recording binds the large set in one slot only
+        for (var first = 0; first < bindings.Pipelines.Length; first++)
+        {
+            using var cb = GD.CreateCommandBuffer();
+            cb.Begin();
+            bindings.Bind(cb, bindings.Pipelines[first], bindings.Pipelines[first].LargeSlot);
+            foreach (var pipeline in bindings.Pipelines) cb.SetPipeline(pipeline.Pipeline);
+            cb.End();
+            GD.Submit(cb).Wait();
+
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 2 * bindings.Pipelines.Length; i++) Frame(cb, i);
+            Assert.AreEqual(0, GC.GetAllocatedBytesForCurrentThread() - before, $"After the pipeline {first}");
+        }
+
+        // Each frame begins with another pipeline, and every second one binds the slots in the reverse order
+        void Frame(CommandBuffer cb, int index)
+        {
+            cb.Begin();
+            for (var i = 0; i < bindings.Pipelines.Length; i++)
+            {
+                var pipeline = bindings.Pipelines[(index + i) % bindings.Pipelines.Length];
+                for (var slot = 0; slot < pipeline.SlotCount; slot++) bindings.Bind(cb, pipeline, index % 2 == 0 ? slot : pipeline.SlotCount - 1 - slot);
+                if (!pipeline.IsGraphics) cb.Dispatch(1, 1, 1);
+            }
+            cb.End();
+            GD.Submit(cb).Wait();
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Binding_WithMoreResources_KeepsTheOtherSlots(bool areTransient)
+    {
+        var bindings = new Bindings(GD, areTransient);
+        var pipeline = bindings.Pipelines.First(p => p is { IsGraphics: false, LargeSlot: 1 });
+        using var cb = GD.CreateCommandBuffer();
+        cb.Begin();
+        cb.UpdateBuffer(bindings.Source, bindings.SourceOffset, 42u);
+        bindings.Bind(cb, pipeline, 0);
+        bindings.Bind(cb, pipeline, 1);
+        cb.Dispatch(1, 1, 1);
+        cb.End();
+        GD.Submit(cb);
+        Assert.AreEqual(42u, Read(bindings.Destination)[0]);
+    }
+
+    /// <summary>
+    /// A set of 10 resources and one of 3, for pipelines that expect the large one in one of their slots and the small one in the others. A dispatch copies a value of
+    /// <see cref="Source"/> to <see cref="Destination"/> with the set of the slot 0.
+    /// </summary>
+    private sealed class Bindings
+    {
+        private readonly bool _areTransient;
+        private readonly Set _large;
+        private readonly Set _small;
+
+        public Bindings(GraphicsDevice device, bool areTransient)
+        {
+            _areTransient = areTransient;
+            SourceOffset = Math.Max(device.StructuredBufferMinOffsetAlignment, sizeof(uint));
+            Source = device.CreateBuffer(new BufferDescription(2 * SourceOffset, BufferUsage.StructuredBufferReadOnly));
+            Destination = device.CreateBuffer(new BufferDescription(sizeof(uint), BufferUsage.StructuredBufferReadWrite));
+            _large = new Set(this, device, 10, 3);
+            _small = new Set(this, device, 3, 1);
+
+            var target = device.CreateTexture(TextureDescription.Texture2D(1, 1, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget));
+            var output = device.CreateFramebuffer(new FramebufferDescription(null, target)).OutputDescription;
+            var compute = TestShaders.LoadCompute(device, "FillBuffer");
+            var graphics = TestShaders.LoadVertexFragment(device, "FullScreenUInt", "FullScreenColor");
+
+            // A command buffer has room for 4 slots at first
+            (bool IsGraphics, int SlotCount, int LargeSlot)[] kinds = [(false, 2, 0), (false, 2, 1), (true, 2, 0), (true, 2, 1), (false, 5, 4), (true, 5, 2)];
+            Pipelines = kinds.Select(kind =>
+            {
+                var layouts = Enumerable.Range(0, kind.SlotCount).Select(slot => (slot == kind.LargeSlot ? _large : _small).Layout).ToArray();
+                var pipeline = kind.IsGraphics
+                    ? device.CreateGraphicsPipeline(new GraphicsPipelineDescription(
+                        BlendStateDescription.SingleOverrideBlend, DepthStencilStateDescription.Disabled, RasterizerStateDescription.CullNone, PrimitiveTopology.TriangleList,
+                        new ShaderSetDescription([], graphics), layouts, output) { PushConstantRanges = [new PushConstantRangeDescription(ShaderStages.Fragment, 0, 16)] })
+                    : device.CreateComputePipeline(new ComputePipelineDescription(compute, layouts));
+                return new SlotPipeline(pipeline, kind.IsGraphics, kind.SlotCount, kind.LargeSlot);
+            }).ToArray();
+        }
+
+        public DeviceBuffer Source { get; }
+
+        public uint SourceOffset { get; }
+
+        public DeviceBuffer Destination { get; }
+
+        public SlotPipeline[] Pipelines { get; }
+
+        public void Bind(CommandBuffer cb, SlotPipeline pipeline, int slot)
+        {
+            var set = slot == pipeline.LargeSlot ? _large : _small;
+            cb.SetPipeline(pipeline.Pipeline);
+            if (_areTransient)
+            {
+                if (pipeline.IsGraphics) cb.SetGraphicsResources((uint)slot, set.TransientResources);
+                else cb.SetComputeResources((uint)slot, set.TransientResources);
+            }
+            else
+            {
+                if (pipeline.IsGraphics) cb.SetGraphicsResourceSet((uint)slot, set.ResourceSet, set.DynamicOffsets);
+                else cb.SetComputeResourceSet((uint)slot, set.ResourceSet, set.DynamicOffsets);
+            }
+        }
+
+        public sealed record SlotPipeline(Pipeline Pipeline, bool IsGraphics, int SlotCount, int LargeSlot);
+
+        // The resource 1 is the destination, and all the others are the source. The first ones of these have a dynamic offset.
+        private sealed class Set
+        {
+            public readonly ResourceLayout Layout;
+            public readonly ResourceSet ResourceSet;
+            public readonly uint[] DynamicOffsets;
+            public readonly BindableResource[] TransientResources;
+
+            public Set(Bindings bindings, GraphicsDevice device, int count, int dynamicCount)
+            {
+                Layout = device.CreateResourceLayout(new ResourceLayoutDescription(Enumerable.Range(0, count).Select(i => new ResourceLayoutElementDescription(
+                    $"Data{i}", i == 1 ? ResourceKind.StructuredBufferReadWrite : ResourceKind.StructuredBufferReadOnly, ShaderStages.Compute,
+                    i != 1 && i <= dynamicCount ? ResourceLayoutElementOptions.DynamicBinding : ResourceLayoutElementOptions.None)).ToArray()));
+                ResourceSet = device.CreateResourceSet(new ResourceSetDescription(Layout, GetResources(0)));
+                DynamicOffsets = Enumerable.Repeat(bindings.SourceOffset, dynamicCount).ToArray();
+                TransientResources = GetResources(bindings.SourceOffset);
+
+                BindableResource[] GetResources(uint offset)
+                    => Enumerable.Range(0, count).Select(i => i == 1 ? (BindableResource)bindings.Destination : new DeviceBufferRange(bindings.Source, offset, sizeof(uint))).ToArray();
+            }
+        }
+    }
+
+    [TestMethod]
     [DataRow(true)]
     [DataRow(false)]
     public void ScissorRectangle_IsUsedOnlyWhenThePipelineEnablesIt(bool isEnabled)

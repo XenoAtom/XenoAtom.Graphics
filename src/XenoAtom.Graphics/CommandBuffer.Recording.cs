@@ -29,12 +29,28 @@ public sealed unsafe partial class CommandBuffer
         {
             if (Slots.Length >= count) return;
             Slots = [.. Slots, .. CreateSlots(count - Slots.Length)];
+            EnsureCapacity(Slots[0].TransientUses.Items.Length, Slots[0].DynamicOffsets.Length);
+        }
+
+        // All the slots have room for the largest set. If each one had its own length, a later recording that binds the same sets in other slots would allocate again.
+        public void EnsureCapacity(int transientUseCount, int dynamicOffsetCount)
+        {
+            foreach (ref var slot in Slots.AsSpan())
+            {
+                // What is bound keeps the previous array
+                if (slot.TransientUses.Items.Length < transientUseCount) slot.TransientUses = new TransientUses(transientUseCount);
+                if (slot.DynamicOffsets.Length < dynamicOffsetCount) Array.Resize(ref slot.DynamicOffsets, dynamicOffsetCount);
+            }
         }
 
         private static SetSlot[] CreateSlots(int count)
         {
             var slots = new SetSlot[count];
-            for (var i = 0; i < count; i++) slots[i].TransientUses = [];
+            foreach (ref var slot in slots.AsSpan())
+            {
+                slot.TransientUses = new TransientUses(0);
+                slot.DynamicOffsets = [];
+            }
             return slots;
         }
 
@@ -46,8 +62,23 @@ public sealed unsafe partial class CommandBuffer
             foreach (ref var slot in Slots.AsSpan())
             {
                 slot.Unbind();
-                Array.Clear(slot.TransientUses);
+                slot.TransientUses.Clear();
             }
+        }
+    }
+
+    // An array for the uses of transient resources
+    private struct TransientUses(int length)
+    {
+        public readonly ResourceUse[] Items = length == 0 ? [] : new ResourceUse[length];
+
+        // Only the first places were written since the last clear, which would take a long time for the whole array when a set is very large
+        public int WrittenCount;
+
+        public void Clear()
+        {
+            Array.Clear(Items, 0, WrittenCount);
+            WrittenCount = 0;
         }
     }
 
@@ -60,14 +91,14 @@ public sealed unsafe partial class CommandBuffer
 
         // The set, when it is not a transient one
         public ResourceSet? Set;
-        public uint[]? DynamicOffsets;
+        public uint[] DynamicOffsets;
         public bool IsDirty;
 
         // The version of the resources for which the reads of the set need no barrier
         public uint CheckedVersion;
 
         // Reused by the transient resources of the slot
-        public ResourceUse[] TransientUses;
+        public TransientUses TransientUses;
 
         public void Bind(ResourceLayout layout, VkDescriptorSet descriptorSet, in ResourceUses uses, ResourceSet? set)
         {
@@ -106,7 +137,7 @@ public sealed unsafe partial class CommandBuffer
     private readonly BindPoint _compute = new(VK_PIPELINE_BIND_POINT_COMPUTE);
 
     // Where the uses of transient resources are collected, before a slot takes them
-    private ResourceUse[] _collectedUses = [];
+    private TransientUses _collectedUses = new(0);
     private DescriptorData[] _descriptorData = [];
 
     private VertexBufferSlot[] _vertexBuffers = new VertexBufferSlot[4];
@@ -173,7 +204,7 @@ public sealed unsafe partial class CommandBuffer
         _graphics.Clear();
         _compute.Clear();
         Array.Clear(_vertexBuffers);
-        Array.Clear(_collectedUses);
+        _collectedUses.Clear();
         _indexBuffer = null;
         _framebuffer = null;
         _isRendering = false;
@@ -285,9 +316,10 @@ public sealed unsafe partial class CommandBuffer
             if (resource.Resource is { } used) recording.Resources.Retain(used);
         }
 
-        if (_collectedUses.Length < resources.Length) _collectedUses = new ResourceUse[resources.Length];
+        EnsureTransientUses(resources.Length);
         if (_descriptorData.Length < resources.Length) _descriptorData = new DescriptorData[resources.Length];
-        ResourceUse.Collect(layout, resources, _descriptorData, _collectedUses, out var readCount, out var useCount);
+        _collectedUses.WrittenCount = Math.Max(_collectedUses.WrittenCount, resources.Length);
+        ResourceUse.Collect(layout, resources, _descriptorData, _collectedUses.Items, out var readCount, out var useCount);
 
         var descriptorSet = recording.AllocateDescriptorSet(layout);
         fixed (DescriptorData* data = _descriptorData) layout.UpdateSet(descriptorSet, resources, data);
@@ -295,7 +327,7 @@ public sealed unsafe partial class CommandBuffer
         // The slot keeps its previous resources when something fails before
         ref var slot = ref point.Slots[index];
         (slot.TransientUses, _collectedUses) = (_collectedUses, slot.TransientUses);
-        slot.Bind(layout, descriptorSet, new ResourceUses(slot.TransientUses, readCount, useCount), null);
+        slot.Bind(layout, descriptorSet, new ResourceUses(slot.TransientUses.Items, readCount, useCount), null);
         slot.IsDirty = true;
 
         // The offsets are already in the descriptors
@@ -312,9 +344,23 @@ public sealed unsafe partial class CommandBuffer
         return pipeline.ResourceLayouts[index];
     }
 
-    private static Span<uint> GetDynamicOffsets(ref SetSlot slot, int count)
+    // The slots exchange their arrays with the one of the collected uses, so all of them grow together
+    private void EnsureTransientUses(int count)
     {
-        if (slot.DynamicOffsets is null || slot.DynamicOffsets.Length < count) slot.DynamicOffsets = new uint[count];
+        if (_collectedUses.Items.Length >= count) return;
+        var length = Math.Max(count, _collectedUses.Items.Length * 2);
+        _graphics.EnsureCapacity(length, 0);
+        _compute.EnsureCapacity(length, 0);
+        _collectedUses = new TransientUses(length);
+    }
+
+    private Span<uint> GetDynamicOffsets(ref SetSlot slot, int count)
+    {
+        if (slot.DynamicOffsets.Length < count)
+        {
+            _graphics.EnsureCapacity(0, count);
+            _compute.EnsureCapacity(0, count);
+        }
         return slot.DynamicOffsets.AsSpan(0, count);
     }
 
