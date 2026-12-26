@@ -35,6 +35,11 @@ namespace XenoAtom.Graphics
         /// compressed formats, it is only possible to use the same PixelFormat or its sRGB/non-sRGB counterpart.
         /// </summary>
         public PixelFormat? Format;
+        /// <summary>
+        /// What the shaders read for each component. By default, each one is its own. A view with another swizzle can only be read: it cannot be a
+        /// <see cref="ResourceKind.TextureReadWrite"/>.
+        /// </summary>
+        public TextureSwizzle Swizzle;
 
         /// <summary>
         /// Constructs a new TextureViewDescription.
@@ -132,7 +137,8 @@ namespace XenoAtom.Graphics
                 && MipLevels.Equals(other.MipLevels)
                 && BaseArrayLayer.Equals(other.BaseArrayLayer)
                 && ArrayLayers.Equals(other.ArrayLayers)
-                && Format == other.Format;
+                && Format == other.Format
+                && Swizzle == other.Swizzle;
         }
 
         /// <inheritdoc />
@@ -150,7 +156,8 @@ namespace XenoAtom.Graphics
                 MipLevels.GetHashCode(),
                 BaseArrayLayer.GetHashCode(),
                 ArrayLayers.GetHashCode(),
-                Format?.GetHashCode() ?? 0);
+                Format?.GetHashCode() ?? 0,
+                Swizzle.GetHashCode());
         }
     }
 }

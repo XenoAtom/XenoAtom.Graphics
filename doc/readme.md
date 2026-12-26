@@ -255,6 +255,14 @@ using var framebuffer = device.CreateFramebuffer(new FramebufferDescription(null
 
 `Framebuffer.OutputDescription`, with which the pipelines are created, has the format of the target. To read the texture in another format, give this format to a `TextureView`. The formats have the same size and the same components, and the texture needs `TextureUsage.MutableFormat`.
 
+**Alpha without a meaning.** The alpha of a texture that a display or another process wrote can have any value. Read such a texture through a view with a swizzle, which gives an alpha of 1 to the shaders:
+
+```csharp
+using var view = device.CreateTextureView(new TextureViewDescription(texture) { Swizzle = TextureSwizzle.Opaque });
+```
+
+A `TextureSwizzle` can also exchange the components or replace them by 0 or 1. A view that has one can only be read: it cannot be a `ResourceKind.TextureReadWrite`.
+
 ## Synchronization
 
 The commands see all that the previous ones wrote, in the same command buffer and in those submitted before. The library follows the use of each resource, and records the barriers and the layout transitions with the precise stages. There is no API for them, with one exception.

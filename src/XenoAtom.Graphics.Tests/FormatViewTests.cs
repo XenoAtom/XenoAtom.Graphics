@@ -127,6 +127,62 @@ public sealed class FormatViewTests : GraphicsDeviceTestBase
         else Assert.Throws<GraphicsException>(() => GD.CreateResourceSet(new ResourceSetDescription(writeLayout, view)));
     }
 
+    [TestMethod]
+    [DataRow(PixelFormat.R8_G8_B8_A8_UNorm)]
+    [DataRow(PixelFormat.B8_G8_R8_A8_UNorm)]
+    public void ViewWithASwizzle_IsReadWithIt(PixelFormat format)
+    {
+        // The shader reads the components of the format, in whatever order they are in memory
+        var color = new RgbaByte(10, 20, 30, 40);
+        AssertRead(default, color);
+        AssertRead(new(TextureComponent.Red, TextureComponent.Identity, TextureComponent.Blue, TextureComponent.Alpha), color);
+        AssertRead(TextureSwizzle.Opaque, new(10, 20, 30, 255));
+        AssertRead(new(TextureComponent.Blue, TextureComponent.Zero, TextureComponent.Alpha, TextureComponent.Green), new(30, 0, 40, 20));
+
+        void AssertRead(TextureSwizzle swizzle, RgbaByte expected)
+        {
+            var texture = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, format, TextureUsage.Sampled));
+            var texels = new RgbaByte[16];
+            Array.Fill(texels, format == PixelFormat.R8_G8_B8_A8_UNorm ? color : new RgbaByte(color.B, color.G, color.R, color.A));
+            GD.UpdateTexture(texture, texels, 0, 0, 0, 4, 4, 1, 0, 0);
+            var view = GD.CreateTextureView(new TextureViewDescription(texture) { Swizzle = swizzle });
+            Assert.AreEqual(swizzle, view.Swizzle);
+            Assert.AreEqual(expected, ReadThroughAShader(view), $"{swizzle}");
+        }
+    }
+
+    [TestMethod]
+    public void ViewWithASwizzle_CanOnlyBeRead()
+    {
+        var description = TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Sampled | TextureUsage.Storage);
+        var texture = GD.CreateTexture(description);
+        var writeLayout = GD.CreateResourceLayout(new ResourceLayoutDescription(new ResourceLayoutElementDescription("Texture", ResourceKind.TextureReadWrite, ShaderStages.Compute)));
+        var opaque = GD.CreateTextureView(new TextureViewDescription(texture) { Swizzle = TextureSwizzle.Opaque });
+        var exception = Assert.Throws<GraphicsException>(() => GD.CreateResourceSet(new ResourceSetDescription(writeLayout, opaque)));
+        StringAssert.Contains(exception.Message, "swizzle");
+
+        // Each component is itself: this is no swizzle
+        var same = new TextureSwizzle(TextureComponent.Red, TextureComponent.Green, TextureComponent.Blue, TextureComponent.Alpha);
+        Assert.IsTrue(same.IsIdentity);
+        GD.CreateResourceSet(new ResourceSetDescription(writeLayout, GD.CreateTextureView(new TextureViewDescription(texture) { Swizzle = same })));
+
+        var storage = GD.CreateTexture(description with { Usage = TextureUsage.Storage });
+        exception = Assert.Throws<GraphicsException>(() => GD.CreateTextureView(new TextureViewDescription(storage) { Swizzle = TextureSwizzle.Opaque }));
+        StringAssert.Contains(exception.Message, nameof(TextureUsage.Sampled));
+        Assert.Throws<GraphicsException>(() => GD.CreateTextureView(new TextureViewDescription(texture) { Swizzle = default(TextureSwizzle) with { Green = (TextureComponent)7 } }));
+    }
+
+    [TestMethod]
+    public void ViewDescription_ComparesItsSwizzle()
+    {
+        var texture = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Sampled));
+        var description = new TextureViewDescription(texture);
+        Assert.IsTrue(description.Swizzle.IsIdentity);
+        Assert.IsFalse(TextureSwizzle.Opaque.IsIdentity);
+        Assert.AreEqual(description with { Swizzle = TextureSwizzle.Opaque }, description with { Swizzle = TextureSwizzle.Opaque });
+        Assert.AreNotEqual(description, description with { Swizzle = TextureSwizzle.Opaque });
+    }
+
     /// <summary>
     /// The other side of a shared texture must know all its formats: they are the ones with and without sRGB.
     /// </summary>
@@ -169,6 +225,27 @@ public sealed class FormatViewTests : GraphicsDeviceTestBase
         {
             PushConstantRanges = [new PushConstantRangeDescription(ShaderStages.Fragment, 0, 16)]
         });
+
+    private RgbaByte ReadThroughAShader(TextureView view)
+    {
+        var target = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget));
+        var framebuffer = GD.CreateFramebuffer(new FramebufferDescription(null, target));
+        var layout = GD.CreateResourceLayout(new ResourceLayoutDescription(
+            new ResourceLayoutElementDescription("Input", ResourceKind.TextureReadOnly, ShaderStages.Fragment),
+            new ResourceLayoutElementDescription("InputSampler", ResourceKind.Sampler, ShaderStages.Fragment)));
+        var pipeline = GD.CreateGraphicsPipeline(new GraphicsPipelineDescription(BlendStateDescription.SingleOverrideBlend, DepthStencilStateDescription.Disabled,
+            RasterizerStateDescription.CullNone, PrimitiveTopology.TriangleStrip, new ShaderSetDescription([], TestShaders.LoadVertexFragment(GD, "FullScreenBlit")), layout,
+            framebuffer.OutputDescription));
+        using var commands = GD.CreateCommandBuffer();
+        commands.Begin();
+        commands.SetFramebuffer(framebuffer);
+        commands.SetPipeline(pipeline);
+        commands.SetGraphicsResourceSet(0, GD.CreateResourceSet(new ResourceSetDescription(layout, view, GD.PointSampler)));
+        commands.Draw(4);
+        commands.End();
+        GD.Submit(commands);
+        return ReadTexel(target);
+    }
 
     private RgbaByte ReadTexel(Texture texture)
     {

@@ -416,7 +416,7 @@ public sealed unsafe partial class GraphicsDevice
     public TextureView CreateTextureView(Texture target) => CreateTextureView(new TextureViewDescription(target));
 
     /// <summary>
-    /// Creates a view of a part of a texture, possibly with another format.
+    /// Creates a view of a part of a texture, possibly with another format or a swizzle.
     /// </summary>
     /// <param name="description">The description of the view.</param>
     /// <returns>A new view, to be disposed by the caller.</returns>
@@ -447,6 +447,11 @@ public sealed unsafe partial class GraphicsDevice
         if ((target.Usage & TextureUsage.Cubemap) != 0 && description.ArrayLayers > 1 && (Features & GraphicsFeatures.ImageCubeArray) == 0)
         {
             throw new GraphicsException($"A view of several cubemaps requires {nameof(GraphicsFeatures)}.{nameof(GraphicsFeatures.ImageCubeArray)}.");
+        }
+        if (!description.Swizzle.IsValid) throw new GraphicsException($"The swizzle of the view is not valid: {description.Swizzle}.");
+        if (!description.Swizzle.IsIdentity && (target.Usage & TextureUsage.Sampled) == 0)
+        {
+            throw new GraphicsException($"A view with a swizzle can only be read: its texture must have {nameof(TextureUsage)}.{nameof(TextureUsage.Sampled)}.");
         }
         if (description.Format is { } format) ThrowIfCannotView(target, format);
     }

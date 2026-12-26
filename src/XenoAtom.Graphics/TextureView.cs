@@ -31,12 +31,13 @@ public sealed unsafe class TextureView : GraphicsDeviceObject
         BaseArrayLayer = description.BaseArrayLayer;
         ArrayLayers = description.ArrayLayers;
         Format = description.Format ?? Target.Format;
+        Swizzle = description.Swizzle;
         try
         {
             Target.AddReference();
             _hasTarget = true;
             VkImageView = CreateNativeView(Target, description);
-            VkUsage = GetUsage(Target, Format);
+            VkUsage = GetUsage(Target, Format, Swizzle);
         }
         catch
         {
@@ -75,6 +76,11 @@ public sealed unsafe class TextureView : GraphicsDeviceObject
     /// </summary>
     public PixelFormat Format { get; }
 
+    /// <summary>
+    /// Gets what the shaders read for each component.
+    /// </summary>
+    public TextureSwizzle Swizzle { get; }
+
     internal SubresourceRange Range => GetRange(Target, BaseMipLevel, MipLevels, BaseArrayLayer, ArrayLayers);
 
     internal static VkImageView CreateNativeView(Texture texture, in TextureViewDescription description)
@@ -84,7 +90,7 @@ public sealed unsafe class TextureView : GraphicsDeviceObject
         var isArray = description.ArrayLayers > 1;
         var range = GetRange(texture, description.BaseMipLevel, description.MipLevels, description.BaseArrayLayer, description.ArrayLayers);
         var format = description.Format ?? texture.Format;
-        var usage = new VkImageViewUsageCreateInfo { usage = GetUsage(texture, format) };
+        var usage = new VkImageViewUsageCreateInfo { usage = GetUsage(texture, format, description.Swizzle) };
         if (usage.usage == 0) throw new GraphicsException($"The adapter cannot use the format {format} in the shaders.");
         var info = new VkImageViewCreateInfo
         {
@@ -95,6 +101,7 @@ public sealed unsafe class TextureView : GraphicsDeviceObject
                 : texture.Kind == TextureKind.Texture1D ? isArray ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D
                 : texture.Kind == TextureKind.Texture2D ? isArray ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D
                 : VK_IMAGE_VIEW_TYPE_3D,
+            components = description.Swizzle.ToVk(),
             subresourceRange = new VkImageSubresourceRange
             {
                 aspectMask = isDepth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
@@ -108,10 +115,11 @@ public sealed unsafe class TextureView : GraphicsDeviceObject
         return view;
     }
 
-    // The format of a view may support less than the one of its texture: many adapters cannot write an sRGB format with a shader
-    private static VkImageUsageFlags GetUsage(Texture texture, PixelFormat format)
+    // The format of a view may support less than the one of its texture: many adapters cannot write an sRGB format with a shader. And Vulkan has no
+    // storage image with a swizzle.
+    private static VkImageUsageFlags GetUsage(Texture texture, PixelFormat format, TextureSwizzle swizzle)
     {
-        var usage = texture.VkUsage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
+        var usage = texture.VkUsage & (swizzle.IsIdentity ? VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT : VK_IMAGE_USAGE_SAMPLED_BIT);
         if (format == texture.Format) return usage;
 
         // The creation of an external texture has checked only this one, for its own tiling

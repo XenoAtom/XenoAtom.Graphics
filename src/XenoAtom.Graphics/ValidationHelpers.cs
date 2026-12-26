@@ -134,7 +134,8 @@ namespace XenoAtom.Graphics
                     }
                     if (resource.Resource is TextureView view && (view.VkUsage & VK_IMAGE_USAGE_STORAGE_BIT) == 0)
                     {
-                        throw new GraphicsException($"The view in slot {slot} cannot be a {nameof(ResourceKind)}.{kind}: the adapter does not support it for the format {view.Format}.");
+                        throw new GraphicsException($"The view in slot {slot} cannot be a {nameof(ResourceKind)}.{kind}: "
+                                                    + (view.Swizzle.IsIdentity ? $"the adapter does not support it for the format {view.Format}." : "a view with a swizzle can only be read."));
                     }
                     break;
                 }
