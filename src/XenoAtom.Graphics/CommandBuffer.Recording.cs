@@ -126,6 +126,10 @@ public sealed unsafe partial class CommandBuffer
     private PendingClear[] _clears = new PendingClear[4];
     private bool _hasPendingClears;
 
+    // The pixels that the passes load, clear, draw and store
+    private VkRect2D _renderArea;
+    private bool _isRenderAreaFull;
+
     private readonly VkViewport[] _viewports = new VkViewport[MaxViewports];
     private readonly VkRect2D[] _scissors = new VkRect2D[MaxViewports];
     private int _viewportCount;
@@ -378,15 +382,32 @@ public sealed unsafe partial class CommandBuffer
 
     private void SetFramebufferCore(Framebuffer framebuffer)
     {
-        if (_framebuffer == framebuffer) return;
+        if (_framebuffer == framebuffer)
+        {
+            SetRenderAreaCore(GetFullRect(framebuffer));
+            return;
+        }
 
         EndPass();
         _recording!.Resources.Retain(framebuffer);
         _framebuffer = framebuffer;
+        (_renderArea, _isRenderAreaFull) = (GetFullRect(framebuffer), true);
         _isOutputChecked = false;
         if (_clears.Length < framebuffer.AttachmentCount) _clears = new PendingClear[framebuffer.AttachmentCount];
         SetFullViewportsCore(framebuffer);
         SetFullScissorRectsCore(framebuffer);
+    }
+
+    private void SetRenderAreaCore(uint x, uint y, uint width, uint height) => SetRenderAreaCore(new VkRect2D((int)x, (int)y, width, height));
+
+    private void SetRenderAreaCore(VkRect2D area)
+    {
+        if (area == _renderArea) return;
+
+        // The clears that wait are for the area before
+        EndPass();
+        (_renderArea, _isRenderAreaFull) = (area, area == GetFullRect(_framebuffer!));
+        _areScissorsDirty = true;
     }
 
     private void SetFullViewportsCore(Framebuffer framebuffer)
@@ -486,7 +507,7 @@ public sealed unsafe partial class CommandBuffer
         }
 
         var clear = new VkClearAttachment { aspectMask = aspect, colorAttachment = (uint)index, clearValue = value };
-        var rectangle = new VkClearRect { rect = GetFullRect(_framebuffer!), layerCount = 1 };
+        var rectangle = new VkClearRect { rect = _renderArea, layerCount = 1 };
         vkCmdClearAttachments(_cb, 1, &clear, 1, &rectangle);
     }
 
@@ -549,16 +570,25 @@ public sealed unsafe partial class CommandBuffer
 
     private void FlushScissors(Pipeline pipeline)
     {
-        if (pipeline.ScissorTestEnabled)
+        if (pipeline.ScissorTestEnabled && _isRenderAreaFull)
         {
             fixed (VkRect2D* scissors = _scissors) vkCmdSetScissorWithCount(_cb, (uint)_viewportCount, scissors);
             return;
         }
 
-        // Vulkan always has a scissor test
-        var full = stackalloc VkRect2D[MaxViewports];
-        new Span<VkRect2D>(full, _viewportCount).Fill(GetFullRect(_framebuffer!));
-        vkCmdSetScissorWithCount(_cb, (uint)_viewportCount, full);
+        // Vulkan always has a scissor test, and nothing can be drawn outside of the render area
+        var cut = stackalloc VkRect2D[MaxViewports];
+        for (var i = 0; i < _viewportCount; i++) cut[i] = pipeline.ScissorTestEnabled ? Intersect(_scissors[i], _renderArea) : _renderArea;
+        vkCmdSetScissorWithCount(_cb, (uint)_viewportCount, cut);
+    }
+
+    // The offsets are not negative, and the second rectangle is inside of a framebuffer.
+    private static VkRect2D Intersect(in VkRect2D rectangle, in VkRect2D area)
+    {
+        long left = Math.Max(rectangle.offset.x, area.offset.x), top = Math.Max(rectangle.offset.y, area.offset.y);
+        var right = Math.Min(rectangle.offset.x + (long)rectangle.extent.width, area.offset.x + (long)area.extent.width);
+        var bottom = Math.Min(rectangle.offset.y + (long)rectangle.extent.height, area.offset.y + (long)area.extent.height);
+        return left < right && top < bottom ? new VkRect2D((int)left, (int)top, (uint)(right - left), (uint)(bottom - top)) : new VkRect2D(area.offset, default);
     }
 
     private void PrepareDispatch(DeviceBuffer? indirectBuffer)
@@ -712,7 +742,7 @@ public sealed unsafe partial class CommandBuffer
 
         var info = new VkRenderingInfo
         {
-            renderArea = GetFullRect(framebuffer),
+            renderArea = _renderArea,
             layerCount = 1,
             colorAttachmentCount = (uint)colorCount,
             pColorAttachments = attachments

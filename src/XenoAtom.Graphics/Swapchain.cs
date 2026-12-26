@@ -69,7 +69,7 @@ public abstract class Swapchain : GraphicsDeviceObject
     /// </summary>
     /// <remarks>
     /// <para>A renderer can draw only what has changed since the image was presented: the changes of this frame, and with an age of <c>n</c> the ones of the <c>n - 1</c> frames before it. With 0, it
-    /// must draw everything. A clear of the target by <see cref="CommandBuffer.ClearColorTarget"/> replaces the whole content.</para>
+    /// must draw everything. <see cref="CommandBuffer.SetRenderArea"/> limits the draws and the clears to what has changed.</para>
     /// <para>A frame is counted when <see cref="Present"/> returns <see cref="SwapchainStatus.Success"/> or <see cref="SwapchainStatus.Suboptimal"/>. The age is 0 whenever the content is not certain:
     /// for a new image until a command buffer writes to it, for all the images after a <see cref="Present"/> with another status, for an image that was presented without a command buffer, and always
     /// when the implementation does not keep the content.</para>

@@ -351,7 +351,8 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     }
 
     /// <summary>
-    /// Sets the targets of the next draws and clears. The viewports and the scissor rectangles are set to cover all of them.
+    /// Sets the targets of the next draws and clears. The render area is all of them again. If they are other targets than before, the viewports and the scissor
+    /// rectangles are set to cover them too.
     /// </summary>
     /// <param name="framebuffer">The framebuffer.</param>
     /// <exception cref="GraphicsException">No recording has begun.</exception>
@@ -363,7 +364,42 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     }
 
     /// <summary>
-    /// Clears a color target of the framebuffer. It costs the least before the first draw.
+    /// Limits the next draws and clears to a part of the framebuffer. What is outside of it keeps its content.
+    /// </summary>
+    /// <param name="x">The left of the area.</param>
+    /// <param name="y">The top of the area.</param>
+    /// <param name="width">The width of the area.</param>
+    /// <param name="height">The height of the area.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The area is empty, or it is not inside of the framebuffer.</exception>
+    /// <exception cref="GraphicsException">No recording has begun, or no framebuffer is set.</exception>
+    /// <remarks>
+    /// <para>
+    /// Many GPUs, such as the ones that draw in tiles, load the targets from memory before the draws and store them afterwards. They only do it for the area, so a frame
+    /// that changes a small part of a large target takes less time than with a scissor rectangle alone.
+    /// </para>
+    /// <para>
+    /// The area holds until the next call, or until the next <see cref="SetFramebuffer(Framebuffer)"/>, also when a copy or a dispatch comes between two draws. The scissor
+    /// rectangles stay as they are, and a draw changes the pixels that are in both. This is also so for a pipeline without
+    /// <see cref="RasterizerStateDescription.ScissorTestEnabled"/>. The viewports do not change either.
+    /// </para>
+    /// <para>
+    /// The clears before this call are for the area before. Another area between two draws splits the pass, so set it before the first one.
+    /// </para>
+    /// </remarks>
+    public void SetRenderArea(uint x, uint y, uint width, uint height)
+    {
+        var framebuffer = EnsureFramebuffer();
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(x, framebuffer.Width);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(y, framebuffer.Height);
+        ArgumentOutOfRangeException.ThrowIfZero(width);
+        ArgumentOutOfRangeException.ThrowIfZero(height);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(width, framebuffer.Width - x);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(height, framebuffer.Height - y);
+        SetRenderAreaCore(x, y, width, height);
+    }
+
+    /// <summary>
+    /// Clears a color target of the framebuffer, inside of the render area. It costs the least before the first draw.
     /// </summary>
     /// <param name="index">The index of the target.</param>
     /// <param name="color">
@@ -380,14 +416,14 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     }
 
     /// <summary>
-    /// Clears the depth target of the framebuffer, and its stencil to 0.
+    /// Clears the depth target of the framebuffer, inside of the render area, and its stencil to 0.
     /// </summary>
     /// <param name="depth">The depth.</param>
     /// <inheritdoc cref="ClearDepthStencil(float, byte)" path="/exception" />
     public void ClearDepthStencil(float depth) => ClearDepthStencil(depth, 0);
 
     /// <summary>
-    /// Clears the depth target of the framebuffer. It costs the least before the first draw.
+    /// Clears the depth target of the framebuffer, inside of the render area. It costs the least before the first draw.
     /// </summary>
     /// <param name="depth">The depth.</param>
     /// <param name="stencil">The stencil.</param>

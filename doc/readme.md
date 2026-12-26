@@ -174,6 +174,8 @@ SubmissionToken token = device.Submit(commands);
 
 There is no render pass to begin or to end. The library begins one at the first draw to a framebuffer, and ends it when a command needs it. Keep the draws to one framebuffer together, and put the copies, the updates and the dispatches before them: each one between two draws splits the pass.
 
+A pass loads the targets and stores them when it ends. To change a small part of a large target, call `SetRenderArea` after `SetFramebuffer`: the draws and the clears change nothing outside of this area, and many GPUs load and store only what is inside. It holds until the next `SetFramebuffer`. The scissor rectangles still apply inside of it.
+
 To record with several threads, give each thread a command buffer and submit them together: they execute in the order of the submission.
 
 The flags of `Begin` say how a recording is submitted: once (`OneTime`), again when the GPU has completed it (`None`), or again while the GPU still executes it (`Simultaneous`).
@@ -366,11 +368,16 @@ if (age == 0 || age > changes.Count)
 }
 else
 {
-    for (var i = 1; i <= age; i++) DrawArea(commands, changes[^i]);
+    for (var i = 1; i <= age; i++)
+    {
+        var area = changes[^i];
+        commands.SetRenderArea(area.X, area.Y, area.Width, area.Height);
+        DrawAll(commands);
+    }
 }
 ```
 
-The age is 0 when the content is not certain, for example for a new image, or after a present that has failed: draw everything. The images can come back in any order. `ClearColorTarget` clears the whole target: in a partial frame, draw the background inside of a scissor.
+The age is 0 when the content is not certain, for example for a new image, or after a present that has failed: draw everything. The images can come back in any order. The draws and `ClearColorTarget` only change the pixels of the [render area](#commands-and-submissions), so the same code draws all of a frame or a part of it. Skip what lies outside of the area to save the time of these draws.
 
 The device needs `GraphicsFeatures.Presentation` for these surfaces, which is enabled when the system has it. A swapchain written outside of the library does not need it.
 
