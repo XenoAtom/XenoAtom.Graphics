@@ -131,6 +131,22 @@ internal sealed unsafe partial class CommandRecording
             var texture = transfer.Texture ?? throw new ArgumentException("A transfer has no texture.", nameof(transfers));
             if (texture.Device != _device) throw new GraphicsException("A texture can be used only by the device that created it.");
             if (!texture.IsExternal) throw new GraphicsException("Only an external texture can be acquired or released.");
+            if (isAcquire && transfer.IsKeyedRelease)
+            {
+                throw new GraphicsException($"An {nameof(ExternalTextureTransfer)} created with {nameof(ExternalTextureTransfer.ReleaseKeyed)} cannot be used in {nameof(SubmitDescription.AcquiredTextures)}.");
+            }
+            if (!isAcquire && transfer.IsKeyedAcquire)
+            {
+                throw new GraphicsException($"An {nameof(ExternalTextureTransfer)} created with {nameof(ExternalTextureTransfer.AcquireKeyed)} cannot be used in {nameof(SubmitDescription.ReleasedTextures)}.");
+            }
+            if (transfer.IsKeyedAcquire || transfer.IsKeyedRelease)
+            {
+                _device.ValidateKeyedMutexTexture(texture);
+                if (transfer.State != new ExternalTextureState(TextureLayout.General, ExternalTextureOwner.Foreign))
+                {
+                    throw new GraphicsException("A keyed mutex transfer always uses TextureLayout.General with external ownership and cannot override State.");
+                }
+            }
             texture.ThrowIfDisposed();
             var count = Resources.ResourceCount;
             Resources.Retain(texture);
@@ -138,14 +154,24 @@ internal sealed unsafe partial class CommandRecording
 
             var outsideLayout = ToVulkan(transfer.State.Layout);
             if (outsideLayout == VK_IMAGE_LAYOUT_UNDEFINED && !isAcquire) throw new GraphicsException("A texture cannot be released in an undefined layout.");
+            if (texture.ImportHandleType == ExternalMemoryHandleType.D3D11Texture
+                && outsideLayout != VK_IMAGE_LAYOUT_GENERAL
+                && !(isAcquire && outsideLayout == VK_IMAGE_LAYOUT_UNDEFINED))
+            {
+                throw new GraphicsException($"A Direct3D 11 texture must be handed over in {nameof(TextureLayout)}.{nameof(TextureLayout.General)}{(isAcquire ? $" or {nameof(TextureLayout)}.{nameof(TextureLayout.Undefined)}" : "")}, not {nameof(TextureLayout)}.{transfer.State.Layout}.");
+            }
             var layoutUsage = GetRequiredUsage(transfer.State.Layout);
             if ((texture.VkUsage & layoutUsage) != layoutUsage)
             {
                 throw new GraphicsException($"{nameof(TextureLayout)}.{transfer.State.Layout} requires a texture created with the usage of this layout.");
             }
 
-            // The owner does not matter when the content is not kept
+            // The owner does not matter when the content is not kept. Keyed mutex transfers take Foreign, or External when ForeignQueueFamily is unavailable.
             var owner = outsideLayout == VK_IMAGE_LAYOUT_UNDEFINED ? ExternalTextureOwner.None : transfer.State.Owner;
+            if ((transfer.IsKeyedAcquire || transfer.IsKeyedRelease) && (_device.Features & GraphicsFeatures.ForeignQueueFamily) == 0)
+            {
+                owner = ExternalTextureOwner.External;
+            }
             var outsideFamily = owner switch
             {
                 ExternalTextureOwner.None => VK_QUEUE_FAMILY_IGNORED,

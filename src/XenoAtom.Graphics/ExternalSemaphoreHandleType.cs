@@ -25,5 +25,11 @@ public enum ExternalSemaphoreHandleType
     /// A Windows NT handle of the semaphore itself, that only the same driver and the same device understand. It requires
     /// <see cref="GraphicsFeatures.ExternalSemaphoreWin32"/>.
     /// </summary>
-    OpaqueWin32
+    OpaqueWin32,
+
+    /// <summary>
+    /// A Windows NT handle of a Direct3D 11 or Direct3D 12 shared fence, shared as a timeline semaphore. It requires
+    /// <see cref="GraphicsFeatures.ExternalSemaphoreWin32"/>.
+    /// </summary>
+    D3D11Fence
 }

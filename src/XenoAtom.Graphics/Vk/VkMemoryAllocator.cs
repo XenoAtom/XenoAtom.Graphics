@@ -496,6 +496,7 @@ internal sealed unsafe class VkMemoryAllocator : IDisposable
         {
             Interlocked.Decrement(ref _nativeAllocationCount);
             if (result is VK_ERROR_OUT_OF_DEVICE_MEMORY or VK_ERROR_OUT_OF_HOST_MEMORY) return false;
+            if (result == VK_ERROR_INVALID_EXTERNAL_HANDLE) throw new GraphicsException("The external memory handle is not valid for this texture.");
             result.VkCheck("Unable to allocate device memory.");
         }
 

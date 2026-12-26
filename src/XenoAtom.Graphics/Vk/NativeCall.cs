@@ -17,6 +17,7 @@ internal enum NativeCall
     AllocateDescriptorSet,
     WaitDeviceIdle,
     QueueSubmit,
+    QueueSubmitTimeout,
     QueuePresent,
     CreateSwapchain,
     WaitForPresents

@@ -16,6 +16,7 @@ internal sealed class ExternalFunctions
     public readonly PFN_vkGetMemoryFdKHR vkGetMemoryFdKHR;
     public readonly PFN_vkGetMemoryFdPropertiesKHR vkGetMemoryFdPropertiesKHR;
     public readonly PFN_vkGetMemoryWin32HandleKHR vkGetMemoryWin32HandleKHR;
+    public readonly PFN_vkGetMemoryWin32HandlePropertiesKHR vkGetMemoryWin32HandlePropertiesKHR;
     public readonly PFN_vkGetImageDrmFormatModifierPropertiesEXT vkGetImageDrmFormatModifierPropertiesEXT;
     public readonly PFN_vkGetSemaphoreFdKHR vkGetSemaphoreFdKHR;
     public readonly PFN_vkImportSemaphoreFdKHR vkImportSemaphoreFdKHR;
@@ -32,6 +33,7 @@ internal sealed class ExternalFunctions
         if ((features & GraphicsFeatures.ExternalMemoryWin32) != 0)
         {
             vkGetMemoryWin32HandleKHR = vkGetDeviceProcAddr<PFN_vkGetMemoryWin32HandleKHR>(device);
+            vkGetMemoryWin32HandlePropertiesKHR = vkGetDeviceProcAddr<PFN_vkGetMemoryWin32HandlePropertiesKHR>(device);
         }
         if ((features & GraphicsFeatures.DrmFormatModifier) != 0)
         {

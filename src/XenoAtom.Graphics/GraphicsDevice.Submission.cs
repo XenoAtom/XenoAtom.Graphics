@@ -44,6 +44,11 @@ public sealed unsafe partial class GraphicsDevice
     private readonly List<IDisposable> _abandoned = new();
     private VkCommandBufferSubmitInfo[] _commandBufferInfos = new VkCommandBufferSubmitInfo[16];
     private VkSemaphoreSubmitInfo[] _semaphoreInfos = new VkSemaphoreSubmitInfo[8];
+    private VkDeviceMemory[] _acquireMutexMemories = [];
+    private ulong[] _acquireMutexKeys = [];
+    private uint[] _acquireMutexTimeouts = [];
+    private VkDeviceMemory[] _releaseMutexMemories = [];
+    private ulong[] _releaseMutexKeys = [];
 
     // The commands of the device itself (the updates and the first layouts), submitted before the next command buffers
     private readonly Lock _uploadLock = new();
@@ -117,6 +122,7 @@ public sealed unsafe partial class GraphicsDevice
     /// The value that signals a timeline semaphore is not above the ones that were already set, submitted or waited for, or a value is too far from the current one.
     /// </exception>
     /// <exception cref="InvalidOperationException">The swapchain has no acquired image, or its image is already submitted.</exception>
+    /// <exception cref="TimeoutException">A keyed mutex in <see cref="SubmitDescription.AcquiredTextures"/> was not acquired before its timeout expired. Nothing is submitted and all states are restored.</exception>
     /// <exception cref="GraphicsDeviceLostException">The device is lost.</exception>
     /// <exception cref="ObjectDisposedException">The device, a command buffer, a semaphore or a texture is disposed.</exception>
     public SubmissionToken Submit(scoped in SubmitDescription description)
@@ -388,6 +394,17 @@ public sealed unsafe partial class GraphicsDevice
             {
                 Util.EnsureArrayMinimumSize(ref _commandBufferInfos, recordings.Length);
                 Util.EnsureArrayMinimumSize(ref _semaphoreInfos, waits.Length + signals.Length);
+                if (!description.AcquiredTextures.IsEmpty)
+                {
+                    Util.EnsureArrayMinimumSize(ref _acquireMutexMemories, description.AcquiredTextures.Length);
+                    Util.EnsureArrayMinimumSize(ref _acquireMutexKeys, description.AcquiredTextures.Length);
+                    Util.EnsureArrayMinimumSize(ref _acquireMutexTimeouts, description.AcquiredTextures.Length);
+                }
+                if (!description.ReleasedTextures.IsEmpty)
+                {
+                    Util.EnsureArrayMinimumSize(ref _releaseMutexMemories, description.ReleasedTextures.Length);
+                    Util.EnsureArrayMinimumSize(ref _releaseMutexKeys, description.ReleasedTextures.Length);
+                }
                 _changedSemaphores.EnsureCapacity(waits.Length + signals.Length);
                 _unresolvedWaits.EnsureCapacity(unresolvedCount + waits.Length);
 
@@ -397,11 +414,17 @@ public sealed unsafe partial class GraphicsDevice
                     _commandBufferInfos[retainedCount] = new VkCommandBufferSubmitInfo { commandBuffer = recordings[retainedCount].CommandBuffer };
                 }
 
+                var acquireMutexCount = 0;
                 for (; acquiredCount < description.AcquiredTextures.Length; acquiredCount++)
                 {
-                    var texture = description.AcquiredTextures[acquiredCount].Texture;
+                    ref readonly var transfer = ref description.AcquiredTextures[acquiredCount];
+                    var texture = transfer.Texture;
                     ThrowIfImageOfOtherSwapchain(texture, description.SwapchainTexture);
                     if (texture.IsAcquired) throw new GraphicsException("An external texture is acquired twice.");
+                    if (transfer.IsKeyedAcquire)
+                    {
+                        AddKeyedMutexAcquire(texture, transfer.KeyedMutexKey, transfer.KeyedMutexTimeoutMilliseconds, ref acquireMutexCount);
+                    }
                     texture.IsAcquired = true;
                 }
                 foreach (var recording in recordings)
@@ -412,11 +435,17 @@ public sealed unsafe partial class GraphicsDevice
                         if (texture is { IsExternal: true, IsAcquired: false }) throw new GraphicsException("A command buffer uses an external texture that is not acquired.");
                     }
                 }
+                var releaseMutexCount = 0;
                 for (; releasedCount < description.ReleasedTextures.Length; releasedCount++)
                 {
-                    var texture = description.ReleasedTextures[releasedCount].Texture;
+                    ref readonly var transfer = ref description.ReleasedTextures[releasedCount];
+                    var texture = transfer.Texture;
                     ThrowIfImageOfOtherSwapchain(texture, description.SwapchainTexture);
                     if (!texture.IsAcquired) throw new GraphicsException("An external texture is released, but it is not acquired.");
+                    if (transfer.IsKeyedRelease)
+                    {
+                        AddKeyedMutexRelease(texture, transfer.KeyedMutexKey, ref releaseMutexCount);
+                    }
                     texture.IsAcquired = false;
                 }
 
@@ -425,7 +454,7 @@ public sealed unsafe partial class GraphicsDevice
 
                 // Nothing can fail once the GPU has the commands
                 _pending.EnsureCapacity(_pending.Count + recordings.Length + _changedSemaphores.Count);
-                var result = SubmitNative(recordings.Length, waits.Length, signals.Length, value);
+                var result = SubmitNative(recordings.Length, waits.Length, signals.Length, acquireMutexCount, releaseMutexCount, value);
 
                 // When the device is lost, the GPU may still use what was submitted: it is released with the device
                 if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST)
@@ -439,6 +468,7 @@ public sealed unsafe partial class GraphicsDevice
                     unresolvedCount = _unresolvedWaits.Count;
                     _changedSemaphores.Clear();
                 }
+                if (result == VK_TIMEOUT) throw new TimeoutException("Timed out waiting to acquire a Direct3D 11 keyed mutex.");
                 CheckDeviceResult(result, "Unable to submit command buffers.");
                 return new SubmissionToken(this, value);
             }
@@ -493,15 +523,60 @@ public sealed unsafe partial class GraphicsDevice
         _semaphoreInfos[index] = new VkSemaphoreSubmitInfo { semaphore = semaphore.VkSemaphore, value = value, stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT };
     }
 
-    private VkResult SubmitNative(int recordingCount, int waitCount, int signalCount, ulong value)
+    private void AddKeyedMutexAcquire(Texture texture, ulong key, uint timeoutMs, ref int count)
+    {
+        ValidateKeyedMutexTexture(texture);
+        _acquireMutexMemories[count] = texture.Memory.Block!.Memory;
+        _acquireMutexKeys[count] = key;
+        _acquireMutexTimeouts[count] = timeoutMs;
+        count++;
+    }
+
+    private void AddKeyedMutexRelease(Texture texture, ulong key, ref int count)
+    {
+        ValidateKeyedMutexTexture(texture);
+        _releaseMutexMemories[count] = texture.Memory.Block!.Memory;
+        _releaseMutexKeys[count] = key;
+        count++;
+    }
+
+    internal void ValidateKeyedMutexTexture(Texture texture)
+    {
+        if ((Features & GraphicsFeatures.Win32KeyedMutex) == 0)
+        {
+            throw new GraphicsException($"Keyed mutex synchronization requires {nameof(GraphicsFeatures)}.{nameof(GraphicsFeatures.Win32KeyedMutex)}.");
+        }
+        if (texture.ImportHandleType != ExternalMemoryHandleType.D3D11Texture || texture.Memory.Block is null)
+        {
+            throw new GraphicsException($"Keyed mutex synchronization can only be used with a texture imported by {nameof(TextureImportDescription)}.{nameof(TextureImportDescription.FromD3D11Texture)}.");
+        }
+    }
+
+    private VkResult SubmitNative(int recordingCount, int waitCount, int signalCount, int acquireMutexCount, int releaseMutexCount, ulong value)
     {
         var signal = new VkSemaphoreSubmitInfo { semaphore = _timeline, value = value, stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT };
         fixed (VkCommandBufferSubmitInfo* commandBuffers = _commandBufferInfos)
         fixed (VkSemaphoreSubmitInfo* semaphores = _semaphoreInfos)
+        fixed (VkDeviceMemory* acquireSyncs = _acquireMutexMemories)
+        fixed (ulong* acquireKeys = _acquireMutexKeys)
+        fixed (uint* acquireTimeouts = _acquireMutexTimeouts)
+        fixed (VkDeviceMemory* releaseSyncs = _releaseMutexMemories)
+        fixed (ulong* releaseKeys = _releaseMutexKeys)
         {
+            var keyedMutex = new VkWin32KeyedMutexAcquireReleaseInfoKHR
+            {
+                acquireCount = (uint)acquireMutexCount,
+                pAcquireSyncs = acquireMutexCount > 0 ? acquireSyncs : null,
+                pAcquireKeys = acquireMutexCount > 0 ? acquireKeys : null,
+                pAcquireTimeouts = acquireMutexCount > 0 ? acquireTimeouts : null,
+                releaseCount = (uint)releaseMutexCount,
+                pReleaseSyncs = releaseMutexCount > 0 ? releaseSyncs : null,
+                pReleaseKeys = releaseMutexCount > 0 ? releaseKeys : null,
+            };
             var submits = stackalloc VkSubmitInfo2[2];
             submits[0] = new VkSubmitInfo2
             {
+                pNext = acquireMutexCount > 0 || releaseMutexCount > 0 ? &keyedMutex : null,
                 waitSemaphoreInfoCount = (uint)waitCount,
                 pWaitSemaphoreInfos = semaphores,
                 commandBufferInfoCount = (uint)recordingCount,
@@ -510,12 +585,14 @@ public sealed unsafe partial class GraphicsDevice
                 pSignalSemaphoreInfos = semaphores + waitCount
             };
 
-            // The signals of one batch are not ordered between them: a token that is completed must say that the semaphores of the caller are signaled too
-            var last = signalCount == 0 ? 0u : 1u;
+            // The signals of one batch are not ordered between them: a token that is completed must say that the semaphores and keyed mutex releases of the caller are done too
+            var last = signalCount == 0 && releaseMutexCount == 0 ? 0u : 1u;
             if (last == 1) submits[1] = new VkSubmitInfo2();
             submits[last].signalSemaphoreInfoCount = 1;
             submits[last].pSignalSemaphoreInfos = &signal;
-            return IsFailing(NativeCall.QueueSubmit) ? VK_ERROR_OUT_OF_HOST_MEMORY : vkQueueSubmit2(VkQueue, last + 1, submits);
+            return IsFailing(NativeCall.QueueSubmit) ? VK_ERROR_OUT_OF_HOST_MEMORY
+                : IsFailing(NativeCall.QueueSubmitTimeout) ? VK_TIMEOUT
+                : vkQueueSubmit2(VkQueue, last + 1, submits);
         }
     }
 
@@ -556,7 +633,7 @@ public sealed unsafe partial class GraphicsDevice
         {
             if (_isLost) return 0;
             var value = _submittedValue + 1;
-            var result = SubmitNative(0, 0, 0, value);
+            var result = SubmitNative(0, 0, 0, 0, 0, value);
             if (result is VK_SUCCESS or VK_ERROR_DEVICE_LOST) Volatile.Write(ref _submittedValue, value);
             return IsSuccess(result) ? value : 0;
         }

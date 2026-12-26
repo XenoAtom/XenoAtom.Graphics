@@ -135,4 +135,17 @@ internal static unsafe class Util
         const ulong NanosecondsPerTick = (ulong)TimeSpan.NanosecondsPerTick;
         return (ulong)timeout.Ticks > ulong.MaxValue / NanosecondsPerTick ? ulong.MaxValue : (ulong)timeout.Ticks * NanosecondsPerTick;
     }
+
+    /// <summary>
+    /// Converts a timeout to whole milliseconds for Win32 keyed mutex waits.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The timeout is negative, and is not <see cref="System.Threading.Timeout.InfiniteTimeSpan"/>.</exception>
+    internal static uint ToMilliseconds(TimeSpan timeout)
+    {
+        if (timeout == System.Threading.Timeout.InfiniteTimeSpan) return uint.MaxValue;
+        ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.Zero);
+        if (timeout == TimeSpan.Zero) return 0;
+        var ms = ((ulong)timeout.Ticks + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond;
+        return ms >= uint.MaxValue ? uint.MaxValue - 1 : (uint)ms;
+    }
 }

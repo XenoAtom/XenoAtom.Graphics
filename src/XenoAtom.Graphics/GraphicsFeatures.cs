@@ -136,7 +136,7 @@ public enum GraphicsFeatures : ulong
     /// <summary>Import and export of the memory of textures as Linux dma-bufs (<c>VK_EXT_external_memory_dma_buf</c>).</summary>
     ExternalMemoryDmaBuf = 1UL << 35,
 
-    /// <summary>Import and export of the memory of textures as opaque Windows handles (<c>VK_KHR_external_memory_win32</c>).</summary>
+    /// <summary>Import and export of the memory of textures as opaque Windows handles or Direct3D 11 NT handles (<c>VK_KHR_external_memory_win32</c>).</summary>
     ExternalMemoryWin32 = 1UL << 36,
 
     /// <summary>Textures whose memory has the layout of a DRM format modifier (<c>VK_EXT_image_drm_format_modifier</c>).</summary>
@@ -145,7 +145,7 @@ public enum GraphicsFeatures : ulong
     /// <summary>Import and export of semaphores as opaque file descriptors and sync files (<c>VK_KHR_external_semaphore_fd</c>).</summary>
     ExternalSemaphoreFd = 1UL << 38,
 
-    /// <summary>Import and export of semaphores as opaque Windows handles (<c>VK_KHR_external_semaphore_win32</c>).</summary>
+    /// <summary>Import and export of semaphores as opaque Windows handles or Direct3D 11/12 fence handles (<c>VK_KHR_external_semaphore_win32</c>).</summary>
     ExternalSemaphoreWin32 = 1UL << 39,
 
     /// <summary><see cref="ExternalTextureOwner.Foreign"/>: textures shared with something else than Vulkan (<c>VK_EXT_queue_family_foreign</c>).</summary>
@@ -177,9 +177,12 @@ public enum GraphicsFeatures : ulong
     /// <summary>Arrays of textures or of samplers whose size is not in the shader: <c>uniform texture2D Textures[]</c> in GLSL.</summary>
     RuntimeSizedArrays = 1UL << 46,
 
+    /// <summary>Keyed mutex synchronization for imported Direct3D 11 textures (<c>VK_KHR_win32_keyed_mutex</c>).</summary>
+    Win32KeyedMutex = 1UL << 47,
+
     /// <summary>
     /// The features enabled by default when the adapter supports them: all the ones that cost nothing when they are not used, that is, all but
     /// <see cref="RobustBufferAccess"/> and <see cref="RobustImageAccess"/>.
     /// </summary>
-    Default = ((1UL << 47) - 1) & ~(RobustBufferAccess | RobustImageAccess)
+    Default = ((1UL << 48) - 1) & ~(RobustBufferAccess | RobustImageAccess)
 }

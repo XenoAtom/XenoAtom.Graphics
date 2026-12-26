@@ -146,6 +146,7 @@ internal unsafe struct VkFeatureSet
         GraphicsFeatures.ExternalMemoryFd => ["VK_KHR_external_memory_fd"],
         GraphicsFeatures.ExternalMemoryDmaBuf => ["VK_KHR_external_memory_fd", "VK_EXT_external_memory_dma_buf"],
         GraphicsFeatures.ExternalMemoryWin32 => ["VK_KHR_external_memory_win32"],
+        GraphicsFeatures.Win32KeyedMutex => ["VK_KHR_external_memory_win32", "VK_KHR_win32_keyed_mutex"],
         GraphicsFeatures.DrmFormatModifier => ["VK_EXT_image_drm_format_modifier"],
         GraphicsFeatures.ExternalSemaphoreFd => ["VK_KHR_external_semaphore_fd"],
         GraphicsFeatures.ExternalSemaphoreWin32 => ["VK_KHR_external_semaphore_win32"],
@@ -231,7 +232,7 @@ internal unsafe struct VkFeatureSet
             GraphicsFeatures.RuntimeSizedArrays => Bit(ref _vulkan12.runtimeDescriptorArray, enable),
             // The extensions are enough
             GraphicsFeatures.Presentation
-                or GraphicsFeatures.ExternalMemoryFd or GraphicsFeatures.ExternalMemoryDmaBuf or GraphicsFeatures.ExternalMemoryWin32 or GraphicsFeatures.DrmFormatModifier
+                or GraphicsFeatures.ExternalMemoryFd or GraphicsFeatures.ExternalMemoryDmaBuf or GraphicsFeatures.ExternalMemoryWin32 or GraphicsFeatures.Win32KeyedMutex or GraphicsFeatures.DrmFormatModifier
                 or GraphicsFeatures.ExternalSemaphoreFd or GraphicsFeatures.ExternalSemaphoreWin32 or GraphicsFeatures.ForeignQueueFamily => true,
             _ => throw new ArgumentOutOfRangeException(nameof(feature), feature, "Unknown feature")
         };

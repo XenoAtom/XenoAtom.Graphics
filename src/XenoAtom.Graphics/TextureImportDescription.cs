@@ -76,4 +76,11 @@ public readonly record struct TextureImportDescription
     /// <param name="memoryInfo">What the export gave with the handle.</param>
     /// <returns>The description.</returns>
     public static TextureImportDescription FromOpaqueWin32(nint handle, in ExternalMemoryInfo memoryInfo) => new(ExternalMemoryHandleType.OpaqueWin32, handle) { MemoryInfo = memoryInfo };
+
+    /// <summary>
+    /// Describes the Windows NT handle of a Direct3D 11 shared texture (created with <c>D3D11_RESOURCE_MISC_SHARED_NTHANDLE</c>).
+    /// </summary>
+    /// <param name="ntHandle">The NT handle. It still belongs to the caller, who can close it after the import.</param>
+    /// <returns>The description.</returns>
+    public static TextureImportDescription FromD3D11Texture(nint ntHandle) => new(ExternalMemoryHandleType.D3D11Texture, ntHandle);
 }

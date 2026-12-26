@@ -19,6 +19,9 @@ public sealed unsafe partial class Texture
     private readonly ExternalMemoryHandleType? _exportType;
     private bool _isWin32HandleExported;
 
+    // The handle type used to import this texture, or null if it was not imported
+    internal readonly ExternalMemoryHandleType? ImportHandleType;
+
     // Whether the device owns the texture after the last submission. It is protected by the lock of the queue.
     internal bool IsAcquired;
 
@@ -30,6 +33,10 @@ public sealed unsafe partial class Texture
         _exportType = export.HandleType;
         try
         {
+            if (export.HandleType == ExternalMemoryHandleType.D3D11Texture)
+            {
+                throw new GraphicsException($"{nameof(ExternalMemoryHandleType)}.{nameof(ExternalMemoryHandleType.D3D11Texture)} can only be imported, not exported.");
+            }
             if (export.DrmFormatModifiers is not null && export.HandleType != ExternalMemoryHandleType.DmaBuf)
             {
                 throw new GraphicsException($"DRM format modifiers can be used only with {nameof(ExternalMemoryHandleType)}.{nameof(ExternalMemoryHandleType.DmaBuf)}.");
@@ -69,6 +76,7 @@ public sealed unsafe partial class Texture
     /// </summary>
     internal Texture(GraphicsDevice device, in TextureDescription description, in TextureImportDescription import) : this(device, description, import.HandleType)
     {
+        ImportHandleType = import.HandleType;
         try
         {
             var handleType = import.HandleType;
@@ -319,7 +327,7 @@ public sealed unsafe partial class Texture
     private VkMemoryAllocation ImportMemory(in TextureImportDescription import, in VkMemoryRequirements requirements, bool isDedicatedOnly)
     {
         var memoryInfo = import.MemoryInfo;
-        if (import.HandleType != ExternalMemoryHandleType.DmaBuf)
+        if (import.HandleType is ExternalMemoryHandleType.OpaqueFd or ExternalMemoryHandleType.OpaqueWin32)
         {
             if (memoryInfo.Size < requirements.size || memoryInfo.MemoryTypeIndex >= 32) throw new GraphicsException("The memory is not the one of a texture with the same description.");
             if (isDedicatedOnly && !memoryInfo.IsDedicated) throw new GraphicsException("The device requires a memory that is dedicated to the texture.");
@@ -328,10 +336,24 @@ public sealed unsafe partial class Texture
         var allocator = Device.MemoryAllocator;
         var typeBits = requirements.memoryTypeBits;
         var vkHandleType = GraphicsAdapter.ToVulkan(import.HandleType);
-        if (import.HandleType == ExternalMemoryHandleType.OpaqueWin32)
+        if (import.HandleType is ExternalMemoryHandleType.OpaqueWin32 or ExternalMemoryHandleType.D3D11Texture)
         {
-            // Vulkan does not take a Windows handle
+            if (import.Handle == 0 || import.Handle == -1) throw new GraphicsException("The Windows handle is invalid.");
+
+            // Vulkan does not take a Windows NT handle: the caller still owns it and can close it after this call
             var importInfo = new VkImportMemoryWin32HandleInfoKHR { handleType = vkHandleType, handle = import.Handle };
+            if (import.HandleType == ExternalMemoryHandleType.D3D11Texture)
+            {
+                var properties = new VkMemoryWin32HandlePropertiesKHR();
+                var result = Device.ExternalFunctions.vkGetMemoryWin32HandlePropertiesKHR.Invoke(Device.VkDevice, vkHandleType, import.Handle, &properties);
+                if (result == VK_ERROR_INVALID_EXTERNAL_HANDLE)
+                {
+                    throw new GraphicsException("The Windows handle is not a valid shared Direct3D 11 texture handle.");
+                }
+                result.VkCheck("Unable to get the memory types of a Direct3D 11 texture handle.");
+                return allocator.AllocateExternal(VkImage, requirements.size, typeBits & properties.memoryTypeBits, &importInfo);
+            }
+
             return allocator.AllocateExternal(memoryInfo.IsDedicated ? VkImage : default, memoryInfo.Size, typeBits & (1u << (int)memoryInfo.MemoryTypeIndex), &importInfo);
         }
 

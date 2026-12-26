@@ -88,6 +88,10 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
         {
             if (_exportType is { } exportType)
             {
+                if (exportType == ExternalSemaphoreHandleType.D3D11Fence && Kind != SemaphoreKind.Timeline)
+                {
+                    throw new InvalidOperationException("A Direct3D fence can be exported only from a timeline semaphore.");
+                }
                 ThrowIfNotSupported(exportType);
                 if (!device.Adapter.GetExternalSemaphoreProperties(Kind, exportType).IsExportable)
                 {
@@ -265,7 +269,7 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
 
         nint handle;
         VkResult result;
-        if (exportType == ExternalSemaphoreHandleType.OpaqueWin32)
+        if (exportType is ExternalSemaphoreHandleType.OpaqueWin32 or ExternalSemaphoreHandleType.D3D11Fence)
         {
             if (_isWin32HandleExported) throw new InvalidOperationException("The Windows handle of a semaphore can be exported only once: duplicate it with DuplicateHandle.");
             var info = new VkSemaphoreGetWin32HandleInfoKHR { semaphore = VkSemaphore, handleType = GraphicsAdapter.ToVulkan(exportType) };
@@ -312,6 +316,10 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     public void ImportHandle(ExternalSemaphoreHandleType handleType, nint handle)
     {
         ThrowIfDisposed();
+        if (handleType == ExternalSemaphoreHandleType.D3D11Fence && Kind != SemaphoreKind.Timeline)
+        {
+            throw new InvalidOperationException("A Direct3D fence can be imported only in a timeline semaphore.");
+        }
         ThrowIfNotSupported(handleType);
         var isSyncFile = handleType == ExternalSemaphoreHandleType.SyncFd;
         if (isSyncFile && Kind != SemaphoreKind.Binary) throw new InvalidOperationException("A sync file can be imported only in a binary semaphore.");
@@ -334,10 +342,15 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
                 if (isSyncFile && _state.Payload != PayloadKind.Unsignaled) throw new InvalidOperationException("A sync file cannot be imported in a semaphore that is already signaled, or shared by an opaque handle.");
 
                 VkResult result;
-                if (handleType == ExternalSemaphoreHandleType.OpaqueWin32)
+                if (handleType is ExternalSemaphoreHandleType.OpaqueWin32 or ExternalSemaphoreHandleType.D3D11Fence)
                 {
+                    if (handle == 0 || handle == -1) throw new GraphicsException("The Windows handle is invalid.");
                     var info = new VkImportSemaphoreWin32HandleInfoKHR { semaphore = VkSemaphore, handleType = GraphicsAdapter.ToVulkan(handleType), handle = handle };
                     result = Device.ExternalFunctions.vkImportSemaphoreWin32HandleKHR.Invoke(Device.VkDevice, &info);
+                    if (result == VK_ERROR_INVALID_EXTERNAL_HANDLE && handleType == ExternalSemaphoreHandleType.D3D11Fence)
+                    {
+                        throw new GraphicsException("The Windows handle is not a valid shared Direct3D fence handle.");
+                    }
                 }
                 else
                 {

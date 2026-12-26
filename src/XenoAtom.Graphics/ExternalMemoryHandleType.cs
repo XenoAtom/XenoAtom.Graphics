@@ -22,5 +22,10 @@ public enum ExternalMemoryHandleType
     /// <summary>
     /// A Windows NT handle that only the same driver and the same device understand. It requires <see cref="GraphicsFeatures.ExternalMemoryWin32"/>.
     /// </summary>
-    OpaqueWin32
+    OpaqueWin32,
+
+    /// <summary>
+    /// A Windows NT handle of a Direct3D 11 shared texture (import only). It requires <see cref="GraphicsFeatures.ExternalMemoryWin32"/>.
+    /// </summary>
+    D3D11Texture
 }

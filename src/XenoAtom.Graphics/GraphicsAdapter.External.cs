@@ -153,6 +153,7 @@ public sealed unsafe partial class GraphicsAdapter
     /// <returns>What is possible, nothing when the feature that the handle requires is not supported.</returns>
     public ExternalSemaphoreProperties GetExternalSemaphoreProperties(SemaphoreKind kind, ExternalSemaphoreHandleType handleType)
     {
+        if (handleType == ExternalSemaphoreHandleType.D3D11Fence && kind != SemaphoreKind.Timeline) return default;
         if ((SupportedFeatures & GetRequiredFeature(handleType)) == 0) return default;
 
         var type = new VkSemaphoreTypeCreateInfo { semaphoreType = kind == SemaphoreKind.Timeline ? VK_SEMAPHORE_TYPE_TIMELINE : VK_SEMAPHORE_TYPE_BINARY };
@@ -173,14 +174,14 @@ public sealed unsafe partial class GraphicsAdapter
     {
         ExternalMemoryHandleType.OpaqueFd => GraphicsFeatures.ExternalMemoryFd,
         ExternalMemoryHandleType.DmaBuf => GraphicsFeatures.ExternalMemoryDmaBuf,
-        ExternalMemoryHandleType.OpaqueWin32 => GraphicsFeatures.ExternalMemoryWin32,
+        ExternalMemoryHandleType.OpaqueWin32 or ExternalMemoryHandleType.D3D11Texture => GraphicsFeatures.ExternalMemoryWin32,
         _ => throw new ArgumentOutOfRangeException(nameof(handleType), handleType, null)
     };
 
     internal static GraphicsFeatures GetRequiredFeature(ExternalSemaphoreHandleType handleType) => handleType switch
     {
         ExternalSemaphoreHandleType.OpaqueFd or ExternalSemaphoreHandleType.SyncFd => GraphicsFeatures.ExternalSemaphoreFd,
-        ExternalSemaphoreHandleType.OpaqueWin32 => GraphicsFeatures.ExternalSemaphoreWin32,
+        ExternalSemaphoreHandleType.OpaqueWin32 or ExternalSemaphoreHandleType.D3D11Fence => GraphicsFeatures.ExternalSemaphoreWin32,
         _ => throw new ArgumentOutOfRangeException(nameof(handleType), handleType, null)
     };
 
@@ -188,14 +189,18 @@ public sealed unsafe partial class GraphicsAdapter
     {
         ExternalMemoryHandleType.OpaqueFd => VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
         ExternalMemoryHandleType.DmaBuf => VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
-        _ => VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT
+        ExternalMemoryHandleType.OpaqueWin32 => VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT,
+        ExternalMemoryHandleType.D3D11Texture => VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT,
+        _ => throw new ArgumentOutOfRangeException(nameof(handleType), handleType, null)
     };
 
     internal static VkExternalSemaphoreHandleTypeFlags ToVulkan(ExternalSemaphoreHandleType handleType) => handleType switch
     {
         ExternalSemaphoreHandleType.OpaqueFd => VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT,
         ExternalSemaphoreHandleType.SyncFd => VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
-        _ => VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT
+        ExternalSemaphoreHandleType.OpaqueWin32 => VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT,
+        ExternalSemaphoreHandleType.D3D11Fence => VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D11_FENCE_BIT,
+        _ => throw new ArgumentOutOfRangeException(nameof(handleType), handleType, null)
     };
 
     private bool SupportsDrmModifierSampled(PixelFormat format, ulong modifier)

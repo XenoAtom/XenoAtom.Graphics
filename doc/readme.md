@@ -628,6 +628,7 @@ An external texture is shared with another device, API or process:
 | `DmaBuf` | other drivers, GPUs and displays on Linux | `ExternalMemoryDmaBuf`, and `DrmFormatModifier` for the tiled images |
 | `OpaqueFd` | the same driver and device on Linux | `ExternalMemoryFd` |
 | `OpaqueWin32` | the same driver and device on Windows | `ExternalMemoryWin32` |
+| `D3D11Texture` | Direct3D 11 NT handles on Windows (import only) | `ExternalMemoryWin32`, and `Win32KeyedMutex` for keyed mutex handovers |
 
 `GraphicsAdapter.TryGetExternalTextureProperties` says whether a description can be exported or imported, and `GraphicsAdapter.GetDrmFormatModifiers` lists the modifiers of a format.
 
@@ -657,7 +658,38 @@ device.Submit(new SubmitDescription
 - With `TextureUsage.MutableFormat`, the texture can be read and rendered in its format with or without sRGB, and in no other one.
 - The images of a swapchain are transferred by the swapchain only: a submission that lists one of them is refused.
 
-**Semaphores.** `ExportHandle` and `ImportHandle` share a semaphore. A sync file (`SyncFd`) is one signal of a binary semaphore: export it after the submission that signals it, and import it before the submission that waits for it, at each frame. The semaphore that imports it must be unsignaled, and not shared by an opaque handle. An opaque handle is the semaphore itself: share it once. The device then cannot see what the other side submits: before you use a binary semaphore whose signal depends on a value of a shared timeline, be sure that the other side has submitted the signal of this value.
+**Direct3D 11 frames.** Import a shared Direct3D 11 texture created with `D3D11_RESOURCE_MISC_SHARED_NTHANDLE` through `TextureImportDescription.FromD3D11Texture(ntHandle)` (legacy KMT handles are not supported). Hand over the texture in `TextureLayout.General` (or `ExternalTextureState.Discarded` on acquire) and synchronize either with a shared timeline fence (`ExternalSemaphoreHandleType.D3D11Fence` on `GraphicsSemaphore.ImportHandle`) or with a keyed mutex (`ExternalTextureTransfer.AcquireKeyed` and `ReleaseKeyed`, requiring `GraphicsFeatures.Win32KeyedMutex` and a Direct3D texture created with `D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX | D3D11_RESOURCE_MISC_SHARED_NTHANDLE`). On macOS, KosmicKrisp (`LunarG/KosmicKrisp` `adad2398`, `kk_image.c:449`) does not support importing `IOSurface` textures (its `VK_EXT_external_memory_metal` path imports heaps, not IOSurfaces), so lock the `IOSurface` on the CPU and upload its planes with `UpdateTexture`.
+
+```csharp
+// Import once, then close the NT handles
+using var frame = device.ImportTexture(nv12, TextureImportDescription.FromD3D11Texture(textureHandle));
+using var y = device.CreatePlaneView(frame, 0, slice);
+using var uv = device.CreatePlaneView(frame, 1, slice);
+
+// Handover with a keyed mutex (throws TimeoutException if the driver reports VK_TIMEOUT on submit)
+device.Submit(new SubmitDescription
+{
+    CommandBuffers = [commands],
+    AcquiredTextures = [ExternalTextureTransfer.AcquireKeyed(frame, key: 1, TimeSpan.FromMilliseconds(100))],
+    ReleasedTextures = [ExternalTextureTransfer.ReleaseKeyed(frame, key: 2)],
+});
+
+// Or handover with a shared Direct3D 11/12 timeline fence
+using var fence = device.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
+fence.ImportHandle(ExternalSemaphoreHandleType.D3D11Fence, fenceHandle);
+var d3dOwner = (device.Features & GraphicsFeatures.ForeignQueueFamily) != 0 ? ExternalTextureOwner.Foreign : ExternalTextureOwner.External;
+var d3dState = new ExternalTextureState(TextureLayout.General, d3dOwner);
+device.Submit(new SubmitDescription
+{
+    CommandBuffers = [commands],
+    WaitSemaphores = [new SemaphoreOperation(fence, producerValue)],
+    AcquiredTextures = [new ExternalTextureTransfer(frame, d3dState)],
+    ReleasedTextures = [new ExternalTextureTransfer(frame, d3dState)],
+    SignalSemaphores = [new SemaphoreOperation(fence, consumerValue)],
+});
+```
+
+**Semaphores.** `ExportHandle` and `ImportHandle` share a semaphore. A sync file (`SyncFd`) is one signal of a binary semaphore: export it after the submission that signals it, and import it before the submission that waits for it, at each frame. The semaphore that imports it must be unsignaled, and not shared by an opaque handle. An opaque handle (`OpaqueFd`, `OpaqueWin32`) or a Direct3D fence (`D3D11Fence`) is the semaphore itself: share it once. The device then cannot see what the other side submits: before you use a binary semaphore whose signal depends on a value of a shared timeline, be sure that the other side has submitted the signal of this value.
 
 **Handles.** What `ExportMemory` and `ExportHandle` return belongs to you: close it. What you give to `ImportTexture` and `ImportHandle` still belongs to you: the library duplicates what it keeps, so close it when you want.
 
