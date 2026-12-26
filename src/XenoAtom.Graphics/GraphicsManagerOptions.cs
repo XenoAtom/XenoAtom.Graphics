@@ -72,6 +72,9 @@ public struct GraphicsManagerOptions
     /// <summary>
     /// Enables also the synchronization validation of the Khronos layer. It is slower and is used only when <see cref="Debug"/> is <c>true</c>.
     /// </summary>
+    /// <remarks>
+    /// When the layer is too old for it, <see cref="DebugLog"/> receives one warning of the kind <see cref="DebugLogKind.Validation"/>.
+    /// </remarks>
     public bool SynchronizationValidation;
 
     /// <summary>
@@ -93,6 +96,11 @@ public struct GraphicsManagerOptions
     /// A test sets it, to have a system without the validation layer.
     /// </summary>
     internal bool IgnoresValidationLayer;
+
+    /// <summary>
+    /// A test sets it, to have a validation layer that is too old for <see cref="SynchronizationValidation"/>.
+    /// </summary>
+    internal bool IgnoresLayerSettings;
 
     private static void LogToConsole(DebugLogLevel level, DebugLogKind kind, string message)
         => Console.WriteLine($"[{level.ToText()}] {kind} - {message}");

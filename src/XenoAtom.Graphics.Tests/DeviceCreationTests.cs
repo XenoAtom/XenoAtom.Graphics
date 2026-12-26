@@ -182,6 +182,20 @@ public class DeviceCreationTests
     }
 
     [TestMethod]
+    [DataRow(true, true, 1)]
+    [DataRow(true, false, 0)]
+    [DataRow(false, true, 0)]
+    public void SynchronizationValidation_WithAnOldLayer_LogsOneWarning(bool isEnabled, bool isOld, int expected)
+    {
+        if (GraphicsManager.GetValidationLayerVersion() is null) Assert.Inconclusive("The validation layer is not installed.");
+        var log = new List<string>();
+        var options = new GraphicsManagerOptions(true) { DebugLog = (_, _, message) => log.Add(message), SynchronizationValidation = isEnabled, IgnoresLayerSettings = isOld };
+        using var manager = GraphicsManager.Create(options);
+        if (isEnabled && !isOld && !manager.EnabledInstanceExtensions.Contains("VK_EXT_layer_settings")) Assert.Inconclusive("The validation layer is too old.");
+        Assert.AreEqual(expected, log.FindAll(message => message.Contains("VK_LAYER_KHRONOS_validation is too old")).Count, string.Join('\n', log));
+    }
+
+    [TestMethod]
     public void Debug_WithTheValidationLayer_DoesNotLogThatItIsMissing()
     {
         if (GraphicsManager.GetValidationLayerVersion() is null) Assert.Inconclusive("The validation layer is not installed.");

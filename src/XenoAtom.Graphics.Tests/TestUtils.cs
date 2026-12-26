@@ -10,10 +10,10 @@ namespace XenoAtom.Graphics.Tests
     public static class TestUtils
     {
         /// <summary>
-        /// Checks whether a message is a warning about what is installed on this computer: a driver that does not work, or no validation layer.
+        /// Checks whether a message is a warning about what is installed on this computer: a driver that does not work, or a validation layer that is missing or too old.
         /// </summary>
         public static bool IsAboutInstallation(DebugLogLevel level, string message)
-            => level == DebugLogLevel.Warning && (message.Contains("in ICD") || message.Contains("VK_LAYER_KHRONOS_validation is not available"));
+            => level == DebugLogLevel.Warning && (message.Contains("in ICD") || message.Contains("VK_LAYER_KHRONOS_validation is not available") || message.Contains("VK_LAYER_KHRONOS_validation is too old"));
 
         public static GraphicsDevice CreateVulkanDevice(DebugLogDelegate log, Action<GraphicsObject> resourcesCreated)
         {

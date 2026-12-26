@@ -122,7 +122,7 @@ public sealed unsafe class GraphicsManager : GraphicsObject
             if (validationLayerVersion is not null)
             {
                 layers.Add(ValidationLayerName);
-                if (options.SynchronizationValidation && EnumerateInstanceExtensions(ValidationLayerName).Contains(LayerSettingsExtensionName))
+                if (options.SynchronizationValidation && !options.IgnoresLayerSettings && EnumerateInstanceExtensions(ValidationLayerName).Contains(LayerSettingsExtensionName))
                 {
                     enableSynchronizationValidation = true;
                     _enabledExtensions.Add(LayerSettingsExtensionName);
@@ -131,9 +131,16 @@ public sealed unsafe class GraphicsManager : GraphicsObject
         }
 
         // Otherwise, the application would think that its calls are checked
-        if (options.Debug && validationLayerVersion is null && (options.DebugLogLevel & DebugLogLevel.Warning) != 0 && (options.DebugLogKind & DebugLogKind.Validation) != 0)
+        if (options.Debug && (options.DebugLogLevel & DebugLogLevel.Warning) != 0 && (options.DebugLogKind & DebugLogKind.Validation) != 0)
         {
-            Log(DebugLogLevel.Warning, DebugLogKind.Validation, $"The layer {ValidationLayerName} is not available: nothing checks the calls to Vulkan.");
+            if (validationLayerVersion is null)
+            {
+                Log(DebugLogLevel.Warning, DebugLogKind.Validation, $"The layer {ValidationLayerName} is not available: nothing checks the calls to Vulkan.");
+            }
+            else if (options.SynchronizationValidation && !enableSynchronizationValidation)
+            {
+                Log(DebugLogLevel.Warning, DebugLogKind.Validation, $"The layer {ValidationLayerName} is too old to enable the synchronization validation.");
+            }
         }
 
         _thisHandle = GCHandle.Alloc(this, GCHandleType.Weak);
