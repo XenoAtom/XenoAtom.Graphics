@@ -157,6 +157,40 @@ public class DeviceCreationTests
     }
 
     [TestMethod]
+    [DataRow(true, DebugLogLevel.Warning | DebugLogLevel.Error, DebugLogKind.General | DebugLogKind.Validation, 1)]
+    [DataRow(true, DebugLogLevel.Warning, DebugLogKind.Validation, 1)]
+    [DataRow(true, DebugLogLevel.Error, DebugLogKind.All, 0)]
+    [DataRow(true, DebugLogLevel.Warning, DebugLogKind.General, 0)]
+    [DataRow(false, DebugLogLevel.Warning, DebugLogKind.Validation, 0)]
+    public void Debug_WithoutTheValidationLayer_LogsOneWarning(bool isDebug, DebugLogLevel levels, DebugLogKind kinds, int expected)
+    {
+        var count = 0;
+        var options = new GraphicsManagerOptions(isDebug, (level, kind, message) =>
+        {
+            if (level != DebugLogLevel.Warning || kind != DebugLogKind.Validation || !message.Contains("VK_LAYER_KHRONOS_validation is not available")) return;
+            count++;
+            throw new InvalidOperationException("The callback fails");
+        }, levels, kinds) { IgnoresValidationLayer = true };
+
+        // The application starts all the same
+        using (var manager = GraphicsManager.Create(options))
+        {
+            using var device = manager.GetBestAdapter().CreateDevice();
+            device.WaitForIdle();
+        }
+        Assert.AreEqual(expected, count);
+    }
+
+    [TestMethod]
+    public void Debug_WithTheValidationLayer_DoesNotLogThatItIsMissing()
+    {
+        if (GraphicsManager.GetValidationLayerVersion() is null) Assert.Inconclusive("The validation layer is not installed.");
+        var log = new StringBuilder();
+        GraphicsManager.Create(new GraphicsManagerOptions(true) { DebugLog = (_, _, message) => log.AppendLine(message) }).Dispose();
+        Assert.IsFalse(log.ToString().Contains("is not available"), log.ToString());
+    }
+
+    [TestMethod]
     public void Device_KeepsInstanceAliveAfterDisposeOfManager()
     {
         var manager = GraphicsManager.Create();
@@ -177,7 +211,7 @@ public class DeviceCreationTests
         {
             DebugLog = (level, kind, message) =>
             {
-                if (level == DebugLogLevel.Warning && message.Contains("in ICD")) return;
+                if (TestUtils.IsAboutInstallation(level, message)) return;
                 lock (messages) messages.AppendLine($"[{level}] {kind} - {message}");
             }
         });

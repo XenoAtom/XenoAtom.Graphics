@@ -106,7 +106,7 @@ public sealed unsafe class GraphicsManager : GraphicsObject
         }
 
         IsDebugEnabled = options.Debug && availableExtensions.Contains(DebugUtilsExtensionName);
-        var validationLayerVersion = IsDebugEnabled ? GetValidationLayerVersion() : null;
+        var validationLayerVersion = IsDebugEnabled && !options.IgnoresValidationLayer ? GetValidationLayerVersion() : null;
         _enabledExtensions.UnionWith(GetSurfaceMaintenanceExtensions(availableExtensions, validationLayerVersion));
 
         if (_enabledExtensions.Contains(PortabilityEnumerationExtensionName))
@@ -128,6 +128,12 @@ public sealed unsafe class GraphicsManager : GraphicsObject
                     _enabledExtensions.Add(LayerSettingsExtensionName);
                 }
             }
+        }
+
+        // Otherwise, the application would think that its calls are checked
+        if (options.Debug && validationLayerVersion is null && (options.DebugLogLevel & DebugLogLevel.Warning) != 0 && (options.DebugLogKind & DebugLogKind.Validation) != 0)
+        {
+            Log(DebugLogLevel.Warning, DebugLogKind.Validation, $"The layer {ValidationLayerName} is not available: nothing checks the calls to Vulkan.");
         }
 
         _thisHandle = GCHandle.Alloc(this, GCHandleType.Weak);
@@ -386,7 +392,7 @@ public sealed unsafe class GraphicsManager : GraphicsObject
     }
 
     // Null when the layer is not installed
-    private static VkVersion? GetValidationLayerVersion()
+    internal static VkVersion? GetValidationLayerVersion()
     {
         vkEnumerateInstanceLayerProperties(out var count)
             .VkCheck("Unable to enumerate the Vulkan layers.");
@@ -435,7 +441,7 @@ public sealed unsafe class GraphicsManager : GraphicsObject
             Debugger.Break();
         }
 #endif
-        if (GCHandle.FromIntPtr((nint)pUserData).Target is GraphicsManager { _debugLog: { } debugLog })
+        if (GCHandle.FromIntPtr((nint)pUserData).Target is GraphicsManager { _debugLog: not null } manager)
         {
             var level = DebugLogLevel.None;
             if ((severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT) != 0) level |= DebugLogLevel.Verbose;
@@ -454,16 +460,21 @@ public sealed unsafe class GraphicsManager : GraphicsObject
                 message = $"({pCallbackData->pObjects[0].objectType}) {message}";
             }
 
-            try
-            {
-                debugLog(level, kind, message);
-            }
-            catch
-            {
-                // An exception cannot go through the native code that called this method
-            }
+            manager.Log(level, kind, message);
         }
 
         return VK_FALSE;
+    }
+
+    private void Log(DebugLogLevel level, DebugLogKind kind, string message)
+    {
+        try
+        {
+            _debugLog?.Invoke(level, kind, message);
+        }
+        catch
+        {
+            // An exception cannot go through the native code that calls DebugCallback, and a message never stops the application
+        }
     }
 }

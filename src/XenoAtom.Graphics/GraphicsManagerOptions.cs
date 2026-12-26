@@ -46,13 +46,16 @@ public struct GraphicsManagerOptions
     /// <summary>
     /// Enables the debug names and labels, and the Khronos validation layer when it is installed.
     /// </summary>
+    /// <remarks>
+    /// Without this layer, nothing checks the calls to Vulkan: <see cref="DebugLog"/> receives one warning of the kind <see cref="DebugLogKind.Validation"/> that says so.
+    /// </remarks>
     public bool Debug;
 
     /// <summary>
     /// Receives the messages when <see cref="Debug"/> is <c>true</c>. The default writes to the console.
     /// </summary>
     /// <remarks>
-    /// It is called from any thread that uses the library, in the middle of a call to Vulkan: it must not use the library, nor wait for a thread that does. Its exceptions are ignored.
+    /// It is called from any thread that uses the library, most often in the middle of a call to Vulkan: it must not use the library, nor wait for a thread that does. Its exceptions are ignored.
     /// </remarks>
     public DebugLogDelegate DebugLog;
 
@@ -85,6 +88,11 @@ public struct GraphicsManagerOptions
     /// The names of the Vulkan instance extensions that must be enabled. The creation of the manager throws when one is not available.
     /// </summary>
     public string[] RequiredInstanceExtensions;
+
+    /// <summary>
+    /// A test sets it, to have a system without the validation layer.
+    /// </summary>
+    internal bool IgnoresValidationLayer;
 
     private static void LogToConsole(DebugLogLevel level, DebugLogKind kind, string message)
         => Console.WriteLine($"[{level.ToText()}] {kind} - {message}");

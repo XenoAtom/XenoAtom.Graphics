@@ -9,6 +9,12 @@ namespace XenoAtom.Graphics.Tests
 {
     public static class TestUtils
     {
+        /// <summary>
+        /// Checks whether a message is a warning about what is installed on this computer: a driver that does not work, or no validation layer.
+        /// </summary>
+        public static bool IsAboutInstallation(DebugLogLevel level, string message)
+            => level == DebugLogLevel.Warning && (message.Contains("in ICD") || message.Contains("VK_LAYER_KHRONOS_validation is not available"));
+
         public static GraphicsDevice CreateVulkanDevice(DebugLogDelegate log, Action<GraphicsObject> resourcesCreated)
         {
             var manager = GraphicsManager.Create(new GraphicsManagerOptions(true)
@@ -46,11 +52,7 @@ namespace XenoAtom.Graphics.Tests
 
         private void DebugLogImpl(DebugLogLevel debugLogLevel, DebugLogKind kind, string message)
         {
-            // Skip warning messages related to ICD during the tests
-            if (message.Contains("in ICD") && debugLogLevel == DebugLogLevel.Warning)
-            {
-                return;
-            }
+            if (TestUtils.IsAboutInstallation(debugLogLevel, message)) return;
 
             // Skip a false report of old validation layers, such as 1.4.309. For a copy between a buffer and an image, they count bufferRowLength * bufferImageHeight texels
             // from the start of the copy, which can go beyond the buffer, into the memory of the image. Vulkan accesses only the texels of the copy.

@@ -640,7 +640,7 @@ device.Submit(new SubmitDescription
 
 ## Debugging and measuring
 
-`new GraphicsManagerOptions(debug: true)` enables the names and the labels of the objects for tools such as RenderDoc, and the Khronos validation layer when it is installed ([Vulkan SDK](https://vulkan.lunarg.com/), or the package `vulkan-validationlayers` on Linux). The messages go to the console or to your callback. `SynchronizationValidation` checks the barriers too, and is slower.
+`new GraphicsManagerOptions(debug: true)` enables the names and the labels of the objects for tools such as RenderDoc, and the Khronos validation layer when it is installed ([Vulkan SDK](https://vulkan.lunarg.com/), or the package `vulkan-validationlayers` on Linux). The messages go to the console or to your callback. Without this layer, nothing checks the calls to Vulkan, and one warning of the kind `DebugLogKind.Validation` says so. `SynchronizationValidation` checks the barriers too, and is slower.
 
 ```csharp
 var options = new GraphicsManagerOptions(debug: true) { SynchronizationValidation = true };

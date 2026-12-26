@@ -247,7 +247,7 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
         var messages = new List<string>();
         using var device = TestUtils.CreateVulkanDevice((level, _, message) =>
         {
-            if (level != DebugLogLevel.Warning || !message.Contains("in ICD")) lock (messages) messages.Add(message);
+            if (!TestUtils.IsAboutInstallation(level, message)) lock (messages) messages.Add(message);
         }, _ => { });
         using var manager = device.Adapter.Manager;
         device.UsesPresentFences &= usesPresentFences;

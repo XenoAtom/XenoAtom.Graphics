@@ -337,7 +337,7 @@ public class LifetimeTests : GraphicsDeviceTestBase
         {
             DebugLog = (level, kind, message) =>
             {
-                if (level == DebugLogLevel.Warning && message.Contains("in ICD")) return;
+                if (TestUtils.IsAboutInstallation(level, message)) return;
                 lock (log) log.AppendLine(message);
             }
         });
