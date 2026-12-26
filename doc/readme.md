@@ -151,6 +151,8 @@ Without `PartiallyBoundArrays`, fill the empty places with any texture. When the
 
 The library does not know which textures a shader reads: each one of the array counts as read by each draw or dispatch. So the barriers are right for all of them, and a texture of the array cannot be a target of the current framebuffer, even when the shader does not read it: leave its place empty during this pass. The cost for the CPU grows with the array, so do not make it larger than needed.
 
+**Planar video textures.** `PixelFormat.NV12` and `PixelFormat.P010` store 4:2:0 video frames in two planes: a full-size luma plane (plane 0) and a half-size interleaved chroma plane (plane 1). They require a 2D sampled texture with even dimensions, a single mip level and a single sample. Shaders cannot read a planar texture as a whole: create a view for each plane with `GraphicsDevice.CreatePlaneView(texture, plane, arrayLayer)`. Plane 0 is read as `R8_UNorm` (NV12) or `R16_UNorm` (P010), and plane 1 as `R8_G8_UNorm` or `R16_G16_UNorm` with the 10-bit values kept in the high bits. External planar textures are acquired and released as a whole image; `Texture.PlaneCount` still counts DMA-BUF memory planes.
+
 **Threads.** Call `GetSwapchainFormats` on the window thread. Other members of the manager, adapters and device can be called from any thread, except disposal of the device and manager. One thread at a time can use a command buffer or a swapchain.
 
 ## Commands and submissions
@@ -678,7 +680,7 @@ using var manager = GraphicsManager.Create(options);
 ## Limits
 
 - There is one queue, which does the graphics, the compute, the copies and the presentation.
-- There is no conversion of YCbCr images: a format such as NV12 cannot be imported.
+- There is no hardware YCbCr sampler conversion: read `PixelFormat.NV12` and `PixelFormat.P010` planes separately through `GraphicsDevice.CreatePlaneView` and convert to RGB in the shader.
 - A dma-buf has one file descriptor for all its planes.
 - Vulkan says when a present is finished only with `VK_EXT_swapchain_maintenance1` or `VK_KHR_swapchain_maintenance1`. Without them, the library destroys the old images of a window when the queue has completed the work submitted until their replacement. This is the usual way, but Vulkan does not guarantee that it is enough.
 - There is no tessellation and no ASTC compression.

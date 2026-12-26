@@ -39,6 +39,31 @@ internal sealed unsafe partial class CommandRecording
 
         UseImage(destination, mipLevel, arrayLayer, 1, ResourceAccess.CopyDestination);
         FlushBarriers();
+        if (FormatHelpers.IsPlanarFormat(destination.Format))
+        {
+            var plane0Bytes = checked(width * height * FormatSizeHelpers.GetSizeInBytes(FormatHelpers.GetPlaneFormat(destination.Format, 0)));
+            var regions = stackalloc VkBufferImageCopy[2];
+            regions[0] = new VkBufferImageCopy
+            {
+                bufferOffset = uploadOffset,
+                bufferRowLength = width,
+                bufferImageHeight = height,
+                imageSubresource = new VkImageSubresourceLayers { aspectMask = VK_IMAGE_ASPECT_PLANE_0_BIT, mipLevel = mipLevel, baseArrayLayer = arrayLayer, layerCount = 1 },
+                imageOffset = new VkOffset3D((int)x, (int)y, 0),
+                imageExtent = new VkExtent3D(width, height, 1)
+            };
+            regions[1] = new VkBufferImageCopy
+            {
+                bufferOffset = uploadOffset + plane0Bytes,
+                bufferRowLength = width / 2,
+                bufferImageHeight = height / 2,
+                imageSubresource = new VkImageSubresourceLayers { aspectMask = VK_IMAGE_ASPECT_PLANE_1_BIT, mipLevel = mipLevel, baseArrayLayer = arrayLayer, layerCount = 1 },
+                imageOffset = new VkOffset3D((int)(x / 2), (int)(y / 2), 0),
+                imageExtent = new VkExtent3D(width / 2, height / 2, 1)
+            };
+            vkCmdCopyBufferToImage(CommandBuffer, uploadBuffer, destination.VkImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 2, regions);
+            return;
+        }
         var region = GetBufferImageCopy(destination, uploadOffset, width, height, x, y, z, mipLevel, arrayLayer, width, height, depth);
         vkCmdCopyBufferToImage(CommandBuffer, uploadBuffer, destination.VkImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
     }
@@ -78,6 +103,29 @@ internal sealed unsafe partial class CommandRecording
                 UseImage(destination, dstMipLevel, dstBaseArrayLayer, layerCount, dstAccess);
             }
             FlushBarriers();
+
+            if (FormatHelpers.IsPlanarFormat(source.Format))
+            {
+                var planarRegions = stackalloc VkImageCopy[2];
+                planarRegions[0] = new VkImageCopy
+                {
+                    srcSubresource = new VkImageSubresourceLayers { aspectMask = VK_IMAGE_ASPECT_PLANE_0_BIT, mipLevel = srcMipLevel, baseArrayLayer = srcBaseArrayLayer, layerCount = layerCount },
+                    srcOffset = new VkOffset3D((int)srcX, (int)srcY, 0),
+                    dstSubresource = new VkImageSubresourceLayers { aspectMask = VK_IMAGE_ASPECT_PLANE_0_BIT, mipLevel = dstMipLevel, baseArrayLayer = dstBaseArrayLayer, layerCount = layerCount },
+                    dstOffset = new VkOffset3D((int)dstX, (int)dstY, 0),
+                    extent = new VkExtent3D(width, height, 1)
+                };
+                planarRegions[1] = new VkImageCopy
+                {
+                    srcSubresource = new VkImageSubresourceLayers { aspectMask = VK_IMAGE_ASPECT_PLANE_1_BIT, mipLevel = srcMipLevel, baseArrayLayer = srcBaseArrayLayer, layerCount = layerCount },
+                    srcOffset = new VkOffset3D((int)(srcX / 2), (int)(srcY / 2), 0),
+                    dstSubresource = new VkImageSubresourceLayers { aspectMask = VK_IMAGE_ASPECT_PLANE_1_BIT, mipLevel = dstMipLevel, baseArrayLayer = dstBaseArrayLayer, layerCount = layerCount },
+                    dstOffset = new VkOffset3D((int)(dstX / 2), (int)(dstY / 2), 0),
+                    extent = new VkExtent3D(width / 2, height / 2, 1)
+                };
+                vkCmdCopyImage(CommandBuffer, source.VkImage, srcAccess.Layout, destination.VkImage, dstAccess.Layout, 2, planarRegions);
+                return;
+            }
 
             var region = new VkImageCopy
             {

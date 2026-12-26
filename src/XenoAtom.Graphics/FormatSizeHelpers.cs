@@ -6,12 +6,12 @@
     public static class FormatSizeHelpers
     {
         /// <summary>
-        /// Gets the size of a pixel of a format that is not compressed. With a stencil, it is the size of the depth and of the stencil,
+        /// Gets the size of a pixel of a format that is neither compressed nor multi-planar. With a stencil, it is the size of the depth and of the stencil,
         /// but the copies and the updates have only the depth: see <see cref="PixelFormat.D32_Float_S8_UInt"/>.
         /// </summary>
-        /// <param name="format">An uncompressed pixel format</param>
-        /// <returns>The number of bytes required to store a single pixel in the given format</returns>
-        /// <exception cref="GraphicsException">The format is compressed: its pixels have no size, only its blocks do.</exception>
+        /// <param name="format">An uncompressed, single-plane pixel format.</param>
+        /// <returns>The number of bytes required to store a single pixel in the given format.</returns>
+        /// <exception cref="GraphicsException">The format is compressed or multi-planar: its pixels have no single byte size.</exception>
         public static uint GetSizeInBytes(PixelFormat format)
         {
             switch (format)
@@ -73,6 +73,10 @@
                 case PixelFormat.R32_G32_B32_A32_UInt:
                 case PixelFormat.R32_G32_B32_A32_SInt:
                     return 16;
+
+                case PixelFormat.NV12:
+                case PixelFormat.P010:
+                    throw new GraphicsException($"The multi-planar format {format} has no single pixel size.");
 
                 default: throw Illegal.Value<PixelFormat>();
             }

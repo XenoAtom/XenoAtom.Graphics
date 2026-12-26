@@ -70,11 +70,39 @@ public sealed unsafe partial class GraphicsAdapter
         properties = default;
         limits = default;
         if (VkFormats.VdToVkTextureUsage(description.Usage, isExternal: true) == 0) return false;
+        if (GraphicsDevice.GetUsageError(description.Format, description.Kind, description.Usage) is not null) return false;
         if ((SupportedFeatures & GetRequiredFeature(handleType)) == 0) return false;
         if (drmFormatModifier is not null && (SupportedFeatures & GraphicsFeatures.DrmFormatModifier) == 0) return false;
 
+        var isPlanar = FormatHelpers.IsPlanarFormat(description.Format);
+        if (isPlanar && handleType == ExternalMemoryHandleType.DmaBuf && drmFormatModifier is null) return false;
+
+        var tiling = GetTiling(handleType, drmFormatModifier);
+        if (isPlanar)
+        {
+            var plane0 = FormatHelpers.GetPlaneFormat(description.Format, 0);
+            var plane1 = FormatHelpers.GetPlaneFormat(description.Format, 1);
+            if (tiling == VK_IMAGE_TILING_OPTIMAL)
+            {
+                vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice, VkFormats.VdToVkPixelFormat(plane0), out var plane0Props);
+                vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice, VkFormats.VdToVkPixelFormat(plane1), out var plane1Props);
+                if ((plane0Props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) == 0
+                    || (plane1Props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) == 0)
+                {
+                    return false;
+                }
+            }
+            else if (tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT && drmFormatModifier is { } modifier)
+            {
+                if (!SupportsDrmModifierSampled(plane0, modifier) || !SupportsDrmModifierSampled(plane1, modifier))
+                {
+                    return false;
+                }
+            }
+        }
+
         var isMutable = (description.Usage & TextureUsage.MutableFormat) != 0;
-        if (isMutable)
+        if (isMutable && !isPlanar)
         {
             // The views read or render the texture in this format
             if (FormatHelpers.GetSrgbCounterpart(description.Format) is not { } viewFormat) return false;
@@ -86,7 +114,7 @@ public sealed unsafe partial class GraphicsAdapter
         var formatList = VkFormats.GetViewFormatList(description.Format, viewFormats);
         var modifierInfo = new VkPhysicalDeviceImageDrmFormatModifierInfoEXT { drmFormatModifier = drmFormatModifier.GetValueOrDefault(), sharingMode = VK_SHARING_MODE_EXCLUSIVE };
         var externalInfo = new VkPhysicalDeviceExternalImageFormatInfo { handleType = ToVulkan(handleType), pNext = drmFormatModifier is null ? null : &modifierInfo };
-        if (isMutable)
+        if (isMutable || isPlanar)
         {
             formatList.pNext = externalInfo.pNext;
             externalInfo.pNext = &formatList;
@@ -96,9 +124,9 @@ public sealed unsafe partial class GraphicsAdapter
             pNext = &externalInfo,
             format = VkFormats.VdToVkPixelFormat(description.Format, (description.Usage & TextureUsage.DepthStencil) != 0),
             type = VkFormats.VdToVkTextureType(description.Kind),
-            tiling = GetTiling(handleType, drmFormatModifier),
+            tiling = tiling,
             usage = VkFormats.VdToVkTextureUsage(description.Usage, isExternal: true),
-            flags = Texture.GetCreateFlags(description.Usage & TextureUsage.MutableFormat)
+            flags = Texture.GetCreateFlags(description.Format, description.Usage & TextureUsage.MutableFormat)
         };
         var externalProperties = new VkExternalImageFormatProperties();
         var imageProperties = new VkImageFormatProperties2 { pNext = &externalProperties };
@@ -169,6 +197,15 @@ public sealed unsafe partial class GraphicsAdapter
         ExternalSemaphoreHandleType.SyncFd => VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
         _ => VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT
     };
+
+    private bool SupportsDrmModifierSampled(PixelFormat format, ulong modifier)
+    {
+        foreach (var properties in GetDrmFormatModifiers(format))
+        {
+            if (properties.Modifier == modifier) return (properties.Usage & TextureUsage.Sampled) != 0;
+        }
+        return false;
+    }
 
     private static TextureUsage ToUsage(VkFormatFeatureFlags features)
     {

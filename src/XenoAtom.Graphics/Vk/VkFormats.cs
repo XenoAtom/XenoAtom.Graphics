@@ -300,15 +300,23 @@ namespace XenoAtom.Graphics.Vk
         }
 
         /// <summary>
-        /// Describes the formats of the views of an image shared with the outside: the one of the image, with and without sRGB.
+        /// Describes the formats of the views of a mutable image: the plane view formats for a multi-planar image, or the image format with and without sRGB otherwise.
         /// </summary>
         /// <param name="format">The format of the image.</param>
-        /// <param name="formats">Receives two formats. It must live as long as the result.</param>
+        /// <param name="formats">Receives up to two formats. It must live as long as the result.</param>
         internal static unsafe VkImageFormatListCreateInfo GetViewFormatList(PixelFormat format, VkFormat* formats)
         {
             var count = 0u;
-            formats[count++] = VdToVkPixelFormat(format);
-            if (FormatHelpers.GetSrgbCounterpart(format) is { } counterpart) formats[count++] = VdToVkPixelFormat(counterpart);
+            if (FormatHelpers.IsPlanarFormat(format))
+            {
+                formats[count++] = VdToVkPixelFormat(FormatHelpers.GetPlaneFormat(format, 0));
+                formats[count++] = VdToVkPixelFormat(FormatHelpers.GetPlaneFormat(format, 1));
+            }
+            else
+            {
+                formats[count++] = VdToVkPixelFormat(format);
+                if (FormatHelpers.GetSrgbCounterpart(format) is { } counterpart) formats[count++] = VdToVkPixelFormat(counterpart);
+            }
             return new VkImageFormatListCreateInfo { viewFormatCount = count, pViewFormats = formats };
         }
 

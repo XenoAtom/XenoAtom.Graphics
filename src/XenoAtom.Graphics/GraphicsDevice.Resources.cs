@@ -52,6 +52,18 @@ public sealed unsafe partial class GraphicsDevice
         }
         if (description.ShaderSet.VertexLayouts is null || description.ShaderSet.Shaders is null) throw new ArgumentException("The shaders and the vertex layouts cannot be null.", nameof(description));
 
+        if (description.Outputs.DepthAttachment is { } depthAttachment && FormatHelpers.IsPlanarFormat(depthAttachment.Format))
+        {
+            throw new GraphicsException($"A graphics pipeline depth attachment cannot have the multi-planar format {depthAttachment.Format}.");
+        }
+        foreach (var colorAttachment in description.Outputs.ColorAttachments)
+        {
+            if (FormatHelpers.IsPlanarFormat(colorAttachment.Format))
+            {
+                throw new GraphicsException($"A graphics pipeline color attachment cannot have the multi-planar format {colorAttachment.Format}.");
+            }
+        }
+
         // Without color targets, the pipeline has no blend attachment, whatever the description has
         var blendAttachments = description.BlendState.AttachmentStates ?? [];
         if (description.Outputs.ColorAttachments.Length != 0 && blendAttachments.Length != description.Outputs.ColorAttachments.Length)
@@ -296,6 +308,15 @@ public sealed unsafe partial class GraphicsDevice
         {
             throw new GraphicsException("A texture with several samples must be a 2D one with a single mip level, and cannot be a cubemap, a storage texture or a staging one.");
         }
+        if (FormatHelpers.IsPlanarFormat(description.Format))
+        {
+            if (description.MipLevels != 1) throw new GraphicsException($"The planar format {description.Format} must have a single mip level.");
+            if (description.SampleCount != TextureSampleCount.Count1) throw new GraphicsException($"The planar format {description.Format} must have a single sample.");
+            if ((description.Width & 1) != 0 || (description.Height & 1) != 0)
+            {
+                throw new GraphicsException($"The planar format {description.Format} requires an even width and height, not {description.Width}x{description.Height}.");
+            }
+        }
         if (isStaging) return;
 
         ref readonly var limits = ref Adapter.VkLimits;
@@ -304,7 +325,7 @@ public sealed unsafe partial class GraphicsDevice
             throw new GraphicsException($"A target cannot be larger than {limits.maxFramebufferWidth}x{limits.maxFramebufferHeight}.");
         }
 
-        // All the formats of the adapter have at least these limits. Above them, and for several samples, it depends on the format and the usage.
+        // All the formats of the adapter have at least these limits. Above them, for several samples, and for planar formats, it depends on the format and the usage.
         var maxSize = description.Kind switch
         {
             TextureKind.Texture1D => limits.maxImageDimension1D,
@@ -312,7 +333,7 @@ public sealed unsafe partial class GraphicsDevice
             _ => limits.maxImageDimension3D
         };
         var layers = (ulong)description.ArrayLayers * (isCubemap ? 6u : 1u);
-        if (size <= maxSize && layers <= limits.maxImageArrayLayers && description.SampleCount == TextureSampleCount.Count1) return;
+        if (size <= maxSize && layers <= limits.maxImageArrayLayers && description.SampleCount == TextureSampleCount.Count1 && (isExternal || !FormatHelpers.IsPlanarFormat(description.Format))) return;
 
         if (!TryGetTextureLimits(description.Format, description.Kind, description.Usage, isExternal, out var formatLimits))
         {
@@ -331,8 +352,42 @@ public sealed unsafe partial class GraphicsDevice
     {
         // As the constructor of Texture creates the image
         var vkFormat = VkFormats.VdToVkPixelFormat(format, (usage & TextureUsage.DepthStencil) != 0);
-        var result = vkGetPhysicalDeviceImageFormatProperties(Adapter.VkPhysicalDevice, vkFormat, VkFormats.VdToVkTextureType(kind), VK_IMAGE_TILING_OPTIMAL,
-            VkFormats.VdToVkTextureUsage(usage, isExternal), Texture.GetCreateFlags(usage), out properties);
+        var vkType = VkFormats.VdToVkTextureType(kind);
+        var vkUsage = VkFormats.VdToVkTextureUsage(usage, isExternal);
+        var flags = Texture.GetCreateFlags(format, usage);
+
+        VkResult result;
+        if (FormatHelpers.IsPlanarFormat(format))
+        {
+            var plane0 = VkFormats.VdToVkPixelFormat(FormatHelpers.GetPlaneFormat(format, 0));
+            var plane1 = VkFormats.VdToVkPixelFormat(FormatHelpers.GetPlaneFormat(format, 1));
+            if ((GetFormatFeatures(plane0) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) == 0
+                || (GetFormatFeatures(plane1) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) == 0)
+            {
+                properties = default;
+                return false;
+            }
+
+            var viewFormats = stackalloc VkFormat[2];
+            var formatList = VkFormats.GetViewFormatList(format, viewFormats);
+            var info = new VkPhysicalDeviceImageFormatInfo2
+            {
+                pNext = &formatList,
+                format = vkFormat,
+                type = vkType,
+                tiling = VK_IMAGE_TILING_OPTIMAL,
+                usage = vkUsage,
+                flags = flags
+            };
+            var props2 = new VkImageFormatProperties2();
+            result = vkGetPhysicalDeviceImageFormatProperties2(Adapter.VkPhysicalDevice, &info, &props2);
+            properties = props2.imageFormatProperties;
+        }
+        else
+        {
+            result = vkGetPhysicalDeviceImageFormatProperties(Adapter.VkPhysicalDevice, vkFormat, vkType, VK_IMAGE_TILING_OPTIMAL, vkUsage, flags, out properties);
+        }
+
         if (result == VK_ERROR_FORMAT_NOT_SUPPORTED) return false;
         result.VkCheck("Unable to get the properties of a pixel format.");
 
@@ -344,12 +399,32 @@ public sealed unsafe partial class GraphicsDevice
         }
         if ((usage & TextureUsage.Cubemap) != 0) properties.maxArrayLayers /= 6;
         if ((usage & TextureUsage.Storage) != 0) properties.sampleCounts = VK_SAMPLE_COUNT_1_BIT;
+        if (FormatHelpers.IsPlanarFormat(format))
+        {
+            properties.maxMipLevels = 1;
+            properties.sampleCounts = VK_SAMPLE_COUNT_1_BIT;
+        }
         return true;
     }
 
     // Gets why a texture cannot have this format, kind and usage together, whatever its size is. Null when it can, if the adapter supports it.
-    private static string? GetUsageError(PixelFormat format, TextureKind kind, TextureUsage usage)
+    internal static string? GetUsageError(PixelFormat format, TextureKind kind, TextureUsage usage)
     {
+        if (FormatHelpers.IsPlanarFormat(format))
+        {
+            const TextureUsage AllowedPlanar = TextureUsage.Sampled | TextureUsage.MutableFormat | TextureUsage.TransferSource | TextureUsage.TransferDestination;
+            if (kind != TextureKind.Texture2D) return $"The planar format {format} requires {nameof(TextureKind)}.{nameof(TextureKind.Texture2D)}.";
+            if ((usage & ~AllowedPlanar) != 0)
+            {
+                return $"The planar format {format} cannot be used with {nameof(TextureUsage)}.{usage & ~AllowedPlanar}.";
+            }
+            if ((usage & TextureUsage.Sampled) == 0)
+            {
+                return $"The planar format {format} requires {nameof(TextureUsage)}.{nameof(TextureUsage.Sampled)}.";
+            }
+            return null;
+        }
+
         const TextureUsage NotDepth = TextureUsage.RenderTarget | TextureUsage.Storage | TextureUsage.GenerateMipmaps;
 
         // It is a buffer: it can have all the formats, the ones with a stencil included
@@ -429,11 +504,62 @@ public sealed unsafe partial class GraphicsDevice
     }
 
     /// <summary>
+    /// Creates a read-only view of one plane of the first array layer of a multi-planar texture (<see cref="PixelFormat.NV12"/> or <see cref="PixelFormat.P010"/>).
+    /// </summary>
+    /// <param name="target">The multi-planar texture.</param>
+    /// <param name="plane">The plane index: 0 for luma (Y), 1 for interleaved chroma (UV).</param>
+    /// <returns>A new view, to be disposed by the caller. It owns its native <c>VkImageView</c> and keeps <paramref name="target"/> alive.</returns>
+    /// <inheritdoc cref="CreatePlaneView(Texture, int, uint)" path="/remarks" />
+    /// <inheritdoc cref="CreatePlaneView(Texture, int, uint)" path="/exception" />
+    public TextureView CreatePlaneView(Texture target, int plane) => CreatePlaneView(target, plane, 0);
+
+    /// <summary>
+    /// Creates a read-only view of one plane and array layer of a multi-planar texture (<see cref="PixelFormat.NV12"/> or <see cref="PixelFormat.P010"/>).
+    /// </summary>
+    /// <param name="target">The multi-planar texture.</param>
+    /// <param name="plane">The plane index: 0 for luma (Y), 1 for interleaved chroma (UV).</param>
+    /// <param name="arrayLayer">The array layer (slice) to view.</param>
+    /// <returns>A new view, to be disposed by the caller. It owns its native <c>VkImageView</c> and keeps <paramref name="target"/> alive.</returns>
+    /// <remarks>
+    /// <para>Can be called from any thread.</para>
+    /// <para>For <see cref="PixelFormat.NV12"/>, plane 0 has format <see cref="PixelFormat.R8_UNorm"/> and plane 1 has format <see cref="PixelFormat.R8_G8_UNorm"/> at half width and height.
+    /// For <see cref="PixelFormat.P010"/>, plane 0 has format <see cref="PixelFormat.R16_UNorm"/> and plane 1 has format <see cref="PixelFormat.R16_G16_UNorm"/> at half width and height,
+    /// keeping the 10-bit values in the most significant bits intact.</para>
+    /// <para>A wrapped native image (<see cref="WrapTexture"/>) must have been created with <c>VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT</c>, and if it also specified a non-empty
+    /// <c>VkImageFormatListCreateInfo</c>, that list must include the plane view formats (<c>VK_FORMAT_R8_UNORM</c> and <c>VK_FORMAT_R8G8_UNORM</c> for <see cref="PixelFormat.NV12"/>;
+    /// <c>VK_FORMAT_R16_UNORM</c> and <c>VK_FORMAT_R16G16_UNORM</c> for <see cref="PixelFormat.P010"/>).</para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="target"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="plane"/> or <paramref name="arrayLayer"/> is out of range.</exception>
+    /// <exception cref="GraphicsException">The texture is not multi-planar, is not sampled, belongs to another device, or the driver failed.</exception>
+    /// <exception cref="ObjectDisposedException">The device or <paramref name="target"/> is disposed.</exception>
+    public TextureView CreatePlaneView(Texture target, int plane, uint arrayLayer)
+    {
+        ThrowIfCannotUse(target);
+        if (!FormatHelpers.IsPlanarFormat(target.Format))
+        {
+            throw new GraphicsException($"The texture format {target.Format} is not a multi-planar format.");
+        }
+        if ((target.Usage & TextureUsage.Sampled) == 0)
+        {
+            throw new GraphicsException($"A plane view requires a texture with {nameof(TextureUsage)}.{nameof(TextureUsage.Sampled)}.");
+        }
+        ArgumentOutOfRangeException.ThrowIfNegative(plane);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(plane, FormatHelpers.GetPlaneCount(target.Format));
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(arrayLayer, target.ArrayLayers);
+        return OnCreated(new TextureView(this, target, plane, arrayLayer));
+    }
+
+    /// <summary>
     /// Checks a view, the one of a whole texture included.
     /// </summary>
     internal void ThrowIfInvalid(in TextureViewDescription description)
     {
         var target = description.Target;
+        if (FormatHelpers.IsPlanarFormat(target.Format))
+        {
+            throw new GraphicsException($"The planar format {target.Format} cannot be viewed as a whole: use {nameof(CreatePlaneView)}.");
+        }
         if (description.MipLevels == 0 || description.ArrayLayers == 0
             || (ulong)description.BaseMipLevel + description.MipLevels > target.MipLevels
             || (ulong)description.BaseArrayLayer + description.ArrayLayers > target.ArrayLayers)

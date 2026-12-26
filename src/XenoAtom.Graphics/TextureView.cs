@@ -46,6 +46,52 @@ public sealed unsafe class TextureView : GraphicsDeviceObject
         }
     }
 
+    internal TextureView(GraphicsDevice device, Texture target, int plane, uint arrayLayer) : base(device)
+    {
+        Target = target;
+        BaseMipLevel = 0;
+        MipLevels = 1;
+        BaseArrayLayer = arrayLayer;
+        ArrayLayers = 1;
+        Format = FormatHelpers.GetPlaneFormat(target.Format, plane);
+        Swizzle = default;
+        try
+        {
+            Target.AddReference();
+            _hasTarget = true;
+            VkUsage = VK_IMAGE_USAGE_SAMPLED_BIT;
+            VkImageView = CreateNativePlaneView(Target, plane, arrayLayer, Format);
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
+
+    private static VkImageView CreateNativePlaneView(Texture texture, int plane, uint arrayLayer, PixelFormat planeFormat)
+    {
+        var usage = new VkImageViewUsageCreateInfo { usage = VK_IMAGE_USAGE_SAMPLED_BIT };
+        var info = new VkImageViewCreateInfo
+        {
+            pNext = &usage,
+            image = texture.VkImage,
+            format = VkFormats.VdToVkPixelFormat(planeFormat),
+            viewType = VK_IMAGE_VIEW_TYPE_2D,
+            components = default,
+            subresourceRange = new VkImageSubresourceRange
+            {
+                aspectMask = plane == 0 ? VK_IMAGE_ASPECT_PLANE_0_BIT : VK_IMAGE_ASPECT_PLANE_1_BIT,
+                baseMipLevel = 0,
+                levelCount = 1,
+                baseArrayLayer = arrayLayer,
+                layerCount = 1
+            }
+        };
+        vkCreateImageView(texture.Device.VkDevice, info, null, out var view).VkCheck("Unable to create a plane view of a texture.");
+        return view;
+    }
+
     /// <summary>
     /// Gets the texture seen through this view.
     /// </summary>

@@ -446,7 +446,10 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
     public void ClearTexture(Texture texture)
     {
         EnsureCanUse(texture);
-        if (!texture.IsStaging && FormatHelpers.IsCompressedFormat(texture.Format)) throw new GraphicsException("A texture with a compressed format cannot be cleared.");
+        if (!texture.IsStaging && (FormatHelpers.IsCompressedFormat(texture.Format) || FormatHelpers.IsPlanarFormat(texture.Format)))
+        {
+            throw new GraphicsException($"A texture with the format {texture.Format} cannot be cleared.");
+        }
         EnsureTransfer(texture, TextureUsage.TransferDestination);
         LeavePass(texture);
         _recording!.ClearTexture(texture);
@@ -907,6 +910,18 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
         if ((ulong)baseArrayLayer + layerCount > texture.ActualArrayLayers) throw new GraphicsException($"An invalid range of array layers was given for the {name} Texture.");
 
         Util.GetMipDimensions(texture, mipLevel, out var mipWidth, out var mipHeight, out var mipDepth);
+        if (FormatHelpers.IsPlanarFormat(texture.Format))
+        {
+            if ((ulong)x + width > mipWidth || (ulong)y + height > mipHeight || (ulong)z + depth > mipDepth)
+            {
+                throw new GraphicsException($"The given copy region is not valid for the {name} Texture.");
+            }
+            if ((x & 1) != 0 || (y & 1) != 0 || (width & 1) != 0 || (height & 1) != 0)
+            {
+                throw new GraphicsException($"The copy region of the planar {name} Texture must have an even offset and size.");
+            }
+            return;
+        }
         var blockSize = FormatHelpers.GetBlockSize(texture.Format);
         if ((ulong)x + width > Util.AlignUp(mipWidth, blockSize) || (ulong)y + height > Util.AlignUp(mipHeight, blockSize) || (ulong)z + depth > mipDepth)
         {
@@ -931,6 +946,15 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
             throw new GraphicsException("A 1D Texture cannot be copied to a 2D or 3D one, nor the opposite: copy it to a staging one first.");
         }
 
+        if (FormatHelpers.IsPlanarFormat(source.Format) || FormatHelpers.IsPlanarFormat(destination.Format))
+        {
+            if (source.Format != destination.Format)
+            {
+                throw new GraphicsException($"A Texture with the format {source.Format} cannot be copied to one with the format {destination.Format}.");
+            }
+            return;
+        }
+
         var areDepths = ((source.Usage | destination.Usage) & TextureUsage.DepthStencil) != 0 && !source.IsStaging && !destination.IsStaging;
         if (FormatHelpers.GetBlockSize(source.Format) != FormatHelpers.GetBlockSize(destination.Format)
             || FormatHelpers.GetTexelBlockSizeInBytes(source.Format) != FormatHelpers.GetTexelBlockSizeInBytes(destination.Format)
@@ -953,6 +977,7 @@ public sealed partial class CommandBuffer : GraphicsDeviceObject
 
     private static void ValidateCopyBlocks(Texture texture, string name, uint x, uint y, uint mipLevel, uint width, uint height)
     {
+        if (FormatHelpers.IsPlanarFormat(texture.Format)) return;
         Util.GetMipDimensions(texture, mipLevel, out var mipWidth, out var mipHeight, out _);
         var blockSize = FormatHelpers.GetBlockSize(texture.Format);
         if ((width % blockSize != 0 && x + width < mipWidth) || (height % blockSize != 0 && y + height < mipHeight))

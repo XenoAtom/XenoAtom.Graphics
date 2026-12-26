@@ -213,7 +213,7 @@ public class DescriptionTests : GraphicsDeviceTestBase
                 if ((usage & TextureUsage.GenerateMipmaps) != 0 && !GD.CanBlit(VkFormats.VdToVkPixelFormat(format))) Assert.IsFalse(isSupported, $"{format}");
                 if (!isSupported) continue;
                 Assert.IsGreaterThanOrEqualTo(16u, properties.MaxWidth, $"{format} {usage}");
-                using var texture = GD.CreateTexture(TextureDescription.Texture2D(16, 16, 2, 1, format, usage));
+                using var texture = GD.CreateTexture(TextureDescription.Texture2D(16, 16, Math.Min(2u, properties.MaxMipLevels), 1, format, usage));
                 if ((usage & TextureUsage.GenerateMipmaps) == 0) continue;
                 using var cb = GD.CreateCommandBuffer();
                 cb.Begin();

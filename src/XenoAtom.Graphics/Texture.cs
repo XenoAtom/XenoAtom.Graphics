@@ -58,9 +58,12 @@ public sealed unsafe partial class Texture : GraphicsDeviceObject, IMappableReso
                 return;
             }
 
+            var viewFormats = stackalloc VkFormat[2];
+            var formatList = VkFormats.GetViewFormatList(Format, viewFormats);
             var info = new VkImageCreateInfo
             {
-                flags = GetCreateFlags(Usage),
+                pNext = FormatHelpers.IsPlanarFormat(Format) ? &formatList : null,
+                flags = GetCreateFlags(Format, Usage),
                 mipLevels = MipLevels,
                 arrayLayers = ActualArrayLayers,
                 imageType = VkFormats.VdToVkTextureType(Kind),
@@ -151,8 +154,9 @@ public sealed unsafe partial class Texture : GraphicsDeviceObject, IMappableReso
     /// </summary>
     public TextureSampleCount SampleCount { get; }
 
-    internal static VkImageCreateFlags GetCreateFlags(TextureUsage usage)
-        => ((usage & TextureUsage.MutableFormat) != 0 ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : default) | ((usage & TextureUsage.Cubemap) != 0 ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : default);
+    internal static VkImageCreateFlags GetCreateFlags(PixelFormat format, TextureUsage usage)
+        => ((usage & TextureUsage.MutableFormat) != 0 || FormatHelpers.IsPlanarFormat(format) ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : default)
+           | ((usage & TextureUsage.Cubemap) != 0 ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : default);
 
     internal bool IsStaging => (Usage & TextureUsage.Staging) != 0;
 
@@ -193,6 +197,10 @@ public sealed unsafe partial class Texture : GraphicsDeviceObject, IMappableReso
     /// </summary>
     internal VkImageView GetFullView()
     {
+        if (FormatHelpers.IsPlanarFormat(Format))
+        {
+            throw new GraphicsException($"The planar format {Format} cannot be viewed as a whole: use {nameof(GraphicsDevice)}.{nameof(GraphicsDevice.CreatePlaneView)}.");
+        }
         var view = Volatile.Read(ref _fullView);
         if (view == 0)
         {

@@ -60,10 +60,16 @@ namespace XenoAtom.Graphics.Tests
             PixelFormat.ETC2_R8_G8_B8_A8_UNorm,
             PixelFormat.ETC2_R8_G8_B8_UNorm,
         };
+        private static HashSet<PixelFormat> PlanarPixelFormats = new HashSet<PixelFormat>()
+        {
+            PixelFormat.NV12,
+            PixelFormat.P010,
+        };
         private static IEnumerable<PixelFormat> UncompressedPixelFormats
             = System.Enum.GetValues(typeof(PixelFormat)).Cast<PixelFormat>()
-                .Where(format => !CompressedPixelFormats.Contains(format));
+                .Where(format => !CompressedPixelFormats.Contains(format) && !PlanarPixelFormats.Contains(format));
         public static IEnumerable<object[]> CompressedPixelFormatMemberData => CompressedPixelFormats.Select(format => new object[] { format });
+        public static IEnumerable<object[]> PlanarPixelFormatMemberData => PlanarPixelFormats.Select(format => new object[] { format });
         public static IEnumerable<object[]> UncompressedPixelFormatMemberData => UncompressedPixelFormats.Select(format => new object[] { format });
 
         [TestMethod]
@@ -76,6 +82,13 @@ namespace XenoAtom.Graphics.Tests
         [TestMethod]
         [DynamicData(nameof(CompressedPixelFormatMemberData))]
         public void GetSizeInBytes_ThrowsForAllCompressedPixelFormats(PixelFormat format)
+        {
+            Assert.Throws<GraphicsException>(() => FormatSizeHelpers.GetSizeInBytes(format));
+        }
+
+        [TestMethod]
+        [DynamicData(nameof(PlanarPixelFormatMemberData))]
+        public void GetSizeInBytes_ThrowsForAllPlanarPixelFormats(PixelFormat format)
         {
             Assert.Throws<GraphicsException>(() => FormatSizeHelpers.GetSizeInBytes(format));
         }

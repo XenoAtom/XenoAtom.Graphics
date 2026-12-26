@@ -171,6 +171,7 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
     public TextureSampleCount GetSampleCountLimit(PixelFormat format, bool depthFormat)
     {
         ThrowIfDisposed();
+        if (FormatHelpers.IsPlanarFormat(format)) return TextureSampleCount.Count1;
         var usage = VK_IMAGE_USAGE_SAMPLED_BIT | (depthFormat ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
         var result = vkGetPhysicalDeviceImageFormatProperties(Adapter.VkPhysicalDevice, VkFormats.VdToVkPixelFormat(format, depthFormat), VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
             usage, default, out var properties);

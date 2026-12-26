@@ -282,5 +282,23 @@
         /// BGRA in 32 bits, from least to most significant: 10 bits each for blue, green and red, 2 for alpha. Unsigned normalized.
         /// </summary>
         B10_G10_R10_A2_UNorm,
+        /// <summary>
+        /// Two-plane 4:2:0 YCbCr format: an 8-bit unsigned normalized luma plane (plane 0) and a half-size interleaved 8-bit chroma plane (plane 1).
+        /// </summary>
+        /// <remarks>
+        /// Requires a 2D texture with an even width and height, a single mip level and a single sample. Shaders read its planes separately through
+        /// <see cref="GraphicsDevice.CreatePlaneView(Texture, int, uint)"/>: plane 0 as <see cref="R8_UNorm"/> and plane 1 as <see cref="R8_G8_UNorm"/>.
+        /// </remarks>
+        NV12,
+        /// <summary>
+        /// Two-plane 4:2:0 10-bit YCbCr format: a 16-bit unsigned normalized luma plane (plane 0) and a half-size interleaved 16-bit chroma plane (plane 1),
+        /// with the 10-bit samples stored in the most significant bits of each 16-bit word.
+        /// </summary>
+        /// <remarks>
+        /// Requires a 2D texture with an even width and height, a single mip level and a single sample. Shaders read its planes separately through
+        /// <see cref="GraphicsDevice.CreatePlaneView(Texture, int, uint)"/>: plane 0 as <see cref="R16_UNorm"/> and plane 1 as <see cref="R16_G16_UNorm"/>,
+        /// keeping the high 10 bits intact.
+        /// </remarks>
+        P010,
     }
 }

@@ -287,7 +287,12 @@ public sealed unsafe partial class GraphicsDevice
     public void UpdateTexture(Texture texture, nint source, uint sizeInBytes, uint x, uint y, uint z, uint width, uint height, uint depth, uint mipLevel, uint arrayLayer)
     {
         ThrowIfCannotUse(texture);
-        if (texture.IsExternal || texture.Owner is not null) throw new GraphicsException($"An external texture or the image of a swapchain can be updated only while it is acquired: use {nameof(CommandBuffer)}.{nameof(CommandBuffer.CopyTexture)} with a staging texture.");
+        if (texture.IsExternal || texture.Owner is not null)
+        {
+            throw new GraphicsException(FormatHelpers.IsPlanarFormat(texture.Format)
+                ? $"An external planar texture can be updated only while it is acquired: update a non-external planar texture with {nameof(UpdateTexture)} and copy it with {nameof(CommandBuffer)}.{nameof(CommandBuffer.CopyTexture)}."
+                : $"An external texture or the image of a swapchain can be updated only while it is acquired: use {nameof(CommandBuffer)}.{nameof(CommandBuffer.CopyTexture)} with a staging texture.");
+        }
         ValidateUpdateTextureParameters(texture, sizeInBytes, x, y, z, width, height, depth, mipLevel, arrayLayer);
         ArgumentNullException.ThrowIfNull((void*)source, nameof(source));
 
@@ -369,14 +374,28 @@ public sealed unsafe partial class GraphicsDevice
 
         // The size of a compressed mip level does not have to be a multiple of the size of a block, but its data is
         Util.GetMipDimensions(texture, mipLevel, out var mipWidth, out var mipHeight, out var mipDepth);
-        var blockSize = FormatHelpers.GetBlockSize(texture.Format);
-        if ((ulong)x + width > Util.AlignUp(mipWidth, blockSize) || (ulong)y + height > Util.AlignUp(mipHeight, blockSize) || (ulong)z + depth > mipDepth)
+        if (FormatHelpers.IsPlanarFormat(texture.Format))
         {
-            throw new GraphicsException("The given region does not fit into the Texture.");
+            if ((ulong)x + width > mipWidth || (ulong)y + height > mipHeight || (ulong)z + depth > mipDepth)
+            {
+                throw new GraphicsException("The given region does not fit into the Texture.");
+            }
+            if ((x & 1) != 0 || (y & 1) != 0 || (width & 1) != 0 || (height & 1) != 0)
+            {
+                throw new GraphicsException($"Updates to the planar format {texture.Format} require an even offset and size.");
+            }
         }
-        if (x % blockSize != 0 || y % blockSize != 0 || (width % blockSize != 0 && x + width < mipWidth) || (height % blockSize != 0 && y + height < mipHeight))
+        else
         {
-            throw new GraphicsException("Updates to block-compressed textures must use a region that is block-size aligned and sized.");
+            var blockSize = FormatHelpers.GetBlockSize(texture.Format);
+            if ((ulong)x + width > Util.AlignUp(mipWidth, blockSize) || (ulong)y + height > Util.AlignUp(mipHeight, blockSize) || (ulong)z + depth > mipDepth)
+            {
+                throw new GraphicsException("The given region does not fit into the Texture.");
+            }
+            if (x % blockSize != 0 || y % blockSize != 0 || (width % blockSize != 0 && x + width < mipWidth) || (height % blockSize != 0 && y + height < mipHeight))
+            {
+                throw new GraphicsException("Updates to block-compressed textures must use a region that is block-size aligned and sized.");
+            }
         }
 
         var expectedSize = FormatHelpers.GetRegionSize(width, height, depth, texture.Format);

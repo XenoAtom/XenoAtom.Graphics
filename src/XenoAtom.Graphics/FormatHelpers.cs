@@ -51,6 +51,24 @@ namespace XenoAtom.Graphics
             or PixelFormat.R16_SInt or PixelFormat.R16_G16_SInt or PixelFormat.R16_G16_B16_A16_SInt
             or PixelFormat.R32_SInt or PixelFormat.R32_G32_SInt or PixelFormat.R32_G32_B32_A32_SInt;
 
+        internal static bool IsPlanarFormat(PixelFormat format)
+            => format is PixelFormat.NV12 or PixelFormat.P010;
+
+        internal static int GetPlaneCount(PixelFormat format) => format switch
+        {
+            PixelFormat.NV12 or PixelFormat.P010 => 2,
+            _ => 1
+        };
+
+        internal static PixelFormat GetPlaneFormat(PixelFormat format, int plane) => (format, plane) switch
+        {
+            (PixelFormat.NV12, 0) => PixelFormat.R8_UNorm,
+            (PixelFormat.NV12, 1) => PixelFormat.R8_G8_UNorm,
+            (PixelFormat.P010, 0) => PixelFormat.R16_UNorm,
+            (PixelFormat.P010, 1) => PixelFormat.R16_G16_UNorm,
+            _ => throw Illegal.Value<PixelFormat>()
+        };
+
         internal static bool IsCompressedFormat(PixelFormat format)
         {
             return format == PixelFormat.BC1_Rgb_UNorm
@@ -108,6 +126,10 @@ namespace XenoAtom.Graphics
 
         internal static bool IsFormatViewCompatible(PixelFormat viewFormat, PixelFormat realFormat)
         {
+            if (IsPlanarFormat(viewFormat) || IsPlanarFormat(realFormat))
+            {
+                return false;
+            }
             if (IsCompressedFormat(realFormat))
             {
                 return viewFormat == realFormat || viewFormat == GetSrgbCounterpart(realFormat);
@@ -154,6 +176,12 @@ namespace XenoAtom.Graphics
         /// <exception cref="OverflowException">The size does not fit in 64 bits.</exception>
         internal static ulong GetRegionSize(uint width, uint height, uint depth, PixelFormat format)
         {
+            if (IsPlanarFormat(format))
+            {
+                var plane0 = checked((ulong)width * height * FormatSizeHelpers.GetSizeInBytes(GetPlaneFormat(format, 0)));
+                var plane1 = checked((ulong)(width / 2) * (height / 2) * FormatSizeHelpers.GetSizeInBytes(GetPlaneFormat(format, 1)));
+                return checked((plane0 + plane1) * depth);
+            }
             var blockSize = GetBlockSize(format);
             return checked(((ulong)width + blockSize - 1) / blockSize * GetTexelBlockSizeInBytes(format) * GetNumRows(height, format) * depth);
         }

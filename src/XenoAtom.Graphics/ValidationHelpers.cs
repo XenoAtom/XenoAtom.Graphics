@@ -119,6 +119,11 @@ namespace XenoAtom.Graphics
                             $"{nameof(ResourceLayout)}. It must be a {nameof(Texture)} or {nameof(TextureView)} whose target " +
                             $"has {nameof(TextureUsage)}.{nameof(TextureUsage.Sampled)}.");
                     }
+                    if (resource.Resource is Texture rawTexture && FormatHelpers.IsPlanarFormat(rawTexture.Format))
+                    {
+                        throw new GraphicsException(
+                            $"The planar texture in slot {slot} cannot be bound directly: create a view for each plane with {nameof(GraphicsDevice)}.{nameof(GraphicsDevice.CreatePlaneView)}.");
+                    }
                     if (resource.Resource is TextureView view && (view.VkUsage & VK_IMAGE_USAGE_SAMPLED_BIT) == 0)
                     {
                         throw new GraphicsException($"The view in slot {slot} cannot be a {nameof(ResourceKind)}.{kind}: the adapter does not support it for the format {view.Format}.");

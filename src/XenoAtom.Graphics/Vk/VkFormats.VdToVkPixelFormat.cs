@@ -150,6 +150,11 @@ namespace XenoAtom.Graphics.Vk
                 case PixelFormat.R11_G11_B10_Float:
                     return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
 
+                case PixelFormat.NV12:
+                    return VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+                case PixelFormat.P010:
+                    return VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16;
+
                 default:
                     throw new GraphicsException($"Invalid {nameof(PixelFormat)}: {format}");
             }
