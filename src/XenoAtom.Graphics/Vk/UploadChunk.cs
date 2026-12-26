@@ -35,7 +35,7 @@ internal sealed unsafe class UploadChunk
         }
 
         var info = new VkBufferCreateInfo { size = size, usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT };
-        vkCreateBuffer(device.VkDevice, info, null, out Buffer).VkCheck("Unable to create an upload buffer.");
+        (device.IsFailing(NativeCall.CreateUploadBuffer) ? VK_ERROR_OUT_OF_HOST_MEMORY : vkCreateBuffer(device.VkDevice, info, null, out Buffer)).VkCheck("Unable to create an upload buffer.");
         try
         {
             _memory = device.MemoryAllocator.AllocateFor(Buffer, VkMemoryKind.Upload);
@@ -105,13 +105,18 @@ internal sealed class UploadChunkPool(GraphicsDevice device, bool isTransient)
     // would create its chunks again.
     private bool _isSpaceMissing;
 
+    /// <summary>
+    /// The count of the chunks that exist, in the pool or in a recording.
+    /// </summary>
+    public int LivingCount { get; private set; }
+
     public UploadChunk Rent(uint minimumSize)
     {
         // A power of two is found again more often
         var size = minimumSize <= ChunkSize ? ChunkSize : minimumSize <= 1u << 31 ? BitOperations.RoundUpToPowerOf2(minimumSize) : minimumSize;
+        var chunks = size == ChunkSize ? _chunks : _largeChunks;
         lock (_lock)
         {
-            var chunks = size == ChunkSize ? _chunks : _largeChunks;
             for (var i = chunks.Count - 1; i >= 0; i--)
             {
                 var chunk = chunks[i];
@@ -122,7 +127,16 @@ internal sealed class UploadChunkPool(GraphicsDevice device, bool isTransient)
                 return chunk;
             }
         }
-        return new UploadChunk(device, size, isTransient);
+
+        // It is counted only once it exists, because its creation can fail
+        var created = new UploadChunk(device, size, isTransient);
+        lock (_lock)
+        {
+            // There is always room for all the chunks, so that their return does not allocate
+            LivingCount++;
+            chunks.EnsureCapacity(LivingCount);
+        }
+        return created;
     }
 
     public void Return(UploadChunk chunk)
@@ -140,6 +154,7 @@ internal sealed class UploadChunkPool(GraphicsDevice device, bool isTransient)
 
             // A chunk above the limit never finds space
             _isSpaceMissing |= chunk.Size <= MaxPooledSize;
+            LivingCount--;
         }
         chunk.Destroy();
     }
@@ -163,6 +178,7 @@ internal sealed class UploadChunkPool(GraphicsDevice device, bool isTransient)
                 chunk = chunks[0];
                 chunks.RemoveAt(0);
                 _pooledSize -= chunk.Size;
+                LivingCount--;
             }
             chunk.Destroy();
         }

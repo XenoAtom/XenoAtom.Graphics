@@ -10,6 +10,7 @@ namespace XenoAtom.Graphics.Vk;
 internal enum NativeCall
 {
     None,
+    CreateUploadBuffer,
     BeginCommandBuffer,
     EndCommandBuffer,
     ResetCommandPool,

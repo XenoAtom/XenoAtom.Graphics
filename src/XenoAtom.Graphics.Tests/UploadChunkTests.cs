@@ -157,6 +157,54 @@ public class UploadChunkTests : GraphicsDeviceTestBase
     }
 
     [TestMethod]
+    [DataRow(ChunkSize)]
+    [DataRow(ChunkSize * 2)]
+    public void ReturnOfTheLastChunk_DoesNotAllocate(uint size)
+    {
+        // The common chunks and the larger ones have a list each. With 32 chunks, a list that grows by doubling is full.
+        var pool = GD.UploadChunks;
+        var chunks = new UploadChunk[33];
+        foreach (ref var chunk in chunks.AsSpan()) chunk = pool.Rent(size);
+        foreach (var chunk in chunks.AsSpan(1)) pool.Return(chunk);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        pool.Return(chunks[0]);
+        Assert.AreEqual(0, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void LivingCount_GoesDownWhenAChunkIsDestroyed(bool isTransient)
+    {
+        var pool = isTransient ? GD.TransientChunks : GD.UploadChunks;
+        var before = pool.LivingCount;
+        UploadChunk[] chunks = [pool.Rent(PoolSize), pool.Rent(ChunkSize)];
+        Assert.AreEqual(before + 2, pool.LivingCount);
+
+        // The first one fills the pool, so the second one finds no space
+        foreach (var chunk in chunks) pool.Return(chunk);
+        Assert.AreEqual(before + 1, pool.LivingCount);
+
+        for (var i = 0; i < UnusedSubmissionCount; i++) GD.WaitForIdle();
+        _time.Advance(UnusedTime);
+        pool.Trim();
+        Assert.AreEqual(before, pool.LivingCount);
+    }
+
+    [TestMethod]
+    public void ChunkThatCannotBeCreated_IsNotCounted()
+    {
+        var pool = GD.UploadChunks;
+        var before = pool.LivingCount;
+        GD.FailingCall = NativeCall.CreateUploadBuffer;
+        Assert.Throws<GraphicsException>(() => pool.Rent(ChunkSize));
+        Assert.AreEqual(NativeCall.None, GD.FailingCall);
+        Assert.AreEqual(before, pool.LivingCount);
+        pool.Return(pool.Rent(ChunkSize));
+        Assert.AreEqual(before + 1, pool.LivingCount);
+    }
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public void ChunksOfEveryTenthFrame_AreNotCreatedAgain(bool isTransient)
