@@ -50,6 +50,8 @@ public sealed unsafe class GraphicsManager : GraphicsObject
     // The version of Vulkan that introduced VK_KHR_surface_maintenance1
     private static readonly VkVersion SurfaceMaintenanceKhrVersion = new(1, 4, 321);
 
+    internal readonly VkVersion? ValidationLayerVersion;
+
     private readonly GCHandle _thisHandle;
     private readonly DebugLogDelegate? _debugLog;
     private readonly DebugLogLevel _debugLogLevel;
@@ -115,10 +117,12 @@ public sealed unsafe class GraphicsManager : GraphicsObject
         {
             if (availableExtensions.Contains(MetalSurfaceExtensionName)) _enabledExtensions.Add(MetalSurfaceExtensionName);
             if (availableExtensions.Contains(SwapchainColorSpaceExtensionName)) _enabledExtensions.Add(SwapchainColorSpaceExtensionName);
+            if (availableExtensions.Contains(SurfaceCapabilitiesExtensionName)) _enabledExtensions.Add(SurfaceCapabilitiesExtensionName);
         }
 
         IsDebugEnabled = options.Debug && availableExtensions.Contains(DebugUtilsExtensionName);
         var validationLayerVersion = IsDebugEnabled && !options.IgnoresValidationLayer ? GetValidationLayerVersion() : null;
+        ValidationLayerVersion = validationLayerVersion;
         _enabledExtensions.UnionWith(GetSurfaceMaintenanceExtensions(availableExtensions, validationLayerVersion));
 
         if (_enabledExtensions.Contains(PortabilityEnumerationExtensionName))

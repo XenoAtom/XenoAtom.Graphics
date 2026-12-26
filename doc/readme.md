@@ -404,6 +404,22 @@ else
 
 The age is 0 when the content is not certain, for example for a new image, or after a present that has failed: draw everything. The images can come back in any order. The draws and `ClearColorTarget` only change the pixels of the [render area](#commands-and-submissions), so the same code draws all of a frame or a part of it. Skip what lies outside of the area to save the time of these draws.
 
+**Presentation timing.** Set `GraphicsDeviceOptions.EnablePresentTiming` to read when previous frames reached the display. Missing extensions never prevent device creation. On `SurfaceSwapchain`, `TimingStage` reports the display stage available on the active surface (`FirstPixelVisible`, `FirstPixelOut`, `DriverReported`, or `None`), `LastPresentId` gives the monotonic identifier of the last successful `Present`, and `ReadPresentTimings` drains unread samples without waiting:
+
+```csharp
+Span<PresentTiming> timings = stackalloc PresentTiming[8];
+int count = swapchain.ReadPresentTimings(timings);
+for (var i = 0; i < count; i++)
+{
+    var sample = timings[i];
+    var age = Stopwatch.GetElapsedTime(sample.Timestamp);
+}
+```
+
+- Each `PresentTiming.Timestamp` is converted to the clock of `Stopwatch.GetTimestamp()` using calibrated timestamps (`VK_KHR_calibrated_timestamps`) when needed. Samples that have no display timestamp or cannot be converted to the `Stopwatch` clock are omitted.
+- The library prefers `VK_EXT_present_timing` (with `VK_KHR_present_id2`, `VK_KHR_get_surface_capabilities2` and `VK_KHR_calibrated_timestamps`), choosing `FirstPixelVisible` over `FirstPixelOut`, and falls back to `VK_GOOGLE_display_timing` (`DriverReported`). GPU completion and dequeue stages are never reported as display times.
+- Unread timings are kept in a bounded buffer that drops the oldest entries when full, so presenting without reading never stalls. Call `LastPresentId`, `TimingStage` and `ReadPresentTimings` on the swapchain thread.
+
 The device needs `GraphicsFeatures.Presentation` for these surfaces, which is enabled when the system has it. A swapchain written outside of the library does not need it.
 
 ## Writing a swapchain

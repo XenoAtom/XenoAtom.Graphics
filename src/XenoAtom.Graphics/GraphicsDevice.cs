@@ -27,7 +27,14 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
     private const string SwapchainMaintenanceExtensionName = "VK_EXT_swapchain_maintenance1";
     private const string SwapchainMaintenanceKhrExtensionName = "VK_KHR_swapchain_maintenance1";
     internal const string HdrMetadataExtensionName = "VK_EXT_hdr_metadata";
+    internal const string PresentTimingExtensionName = "VK_EXT_present_timing";
+    internal const string PresentId2ExtensionName = "VK_KHR_present_id2";
+    internal const string CalibratedTimestampsExtensionName = "VK_KHR_calibrated_timestamps";
+    internal const string GoogleDisplayTimingExtensionName = "VK_GOOGLE_display_timing";
     private const string MutableSwapchainExtensionName = "VK_KHR_swapchain_mutable_format";
+
+    // The version of Vulkan that introduced VK_EXT_present_timing
+    private static readonly VkVersion PresentTimingExtVersion = new(1, 4, 335);
 
     private readonly HashSet<string> _enabledExtensions;
     private readonly ConcurrentDictionary<VkFormat, VkFormatFeatureFlags> _formatFeatures = new();
@@ -51,9 +58,12 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
         adapter.Manager.AddReference();
         try
         {
-            VkDevice = CreateVkDevice(adapter, options, out var features, out _enabledExtensions, out var hasPresentFences);
+            VkDevice = CreateVkDevice(adapter, options, out var features, out _enabledExtensions, out var hasPresentFences, out var hasPresentTimingExt, out var hasGoogleDisplayTiming);
             Features = features;
             UsesPresentFences = hasPresentFences;
+            HasPresentTimingExt = hasPresentTimingExt;
+            HasGoogleDisplayTiming = hasGoogleDisplayTiming;
+            CalibrateableTimeDomains = hasPresentTimingExt ? GetCalibrateableTimeDomains(adapter) : [];
             CanUseMutableSwapchains = _enabledExtensions.Contains(MutableSwapchainExtensionName);
             vkGetDeviceQueue(VkDevice, QueueFamilyIndex, 0, out VkQueue);
             ExternalFunctions = new ExternalFunctions(VkDevice, features);
@@ -150,6 +160,21 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
     /// True when a present can signal a fence.
     /// </summary>
     internal bool UsesPresentFences { get; set; }
+
+    /// <summary>
+    /// True when <c>VK_EXT_present_timing</c>, <c>VK_KHR_present_id2</c> and <c>VK_KHR_calibrated_timestamps</c> are enabled.
+    /// </summary>
+    internal bool HasPresentTimingExt { get; }
+
+    /// <summary>
+    /// True when <c>VK_GOOGLE_display_timing</c> is enabled.
+    /// </summary>
+    internal bool HasGoogleDisplayTiming { get; }
+
+    /// <summary>
+    /// The calibrateable time domains of the physical device when <see cref="HasPresentTimingExt"/> is <c>true</c>.
+    /// </summary>
+    internal VkTimeDomainKHR[] CalibrateableTimeDomains { get; }
 
     /// <summary>
     /// True when the images of a window can be rendered in another format than the one of its surface.
@@ -379,7 +404,28 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
             : deviceExtensions.Contains(SwapchainMaintenanceKhrExtensionName) && instanceExtensions.Contains(GraphicsManager.SurfaceMaintenanceKhrExtensionName) ? SwapchainMaintenanceKhrExtensionName
             : null;
 
-    private static VkDevice CreateVkDevice(GraphicsAdapter adapter, in GraphicsDeviceOptions options, out GraphicsFeatures features, out HashSet<string> extensions, out bool hasPresentFences)
+    /// <summary>
+    /// Says whether the active validation layer knows the structures of <c>VK_EXT_present_timing</c> and <c>VK_KHR_present_id2</c>.
+    /// </summary>
+    internal static bool IsPresentTimingExtCompatibleWithValidationLayer(VkVersion? validationLayerVersion)
+        => validationLayerVersion is not { } version || (uint)version >= (uint)PresentTimingExtVersion;
+
+    private static VkTimeDomainKHR[] GetCalibrateableTimeDomains(GraphicsAdapter adapter)
+    {
+        var getDomains = vkGetInstanceProcAddr<PFN_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR>(adapter.Manager.VkInstance);
+        if (getDomains.IsNull) return [];
+        uint count = 0;
+        if (getDomains.Invoke(adapter.VkPhysicalDevice, &count, null) != VK_SUCCESS || count == 0) return [];
+        var domains = new VkTimeDomainKHR[count];
+        fixed (VkTimeDomainKHR* pDomains = domains)
+        {
+            if (getDomains.Invoke(adapter.VkPhysicalDevice, &count, pDomains) != VK_SUCCESS) return [];
+        }
+        if (count < domains.Length) Array.Resize(ref domains, (int)count);
+        return domains;
+    }
+
+    private static VkDevice CreateVkDevice(GraphicsAdapter adapter, in GraphicsDeviceOptions options, out GraphicsFeatures features, out HashSet<string> extensions, out bool hasPresentFences, out bool hasPresentTimingExt, out bool hasGoogleDisplayTiming)
     {
         var missingFeatures = options.RequiredFeatures & ~adapter.SupportedFeatures;
         if (missingFeatures != 0)
@@ -422,10 +468,42 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
         var maintenanceExtension = (features & GraphicsFeatures.Presentation) != 0 ? GetSwapchainMaintenanceExtension(adapter.SupportedExtensions, adapter.Manager.EnabledInstanceExtensions) : null;
         hasPresentFences = maintenanceExtension is not null;
         if (maintenanceExtension is not null) extensions.Add(maintenanceExtension);
+        hasPresentTimingExt = false;
+        hasGoogleDisplayTiming = false;
+        var presentTimingFeatures = new VkPhysicalDevicePresentTimingFeaturesEXT();
+        var presentId2Features = new VkPhysicalDevicePresentId2FeaturesKHR();
         if ((features & GraphicsFeatures.Presentation) != 0)
         {
             if (adapter.SupportedExtensions.Contains(MutableSwapchainExtensionName)) extensions.Add(MutableSwapchainExtensionName);
             if (adapter.SupportedExtensions.Contains(HdrMetadataExtensionName)) extensions.Add(HdrMetadataExtensionName);
+            if (options.EnablePresentTiming)
+            {
+                if (IsPresentTimingExtCompatibleWithValidationLayer(adapter.Manager.ValidationLayerVersion)
+                    && adapter.Manager.EnabledInstanceExtensions.Contains(GraphicsManager.SurfaceCapabilitiesExtensionName)
+                    && adapter.SupportedExtensions.Contains(PresentTimingExtensionName)
+                    && adapter.SupportedExtensions.Contains(PresentId2ExtensionName)
+                    && adapter.SupportedExtensions.Contains(CalibratedTimestampsExtensionName))
+                {
+                    var queriedPresentTiming = new VkPhysicalDevicePresentTimingFeaturesEXT();
+                    var queriedPresentId2 = new VkPhysicalDevicePresentId2FeaturesKHR { pNext = &queriedPresentTiming };
+                    var queriedFeatures = new VkPhysicalDeviceFeatures2 { pNext = &queriedPresentId2 };
+                    vkGetPhysicalDeviceFeatures2(adapter.VkPhysicalDevice, &queriedFeatures);
+                    if (queriedPresentTiming.presentTiming != VK_FALSE && queriedPresentId2.presentId2 != VK_FALSE)
+                    {
+                        hasPresentTimingExt = true;
+                        extensions.Add(PresentTimingExtensionName);
+                        extensions.Add(PresentId2ExtensionName);
+                        extensions.Add(CalibratedTimestampsExtensionName);
+                        presentTimingFeatures.presentTiming = VK_TRUE;
+                        presentId2Features.presentId2 = VK_TRUE;
+                    }
+                }
+                if (adapter.SupportedExtensions.Contains(GoogleDisplayTimingExtensionName))
+                {
+                    hasGoogleDisplayTiming = true;
+                    extensions.Add(GoogleDisplayTimingExtensionName);
+                }
+            }
         }
         var presentFenceFeature = new VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT { swapchainMaintenance1 = true };
 
@@ -440,11 +518,22 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
         var featureSet = new VkFeatureSet();
         featureSet.Enable(features);
         featureSet.EnablePromoted(extensions);
-        presentFenceFeature.pNext = VkFeatureSet.Chain(&featureSet, features);
+        void* next = VkFeatureSet.Chain(&featureSet, features);
+        if (hasPresentFences)
+        {
+            presentFenceFeature.pNext = next;
+            next = &presentFenceFeature;
+        }
+        if (hasPresentTimingExt)
+        {
+            presentId2Features.pNext = next;
+            presentTimingFeatures.pNext = &presentId2Features;
+            next = &presentTimingFeatures;
+        }
         using var nativeExtensions = new NativeStringArray(extensions);
         var createInfo = new VkDeviceCreateInfo
         {
-            pNext = hasPresentFences ? &presentFenceFeature : presentFenceFeature.pNext,
+            pNext = next,
             queueCreateInfoCount = 1,
             pQueueCreateInfos = &queueInfo,
             enabledExtensionCount = nativeExtensions.Count,

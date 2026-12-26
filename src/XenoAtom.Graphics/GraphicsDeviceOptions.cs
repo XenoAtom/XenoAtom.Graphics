@@ -67,6 +67,16 @@ public struct GraphicsDeviceOptions
     public ReadOnlyMemory<byte> PipelineCacheData;
 
     /// <summary>
+    /// Enables reading presentation timings on <see cref="SurfaceSwapchain"/> when the adapter and surface support them.
+    /// </summary>
+    /// <remarks>
+    /// When <c>true</c> and <see cref="GraphicsFeatures.Presentation"/> is enabled, the device negotiates <c>VK_EXT_present_timing</c>
+    /// (with <c>VK_KHR_present_id2</c> and <c>VK_KHR_calibrated_timestamps</c>) and <c>VK_GOOGLE_display_timing</c> when available.
+    /// Missing extensions never cause device creation to fail.
+    /// </remarks>
+    public bool EnablePresentTiming;
+
+    /// <summary>
     /// A callback that receives the objects created by the <see cref="GraphicsDevice"/>. This can be used to track their lifetime.
     /// </summary>
     public Action<GraphicsObject>? OnResourceCreated;
