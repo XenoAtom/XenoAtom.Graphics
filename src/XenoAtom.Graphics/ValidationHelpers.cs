@@ -37,11 +37,13 @@ namespace XenoAtom.Graphics
                     throw new GraphicsException($"The slot {i}, in the array \"{element.Name}\", has no resource: this requires {nameof(GraphicsFeatures)}.{nameof(GraphicsFeatures.PartiallyBoundArrays)}.");
                 }
                 ValidateResourceKind(element.Kind, range, (uint)i);
-                gd.ThrowIfCannotUse(range.Resource!);
+
+                // Before the check of the buffer, which the device can have disposed since the end of the recording
                 if (range.Generation != 0 && range.Generation != generation)
                 {
                     throw new GraphicsException($"The {nameof(TransientBufferRange)} in slot {i} can be used only by the recording that allocated it, and not in a {nameof(ResourceSet)}.");
                 }
+                gd.ThrowIfCannotUse(range.Resource!);
 
                 if (IsBuffer(element.Kind))
                 {

@@ -158,7 +158,14 @@ public sealed unsafe partial class GraphicsDevice
     {
         ThrowIfDisposed();
         ReleaseCompleted(GetCompletedValue());
+        UploadChunks.Trim();
+        TransientChunks.Trim();
     }
+
+    /// <summary>
+    /// The number of the last submission. It only increases.
+    /// </summary>
+    internal ulong SubmittedValue => Volatile.Read(ref _submittedValue);
 
     internal void ThrowIfLost()
     {
@@ -401,7 +408,7 @@ public sealed unsafe partial class GraphicsDevice
                 // When the device is lost, the GPU may still use what was submitted: it is released with the device
                 if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST)
                 {
-                    _submittedValue = value;
+                    Volatile.Write(ref _submittedValue, value);
                     foreach (var recording in recordings) _pending.Enqueue(new PendingReference(value, recording, null));
                     foreach (var (semaphore, _) in _changedSemaphores) _pending.Enqueue(new PendingReference(value, null, semaphore));
                     retainedCount = 0;
@@ -528,7 +535,7 @@ public sealed unsafe partial class GraphicsDevice
             if (_isLost) return 0;
             var value = _submittedValue + 1;
             var result = SubmitNative(0, 0, 0, value);
-            if (result is VK_SUCCESS or VK_ERROR_DEVICE_LOST) _submittedValue = value;
+            if (result is VK_SUCCESS or VK_ERROR_DEVICE_LOST) Volatile.Write(ref _submittedValue, value);
             return IsSuccess(result) ? value : 0;
         }
     }

@@ -182,6 +182,8 @@ The flags of `Begin` say how a recording is submitted: once (`OneTime`), again w
 
 `Submit` returns a `SubmissionToken`, which costs nothing to keep. `IsCompleted` and `Wait` say when the GPU has completed the submission. The device releases what the completed submissions used at each new submission. An application that stops submitting for some time can call `Refresh`.
 
+The memory of the updates and of the transient data is kept for the next recordings, up to 64 MB for each of the two. The device releases what the last 120 submissions have not used.
+
 ### Transient data
 
 `WriteTransient` and `AllocateTransient` give memory that lives as long as the recording. The GPU reads it without a copy:

@@ -52,6 +52,9 @@ internal sealed unsafe class UploadChunk
     public readonly uint Size;
     public uint Used;
 
+    // The last submission of the device when the chunk came back to its pool
+    public ulong LastSubmission;
+
     public byte* Pointer => _memory.MappedPointer;
 
     public void Flush()
@@ -72,7 +75,7 @@ internal sealed unsafe class UploadChunk
 }
 
 /// <summary>
-/// The chunks of a device that no recording uses.
+/// The chunks of a device that no recording uses, so the GPU does not read them either. Every method can be called from any thread, except <see cref="Destroy"/>.
 /// </summary>
 internal sealed class UploadChunkPool(GraphicsDevice device, bool isTransient)
 {
@@ -83,7 +86,12 @@ internal sealed class UploadChunkPool(GraphicsDevice device, bool isTransient)
 
     private const ulong MaxPooledSize = 64 * 1024 * 1024;
 
+    // Enough for an application that needs a large chunk only from time to time, such as in every tenth frame
+    private const ulong MaxUnusedSubmissions = 120;
+
     private readonly Lock _lock = new();
+
+    // In the order of their return: the last one is used first, so that the first ones are those that nothing needs any more
     private readonly List<UploadChunk> _chunks = new();
     private readonly List<UploadChunk> _largeChunks = new();
     private ulong _pooledSize;
@@ -115,12 +123,35 @@ internal sealed class UploadChunkPool(GraphicsDevice device, bool isTransient)
             if (_pooledSize + chunk.Size <= MaxPooledSize)
             {
                 _pooledSize += chunk.Size;
+                chunk.LastSubmission = device.SubmittedValue;
                 (chunk.Size == ChunkSize ? _chunks : _largeChunks).Add(chunk);
                 return;
             }
         }
         chunk.Destroy();
     }
+
+    /// <summary>
+    /// Destroys the chunks that the last submissions have not used.
+    /// </summary>
+    public void Trim()
+    {
+        while (true)
+        {
+            UploadChunk chunk;
+            lock (_lock)
+            {
+                var chunks = IsFirstUnused(_chunks) ? _chunks : IsFirstUnused(_largeChunks) ? _largeChunks : null;
+                if (chunks is null) return;
+                chunk = chunks[0];
+                chunks.RemoveAt(0);
+                _pooledSize -= chunk.Size;
+            }
+            chunk.Destroy();
+        }
+    }
+
+    private bool IsFirstUnused(List<UploadChunk> chunks) => chunks.Count > 0 && device.SubmittedValue - chunks[0].LastSubmission >= MaxUnusedSubmissions;
 
     public void Destroy()
     {
