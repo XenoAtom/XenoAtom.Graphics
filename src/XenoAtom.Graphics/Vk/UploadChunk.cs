@@ -52,8 +52,9 @@ internal sealed unsafe class UploadChunk
     public readonly uint Size;
     public uint Used;
 
-    // The last submission of the device when the chunk came back to its pool
+    // The last submission of the device and the time when the chunk came back to its pool
     public ulong LastSubmission;
+    public long LastTimestamp;
 
     public byte* Pointer => _memory.MappedPointer;
 
@@ -86,8 +87,12 @@ internal sealed class UploadChunkPool(GraphicsDevice device, bool isTransient)
 
     private const ulong MaxPooledSize = 64 * 1024 * 1024;
 
-    // Enough for an application that needs a large chunk only from time to time, such as in every tenth frame
+    // A chunk is freed when both have passed without a use. The submissions keep the chunks of an application that submits seldom. But a frame can have several of them, and 120 can take less
+    // than a second. The time keeps a chunk that only some frames need, because the GPU is late, a cursor blinks or a clock changes: this happens again after some seconds at most. What comes
+    // more seldom creates its chunk again, so not more than once in 10 seconds. And after a peak, this is not long to keep the memory.
+    // Only a submission, a wait or a refresh looks for such chunks: an application that stops submitting keeps them.
     private const ulong MaxUnusedSubmissions = 120;
+    private static readonly TimeSpan MaxUnusedTime = TimeSpan.FromSeconds(10);
 
     private readonly Lock _lock = new();
 
@@ -95,6 +100,10 @@ internal sealed class UploadChunkPool(GraphicsDevice device, bool isTransient)
     private readonly List<UploadChunk> _chunks = new();
     private readonly List<UploadChunk> _largeChunks = new();
     private ulong _pooledSize;
+
+    // A chunk has found no space since the last trim. The time does not count then: otherwise, a large chunk that nothing needs any more could take the space for all this time, and each frame
+    // would create its chunks again.
+    private bool _isSpaceMissing;
 
     public UploadChunk Rent(uint minimumSize)
     {
@@ -124,15 +133,19 @@ internal sealed class UploadChunkPool(GraphicsDevice device, bool isTransient)
             {
                 _pooledSize += chunk.Size;
                 chunk.LastSubmission = device.SubmittedValue;
+                chunk.LastTimestamp = device.TimeProvider.GetTimestamp();
                 (chunk.Size == ChunkSize ? _chunks : _largeChunks).Add(chunk);
                 return;
             }
+
+            // A chunk above the limit never finds space
+            _isSpaceMissing |= chunk.Size <= MaxPooledSize;
         }
         chunk.Destroy();
     }
 
     /// <summary>
-    /// Destroys the chunks that the last submissions have not used.
+    /// Destroys the chunks that nothing has used for some submissions and some time.
     /// </summary>
     public void Trim()
     {
@@ -142,7 +155,11 @@ internal sealed class UploadChunkPool(GraphicsDevice device, bool isTransient)
             lock (_lock)
             {
                 var chunks = IsFirstUnused(_chunks) ? _chunks : IsFirstUnused(_largeChunks) ? _largeChunks : null;
-                if (chunks is null) return;
+                if (chunks is null)
+                {
+                    _isSpaceMissing = false;
+                    return;
+                }
                 chunk = chunks[0];
                 chunks.RemoveAt(0);
                 _pooledSize -= chunk.Size;
@@ -151,7 +168,10 @@ internal sealed class UploadChunkPool(GraphicsDevice device, bool isTransient)
         }
     }
 
-    private bool IsFirstUnused(List<UploadChunk> chunks) => chunks.Count > 0 && device.SubmittedValue - chunks[0].LastSubmission >= MaxUnusedSubmissions;
+    private bool IsFirstUnused(List<UploadChunk> chunks)
+        => chunks.Count > 0
+           && device.SubmittedValue - chunks[0].LastSubmission >= MaxUnusedSubmissions
+           && (_isSpaceMissing || device.TimeProvider.GetElapsedTime(chunks[0].LastTimestamp) >= MaxUnusedTime);
 
     public void Destroy()
     {

@@ -216,6 +216,11 @@ public sealed unsafe partial class GraphicsDevice
     internal void OnImagesRetired() => Interlocked.Increment(ref _retiredImagesVersion);
 
     /// <summary>
+    /// The clock that says how long the upload chunks are not used. Tests replace it before they use the device.
+    /// </summary>
+    internal TimeProvider TimeProvider { get; set; } = TimeProvider.System;
+
+    /// <summary>
     /// The next native call that must fail, for the tests.
     /// </summary>
     internal NativeCall FailingCall { get; set; }

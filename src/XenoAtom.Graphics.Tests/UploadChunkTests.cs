@@ -4,6 +4,7 @@
 
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using XenoAtom.Graphics.Vk;
@@ -20,9 +21,15 @@ public class UploadChunkTests : GraphicsDeviceTestBase
     private const uint PieceSize = 64 * 1024;
     private const uint ChunkSize = 256 * 1024;
     private const uint LargeSize = 16 * 1024 * 1024;
+    private const uint PoolSize = 64 * 1024 * 1024;
 
-    // A chunk that so many submissions have not used is released
+    // A chunk is released when so many submissions and so much time have not used it
     private const int UnusedSubmissionCount = 120;
+    private static readonly TimeSpan UnusedTime = TimeSpan.FromSeconds(10);
+
+    private readonly ManualTime _time = new();
+
+    public UploadChunkTests() => GD.TimeProvider = _time;
 
     private ulong UsedBytes => GD.GetMemoryStatistics().UsedBytes;
 
@@ -40,11 +47,81 @@ public class UploadChunkTests : GraphicsDeviceTestBase
         var before = UsedBytes;
         writer.Submit(2, LargeSize, pieceSize).Wait();
         writer.AssertValue(2);
+        writer.Reset();
 
+        // All the time has passed, but one submission is missing
+        _time.Advance(UnusedTime);
         for (var i = 1; i < UnusedSubmissionCount; i++) writer.Submit(3, nextSize).Wait();
         Assert.IsTrue(UsedBytes >= before + LargeSize - ChunkSize, $"Released too early: {UsedBytes} bytes, {before} before");
         writer.Submit(3, nextSize).Wait();
         Assert.IsTrue(UsedBytes <= before, $"Not released: {UsedBytes} bytes, {before} before");
+    }
+
+    [TestMethod]
+    [DataRow(false, LargeSize, 0u)]
+    [DataRow(false, LargeSize, SmallSize)]
+    [DataRow(false, PieceSize, SmallSize)]
+    [DataRow(true, LargeSize, 0u)]
+    [DataRow(true, LargeSize, SmallSize)]
+    [DataRow(true, PieceSize, SmallSize)]
+    public void UnusedChunks_AreKeptUntilTheTimeHasPassed(bool isTransient, uint pieceSize, uint nextSize)
+    {
+        var writer = new FrameWriter(GD, isTransient);
+        writer.Submit(1, SmallSize).Wait();
+        var before = UsedBytes;
+        writer.Submit(2, LargeSize, pieceSize).Wait();
+        writer.Reset();
+
+        // More submissions than needed, but the last moment of the time is missing
+        _time.Advance(UnusedTime - TimeSpan.FromTicks(1));
+        for (var i = 0; i < UnusedSubmissionCount * 2; i++) writer.Submit(3, nextSize).Wait();
+        Assert.IsTrue(UsedBytes >= before + LargeSize - ChunkSize, $"Released too early: {UsedBytes} bytes, {before} before");
+        _time.Advance(TimeSpan.FromTicks(1));
+        writer.Submit(3, nextSize).Wait();
+        Assert.IsTrue(UsedBytes <= before, $"Not released: {UsedBytes} bytes, {before} before");
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void UnusedChunkThatFillsThePool_IsReleasedWithoutTheTime(bool isTransient)
+    {
+        // As long as this chunk is there, the one of each frame finds no space in the pool and is created again
+        var pool = isTransient ? GD.TransientChunks : GD.UploadChunks;
+        var before = UsedBytes;
+        pool.Return(pool.Rent(PoolSize));
+        for (var i = 0; i < UnusedSubmissionCount; i++) SubmitFrame();
+        Assert.IsTrue(UsedBytes >= before + PoolSize, $"Released too early: {UsedBytes} bytes, {before} before");
+        SubmitFrame();
+        Assert.AreEqual(before, UsedBytes);
+
+        var chunk = pool.Rent(ChunkSize);
+        pool.Return(chunk);
+        SubmitFrame();
+        Assert.AreSame(chunk, pool.Rent(ChunkSize));
+        pool.Return(chunk);
+
+        void SubmitFrame()
+        {
+            pool.Return(pool.Rent(ChunkSize));
+            GD.WaitForIdle();
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ChunkAboveTheLimitOfThePool_DoesNotReleaseTheOthers(bool isTransient)
+    {
+        // It never finds space, however many chunks are released
+        var pool = isTransient ? GD.TransientChunks : GD.UploadChunks;
+        var chunk = pool.Rent(LargeSize);
+        pool.Return(chunk);
+        for (var i = 0; i < UnusedSubmissionCount; i++) GD.WaitForIdle();
+        pool.Return(pool.Rent(PoolSize + 1));
+        GD.WaitForIdle();
+        Assert.AreSame(chunk, pool.Rent(LargeSize));
+        pool.Return(chunk);
     }
 
     [TestMethod]
@@ -60,13 +137,44 @@ public class UploadChunkTests : GraphicsDeviceTestBase
         {
             writer.Submit(i, i % 10 == 0 ? LargeSize : SmallSize).Wait();
             writer.AssertValue(i);
+            _time.Advance(UnusedTime / 100);
         }
 
-        // If the frames had used another one, this one would be released
+        // If the frames had used another one, this one would be released: more than enough submissions and time have passed for that
         writer.Reset();
         var last = pool.Rent(LargeSize);
         pool.Return(last);
         Assert.AreSame(chunk, last);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ChunkThatOnlyALateGpuNeeds_IsNotCreatedAgain(bool isTransient)
+    {
+        // A frame has three submissions. Usually the last one uses the chunk of the first one again. In every 50th frame, the GPU is not done with that yet: this is every 2.5 seconds here.
+        var pool = isTransient ? GD.TransientChunks : GD.UploadChunks;
+        UploadChunk[] chunks = [pool.Rent(ChunkSize), pool.Rent(ChunkSize)];
+        foreach (var chunk in chunks) pool.Return(chunk);
+        var created = 0;
+        for (var frame = 1; frame <= 500; frame++)
+        {
+            var first = pool.Rent(ChunkSize);
+            if (frame % 50 == 0)
+            {
+                var second = pool.Rent(ChunkSize);
+                if (Array.IndexOf(chunks, second) < 0)
+                {
+                    created++;
+                    chunks = [first, second];
+                }
+                pool.Return(second);
+            }
+            pool.Return(first);
+            for (var i = 0; i < 3; i++) GD.WaitForIdle(); // Each one is a submission
+            _time.Advance(TimeSpan.FromMilliseconds(50));
+        }
+        Assert.AreEqual(0, created);
     }
 
     [TestMethod]
@@ -83,6 +191,7 @@ public class UploadChunkTests : GraphicsDeviceTestBase
             // Only the submission keeps the recording now
             large.Reset();
             var used = UsedBytes;
+            _time.Advance(UnusedTime);
             for (var i = 0; i < UnusedSubmissionCount * 2; i++) other.Submit(2, 0);
             Assert.IsFalse(token.IsCompleted);
             Assert.AreEqual(used, UsedBytes);
@@ -142,8 +251,12 @@ public class UploadChunkTests : GraphicsDeviceTestBase
         cb.Begin();
         cb.SetPipeline(pipeline);
         AssertIsRefused();
+        _time.Advance(UnusedTime - TimeSpan.FromTicks(1));
         for (var i = 0; i < UnusedSubmissionCount; i++) GD.WaitForIdle();
-        Assert.IsTrue(range.Buffer!.IsDisposed);
+        Assert.IsFalse(range.Buffer!.IsDisposed);
+        _time.Advance(TimeSpan.FromTicks(1));
+        GD.Refresh();
+        Assert.IsTrue(range.Buffer.IsDisposed);
         AssertIsRefused();
 
         void AssertIsRefused() => StringAssert.Contains(Assert.Throws<GraphicsException>(() => cb.SetComputeResources(0, range, destination)).Message, "only by the recording that allocated it");
@@ -160,7 +273,7 @@ public class UploadChunkTests : GraphicsDeviceTestBase
         writers[0].Submit(1, SmallSize).Wait();
         var before = UsedBytes;
 
-        // The threads release and create large chunks while the other ones submit
+        // The threads release and create large chunks while the other ones submit. The time is always long enough: 12 seconds for 120 submissions.
         Parallel.For(0, threadCount, new ParallelOptions { MaxDegreeOfParallelism = threadCount }, thread =>
         {
             for (var i = 0u; i < 300; i++)
@@ -168,9 +281,11 @@ public class UploadChunkTests : GraphicsDeviceTestBase
                 var value = (uint)thread * 1000 + i;
                 writers[thread].Submit(value, i % 75 == 0 ? LargeSize : SmallSize).Wait();
                 writers[thread].AssertValue(value);
+                _time.Advance(UnusedTime * 1.2 / UnusedSubmissionCount);
             }
         });
 
+        _time.Advance(UnusedTime);
         for (var i = 0; i <= UnusedSubmissionCount; i++) writers[0].Submit(1, SmallSize).Wait();
         Assert.IsTrue(UsedBytes <= before + (threadCount - 1) * ChunkSize, $"Not released: {UsedBytes} bytes, {before} before");
     }
@@ -181,6 +296,20 @@ public class UploadChunkTests : GraphicsDeviceTestBase
             new ResourceLayoutElementDescription("CopySrc", ResourceKind.StructuredBufferReadOnly, ShaderStages.Compute),
             new ResourceLayoutElementDescription("CopyDst", ResourceKind.StructuredBufferReadWrite, ShaderStages.Compute)));
         return device.CreateComputePipeline(new ComputePipelineDescription(TestShaders.LoadCompute(device, "FillBuffer"), layout));
+    }
+
+    /// <summary>
+    /// A clock that only the tests advance, from any thread.
+    /// </summary>
+    private sealed class ManualTime : TimeProvider
+    {
+        private long _timestamp;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Interlocked.Read(ref _timestamp);
+
+        public void Advance(TimeSpan time) => Interlocked.Add(ref _timestamp, time.Ticks);
     }
 
     /// <summary>
