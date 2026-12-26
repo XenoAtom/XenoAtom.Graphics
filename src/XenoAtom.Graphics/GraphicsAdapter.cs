@@ -304,7 +304,7 @@ public sealed unsafe partial class GraphicsAdapter
             var formats = new List<SwapchainFormat>();
             foreach (var native in VkSurfaceUtil.GetFormats(this, surface))
             {
-                if (VkSurfaceUtil.GetFormat(native) is { } format) formats.Add(format);
+                if (VkSurfaceUtil.GetFormat(native, Manager.EnabledInstanceExtensions) is { } format) formats.Add(format);
             }
             return formats.ToArray();
         }

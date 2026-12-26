@@ -78,9 +78,18 @@ namespace XenoAtom.Graphics
 
     internal sealed class HeadlessSwapchainSource : SwapchainSource;
 
-    internal sealed class MetalLayerSwapchainSource(nint layer) : SwapchainSource
+    internal sealed partial class MetalLayerSwapchainSource(nint layer) : SwapchainSource
     {
         public nint Layer { get; } = layer;
+
+        // KosmicKrisp leaves the metadata on the layer when it replaces the swapchain.
+        internal void ClearHdrMetadata() => SetMetadata(Layer, sel_registerName("setEDRMetadata:"), 0);
+
+        [LibraryImport("/usr/lib/libobjc.A.dylib", StringMarshalling = StringMarshalling.Utf8)]
+        private static partial nint sel_registerName(string name);
+
+        [LibraryImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")]
+        private static partial void SetMetadata(nint layer, nint selector, nint value);
     }
 
     internal sealed class Win32SwapchainSource : SwapchainSource

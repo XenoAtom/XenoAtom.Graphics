@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using static XenoAtom.Interop.vulkan;
 using XenoAtom.Interop;
 
@@ -71,8 +72,10 @@ namespace XenoAtom.Graphics.Vk
         }
 
         // A driver can report all combinations, including 8-bit sRGB images for PQ or linear light.
-        internal static SwapchainFormat? GetFormat(VkSurfaceFormatKHR native)
+        internal static SwapchainFormat? GetFormat(VkSurfaceFormatKHR native, IReadOnlySet<string> enabledExtensions)
         {
+            if (native.colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR && !enabledExtensions.Contains(GraphicsManager.SwapchainColorSpaceExtensionName)) return null;
+
             PixelFormat? format = native.format switch
             {
                 VK_FORMAT_R8G8B8A8_UNORM => PixelFormat.R8_G8_B8_A8_UNorm,

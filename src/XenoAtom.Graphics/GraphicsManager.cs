@@ -37,6 +37,7 @@ public sealed unsafe class GraphicsManager : GraphicsObject
     private const string PortabilityEnumerationExtensionName = "VK_KHR_portability_enumeration";
 
     internal const string SurfaceExtensionName = "VK_KHR_surface";
+    internal const string SwapchainColorSpaceExtensionName = "VK_EXT_swapchain_colorspace";
     internal const string Win32SurfaceExtensionName = "VK_KHR_win32_surface";
     internal const string XlibSurfaceExtensionName = "VK_KHR_xlib_surface";
     internal const string WaylandSurfaceExtensionName = "VK_KHR_wayland_surface";
@@ -113,7 +114,7 @@ public sealed unsafe class GraphicsManager : GraphicsObject
         if (_enabledExtensions.Contains(SurfaceExtensionName))
         {
             if (availableExtensions.Contains(MetalSurfaceExtensionName)) _enabledExtensions.Add(MetalSurfaceExtensionName);
-            if (availableExtensions.Contains("VK_EXT_swapchain_colorspace")) _enabledExtensions.Add("VK_EXT_swapchain_colorspace");
+            if (availableExtensions.Contains(SwapchainColorSpaceExtensionName)) _enabledExtensions.Add(SwapchainColorSpaceExtensionName);
         }
 
         IsDebugEnabled = options.Debug && availableExtensions.Contains(DebugUtilsExtensionName);

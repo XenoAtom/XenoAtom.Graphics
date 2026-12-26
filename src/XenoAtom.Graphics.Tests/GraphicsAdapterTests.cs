@@ -1,5 +1,6 @@
 using System;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using XenoAtom.Graphics.Vk;
 using static XenoAtom.Interop.vulkan;
 
 namespace XenoAtom.Graphics.Tests;
@@ -7,6 +8,23 @@ namespace XenoAtom.Graphics.Tests;
 [TestClass]
 public class GraphicsAdapterTests
 {
+    [TestMethod]
+    public void SurfaceFormats_RequireTheColorSpaceExtensionExceptForSrgb()
+    {
+        var without = new HashSet<string>();
+        var withColorSpaces = new HashSet<string> { "VK_EXT_swapchain_colorspace" };
+        var native = new VkSurfaceFormatKHR { format = VK_FORMAT_R16G16B16A16_SFLOAT, colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
+        Assert.AreEqual(SwapchainColorSpace.Srgb, VkSurfaceUtil.GetFormat(native, without)?.ColorSpace);
+        VkColorSpaceKHR[] spaces = [VK_COLOR_SPACE_DISPLAY_P3_NONLINEAR_EXT, VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT,
+            VK_COLOR_SPACE_HDR10_ST2084_EXT, VK_COLOR_SPACE_HDR10_HLG_EXT];
+        foreach (var space in spaces)
+        {
+            native.colorSpace = space;
+            Assert.IsNull(VkSurfaceUtil.GetFormat(native, without));
+            Assert.IsNotNull(VkSurfaceUtil.GetFormat(native, withColorSpaces));
+        }
+    }
+
     /// <summary>
     /// Compares the version of each adapter to the one given by Vulkan itself.
     /// </summary>

@@ -63,7 +63,7 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
         Assert.Throws<ArgumentException>(() => SwapchainSource.CreateMetalLayer(0));
         var source = CreateSource();
         var formats = GD.Adapter.GetSwapchainFormats(source);
-        SwapchainFormat[] choices =
+        SwapchainFormat[] requests =
         [
             new(PixelFormat.B8_G8_R8_A8_UNorm_SRgb, SwapchainColorSpace.Srgb),
             new(PixelFormat.B8_G8_R8_A8_UNorm, SwapchainColorSpace.DisplayP3),
@@ -71,10 +71,15 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
             new(PixelFormat.R16_G16_B16_A16_Float, SwapchainColorSpace.Rec2020Pq),
             new(PixelFormat.R16_G16_B16_A16_Float, SwapchainColorSpace.Rec2020Hlg),
             new(PixelFormat.B10_G10_R10_A2_UNorm, SwapchainColorSpace.Rec2020Pq),
+            new(PixelFormat.R8_G8_B8_A8_UNorm, SwapchainColorSpace.Rec2020Pq),
         ];
-        using var s = GD.CreateSwapchain(new SwapchainDescription(source, 0, 0, null, true) { PreferredFormat = choices[0] });
+        using var s = GD.CreateSwapchain(new SwapchainDescription(source, 0, 0, null, true));
         Assert.IsNull(s.ActiveFormat);
         s.Resize(InitialWidth, InitialHeight);
+        Assert.IsNotNull(s.ActiveFormat);
+        var fallback = s.ActiveFormat.Value;
+        Assert.AreEqual(SwapchainColorSpace.Srgb, fallback.ColorSpace);
+        var fallbackView = s.OutputDescription.ColorAttachments[0].Format;
         using var commands = GD.CreateCommandBuffer();
         var metadata = new HdrMetadata
         {
@@ -87,37 +92,100 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
             MaxContentLightLevel = 950,
             MaxFrameAverageLightLevel = 350
         };
-        for (var i = 0; i < choices.Length; i++)
+        foreach (var choice in formats.Union(requests))
         {
-            var choice = choices[i];
-            CollectionAssert.Contains(formats, choice);
-            Assert.AreEqual(SwapchainStatus.Success, s.Acquire());
-            Assert.AreEqual(choice, s.ActiveFormat);
-            Assert.AreEqual(choice.Format, s.OutputDescription.ColorAttachments[0].Format);
-            Assert.AreEqual(choice.Format, s.Framebuffer.ColorTargets[0].Target.Format);
-            var hasMetadata = i >= 2 && GD.EnabledExtensions.Contains("VK_EXT_hdr_metadata");
+            var supported = formats.Contains(choice);
+            var expected = supported ? choice : fallback;
+            s.PreferredFormat = choice;
+            s.Resize(s.Width, s.Height);
+            Assert.AreEqual(expected, s.ActiveFormat);
+            Assert.AreEqual(supported ? choice.Format : fallbackView, s.OutputDescription.ColorAttachments[0].Format);
+            var hdr = expected.ColorSpace is SwapchainColorSpace.ScRgb or SwapchainColorSpace.Rec2020Pq or SwapchainColorSpace.Rec2020Hlg;
+            var hasMetadata = hdr && GD.EnabledExtensions.Contains("VK_EXT_hdr_metadata");
             Assert.AreEqual(hasMetadata, s.TrySetHdrMetadata(metadata));
             if (hasMetadata) Assert.Throws<ArgumentException>(() => s.TrySetHdrMetadata(metadata with { Red = new(float.NaN, 0) }));
-            if (i != 3) s.PreferredFormat = i + 1 < choices.Length ? choices[i + 1] : null;
-            Assert.AreEqual(choice, s.ActiveFormat);
+            if (expected.ColorSpace == SwapchainColorSpace.Rec2020Pq && s.Width == InitialWidth)
+            {
+                ResizeWindow(128, 96);
+                s.Resize(128, 96);
+                Assert.AreEqual(128u, s.Width);
+            }
+
+            Assert.AreEqual(SwapchainStatus.Success, s.Acquire());
+            s.PreferredFormat = null;
+            Assert.AreEqual(expected, s.ActiveFormat);
+            Assert.AreEqual(expected.Format, s.Framebuffer.ColorTargets[0].Target.Format);
             commands.Begin();
             commands.SetFramebuffer(s.Framebuffer);
             commands.ClearColorTarget(0, RgbaFloat.Red);
             commands.End();
             GD.Submit(commands, s);
             Assert.AreEqual(SwapchainStatus.Success, s.Present());
-            if (i == 3)
-            {
-                // A resize without a change of pair replays the HDR metadata.
-                ResizeWindow(128, 96);
-                s.Resize(128, 96);
-                Assert.AreEqual(128u, s.Width);
-                Assert.AreEqual(choice, s.ActiveFormat);
-                s.PreferredFormat = choices[i + 1];
-            }
+            RenderFrame(s, RgbaFloat.Green);
+            Assert.AreEqual(fallback, s.ActiveFormat);
         }
-        RenderFrame(s, RgbaFloat.Green);
-        Assert.AreEqual(SwapchainColorSpace.Srgb, s.ActiveFormat?.ColorSpace);
+    }
+
+    [TestMethod]
+    public void MetalLayer_ChangingFromPqToScRgbClearsMetadata()
+    {
+        if (!OperatingSystem.IsMacOS() || !GD.EnabledExtensions.Contains("VK_EXT_hdr_metadata")) Assert.Inconclusive("Needs Metal and HDR metadata.");
+        var source = CreateSource();
+        var formats = GD.Adapter.GetSwapchainFormats(source);
+        var pq = new SwapchainFormat(PixelFormat.R16_G16_B16_A16_Float, SwapchainColorSpace.Rec2020Pq);
+        var scRgb = new SwapchainFormat(PixelFormat.R16_G16_B16_A16_Float, SwapchainColorSpace.ScRgb);
+        if (!formats.Contains(pq) || !formats.Contains(scRgb)) Assert.Inconclusive("Needs PQ and scRGB on the layer.");
+
+        using var s = GD.CreateSwapchain(new SwapchainDescription(source, InitialWidth, InitialHeight, null, true) { PreferredFormat = pq });
+        Assert.AreEqual(pq, s.ActiveFormat);
+        Assert.IsTrue(s.TrySetHdrMetadata(new HdrMetadata { MaxLuminance = 1000, MaxContentLightLevel = 900 }));
+        var getter = sel_registerName("EDRMetadata");
+        Assert.AreNotEqual(0, objc_msgSend(_layer, getter));
+        s.PreferredFormat = scRgb;
+        Assert.AreEqual(SwapchainStatus.Success, s.Acquire());
+        Assert.AreEqual(scRgb, s.ActiveFormat);
+        Assert.AreEqual(0, objc_msgSend(_layer, getter));
+        Assert.AreEqual(SwapchainStatus.Success, s.Present());
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void MetalLayer_SettingsChangedDuringCreationApplyOnNextAcquire(bool changeFormat)
+    {
+        if (!OperatingSystem.IsMacOS()) Assert.Inconclusive("Needs a CAMetalLayer.");
+        var source = CreateSource(observeColorSpace: true);
+        using var s = CreateSwapchain(source, vsync: true, srgb: true, depth: false);
+        var preferred = GD.Adapter.GetSwapchainFormats(source).First(f => f.ColorSpace == SwapchainColorSpace.Srgb);
+        // Like a window message on Windows, this runs inside vkCreateSwapchainKHR.
+        var called = false;
+        _onSetColorSpace = () =>
+        {
+            called = true;
+            if (changeFormat) s.PreferredFormat = preferred;
+            else s.SyncToVerticalBlank = false;
+        };
+        try
+        {
+            s.Resize(InitialWidth, InitialHeight);
+        }
+        finally
+        {
+            _onSetColorSpace = null;
+        }
+        if (!called) Assert.Inconclusive("The driver did not set the layer's color space on this thread.");
+        if (changeFormat) Assert.AreEqual(preferred, s.PreferredFormat);
+        else Assert.IsFalse(s.SyncToVerticalBlank);
+        var version = GD.RetiredImagesVersion;
+        Assert.AreEqual(SwapchainStatus.Success, s.Acquire());
+        Assert.AreNotEqual(version, GD.RetiredImagesVersion);
+        if (changeFormat) Assert.AreEqual(preferred, s.ActiveFormat);
+        Assert.AreEqual(SwapchainStatus.Success, s.Present());
+
+        version = GD.RetiredImagesVersion;
+        Assert.AreEqual(SwapchainStatus.Success, s.Acquire());
+        Assert.AreEqual(version, GD.RetiredImagesVersion);
+        Assert.AreEqual(SwapchainStatus.Success, s.Present());
     }
 
     [TestMethod]
@@ -125,7 +193,9 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
     {
         if (!OperatingSystem.IsMacOS() || !GD.EnabledExtensions.Contains("VK_EXT_hdr_metadata")) Assert.Inconclusive("Needs Metal and HDR metadata.");
         var format = new SwapchainFormat(PixelFormat.R16_G16_B16_A16_Float, SwapchainColorSpace.Rec2020Pq);
-        using var s = GD.CreateSwapchain(new SwapchainDescription(CreateSource(), InitialWidth, InitialHeight, null, true) { PreferredFormat = format });
+        var source = CreateSource();
+        if (!GD.Adapter.GetSwapchainFormats(source).Contains(format)) Assert.Inconclusive("Needs PQ on the layer.");
+        using var s = GD.CreateSwapchain(new SwapchainDescription(source, InitialWidth, InitialHeight, null, true) { PreferredFormat = format });
         Assert.IsTrue(s.TrySetHdrMetadata(new HdrMetadata { MaxLuminance = 1000, MaxContentLightLevel = 900 }));
         var getter = sel_registerName("EDRMetadata");
         Assert.AreNotEqual(0, objc_msgSend(_layer, getter));
@@ -582,12 +652,13 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
         return image;
     }
 
-    private SwapchainSource CreateSource()
+    private SwapchainSource CreateSource(bool observeColorSpace = false)
     {
         if (OperatingSystem.IsMacOS())
         {
             if (!GD.Adapter.Manager.EnabledInstanceExtensions.Contains("VK_EXT_metal_surface")) Assert.Inconclusive("No Metal surface.");
-            _layer = objc_msgSend(objc_getClass("CAMetalLayer"), sel_registerName("new"));
+            var layerClass = observeColorSpace ? ObservedLayer.Value : objc_getClass("CAMetalLayer");
+            _layer = objc_msgSend(layerClass, sel_registerName("new"));
             Assert.AreNotEqual(0, _layer);
             ResizeWindow(InitialWidth, InitialHeight);
             return SwapchainSource.CreateMetalLayer(_layer);
@@ -616,6 +687,39 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
     private readonly record struct Rect(double X, double Y, double Width, double Height);
 
     private const string ObjC = "/usr/lib/libobjc.A.dylib";
+
+    // Override the setter on a test subclass only. The driver configures the layer on the window thread.
+    [ThreadStatic] private static Action? _onSetColorSpace;
+    private static readonly Lazy<nint> ObservedLayer = new(CreateObservedLayerClass);
+
+    private static unsafe nint CreateObservedLayerClass()
+    {
+        var type = objc_allocateClassPair(objc_getClass("CAMetalLayer"), "XenoAtomTestMetalLayer", 0);
+        Assert.AreNotEqual(0, type);
+        Assert.IsTrue(class_addMethod(type, sel_registerName("setColorspace:"), &SetColorSpace, "v@:^{CGColorSpace=}"));
+        objc_registerClassPair(type);
+        return type;
+    }
+
+    [UnmanagedCallersOnly]
+    private static unsafe void SetColorSpace(nint layer, nint selector, nint colorSpace)
+    {
+        class_getMethodImplementation(objc_getClass("CAMetalLayer"), selector)(layer, selector, colorSpace);
+        _onSetColorSpace?.Invoke();
+    }
+
+    [LibraryImport(ObjC, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint objc_allocateClassPair(nint parent, string name, nuint extraBytes);
+
+    [LibraryImport(ObjC)]
+    private static partial void objc_registerClassPair(nint type);
+
+    [LibraryImport(ObjC, StringMarshalling = StringMarshalling.Utf8)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    private static unsafe partial bool class_addMethod(nint type, nint selector, delegate* unmanaged<nint, nint, nint, void> method, string types);
+
+    [LibraryImport(ObjC)]
+    private static unsafe partial delegate* unmanaged<nint, nint, nint, void> class_getMethodImplementation(nint type, nint selector);
 
     [LibraryImport(ObjC, StringMarshalling = StringMarshalling.Utf8)]
     private static partial nint objc_getClass(string name);

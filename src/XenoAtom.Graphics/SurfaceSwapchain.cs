@@ -44,6 +44,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     private readonly bool _colorSrgb;
     private readonly bool _preferBgraOrder;
     private readonly Surface? _surface;
+    private readonly MetalLayerSwapchainSource? _metalLayer;
 
     // The semaphores signaled by the acquisitions. One is free again when the submission that waits for it is completed.
     private readonly List<GraphicsSemaphore> _acquireSemaphores = new();
@@ -66,6 +67,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         _preferredFormat = description.PreferredFormat;
         _preferBgraOrder = description.PreferBgraOrder;
         _depthFormat = description.DepthFormat;
+        _metalLayer = description.Source as MetalLayerSwapchainSource;
         try
         {
             _surface = new Surface(device, _functions, VkSurfaceUtil.CreateSurface(device.Adapter.Manager, description.Source));
@@ -119,6 +121,10 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     public SwapchainFormat? ActiveFormat => _swapchain?.Format;
 
     /// <summary>Sets static HDR metadata on the swapchain thread. The same format keeps it across resizes.</summary>
+    /// <remarks>
+    /// On KosmicKrisp, set it before <see cref="Swapchain.Acquire()"/> for the frame. After changing <see cref="PreferredFormat"/>,
+    /// call <see cref="Swapchain.Resize"/> first to apply the new pair. Metadata changes the scale of <see cref="SwapchainColorSpace.ScRgb"/>.
+    /// </remarks>
     /// <param name="metadata">The mastering display and content light levels.</param>
     /// <returns>False without an active HDR pair or <c>VK_EXT_hdr_metadata</c>. True means the driver received it, not that the screen used it.</returns>
     /// <exception cref="ArgumentException">A chromaticity or luminance is invalid.</exception>
@@ -253,12 +259,15 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     // Returns false when the window has no size
     private bool TryCreateSwapchain()
     {
+        // The driver can send window messages during creation. Apply changes made by a handler to the next frame.
+        var preferredFormat = _preferredFormat;
+        var syncToVerticalBlank = _syncToVerticalBlank;
         _mustRecreate = true;
         var physicalDevice = Device.Adapter.VkPhysicalDevice;
         _functions.vkGetPhysicalDeviceSurfaceCapabilitiesKHR.Invoke(physicalDevice, _surface!.Handle, out var capabilities).VkCheck("Unable to get the capabilities of a surface.");
         if (capabilities.maxImageExtent.width == 0 || capabilities.maxImageExtent.height == 0) return false;
 
-        var (format, active, colorFormat) = ChooseFormat();
+        var (format, active, colorFormat) = ChooseFormat(preferredFormat);
         var pixelFormat = active.Format;
         var isMutable = colorFormat != pixelFormat;
         var viewFormats = stackalloc VkFormat[2];
@@ -276,7 +285,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             pNext = isMutable ? &formatList : null,
             flags = isMutable ? VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR : default,
             surface = _surface.Handle,
-            presentMode = ChoosePresentMode(),
+            presentMode = ChoosePresentMode(syncToVerticalBlank),
             imageFormat = format.format,
             imageColorSpace = format.colorSpace,
             imageExtent = extent,
@@ -334,10 +343,14 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         if (_hdrMetadata is { } hdr)
         {
             if (hdr.Format == active) swapchain.SetHdrMetadata(hdr.Value);
-            else _hdrMetadata = null;
+            else
+            {
+                if (OperatingSystem.IsMacOS()) _metalLayer?.ClearHdrMetadata();
+                _hdrMetadata = null;
+            }
         }
         _swapchain = swapchain;
-        _mustRecreate = false;
+        _mustRecreate = _preferredFormat != preferredFormat || _syncToVerticalBlank != syncToVerticalBlank;
         return true;
     }
 
@@ -369,14 +382,14 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     }
 
     // Returns the format of the surface, the one of its images, and the one in which they are rendered
-    private (VkSurfaceFormatKHR, SwapchainFormat, PixelFormat) ChooseFormat()
+    private (VkSurfaceFormatKHR, SwapchainFormat, PixelFormat) ChooseFormat(SwapchainFormat? preferredFormat)
     {
         var formats = VkSurfaceUtil.GetFormats(Device.Adapter, _surface!.Handle);
-        if (_preferredFormat is { } preferred)
+        if (preferredFormat is { } preferred)
         {
             foreach (var native in formats)
             {
-                if (VkSurfaceUtil.GetFormat(native) == preferred) return (native, preferred, preferred.Format);
+                if (VkSurfaceUtil.GetFormat(native, Device.Adapter.Manager.EnabledInstanceExtensions) == preferred) return (native, preferred, preferred.Format);
             }
         }
 
@@ -413,7 +426,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         return VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR;
     }
 
-    private VkPresentModeKHR ChoosePresentMode()
+    private VkPresentModeKHR ChoosePresentMode(bool syncToVerticalBlank)
     {
         var physicalDevice = Device.Adapter.VkPhysicalDevice;
         _functions.vkGetPhysicalDeviceSurfacePresentModesKHR.Invoke(physicalDevice, _surface!.Handle, out var count).VkCheck("Unable to get the present modes of a surface.");
@@ -421,7 +434,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         _functions.vkGetPhysicalDeviceSurfacePresentModesKHR.Invoke(physicalDevice, _surface.Handle, modes).VkCheck("Unable to get the present modes of a surface.");
 
         // Always supported, and the only one that never shows a part of two images
-        if (_syncToVerticalBlank) return VK_PRESENT_MODE_FIFO_KHR;
+        if (syncToVerticalBlank) return VK_PRESENT_MODE_FIFO_KHR;
         ReadOnlySpan<VkPresentModeKHR> wantedModes = [VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR];
         foreach (var mode in wantedModes)
         {
