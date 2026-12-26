@@ -182,8 +182,8 @@ internal sealed class UploadChunkList(UploadChunkPool pool)
             chunk = pool.Rent(size);
             _chunks.Add(chunk);
 
-            // A chunk made for one large upload does not replace the current one
-            if (_current is null || chunk.Size == UploadChunkPool.ChunkSize) _current = chunk;
+            // The next data goes where the most space is left. A chunk filled by one large upload does not replace the current one.
+            if (_current is null || chunk.Size - size > _current.Size - _current.Used) _current = chunk;
             start = 0;
         }
 

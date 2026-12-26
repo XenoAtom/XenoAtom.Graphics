@@ -96,6 +96,41 @@ public class UploadChunkTests : GraphicsDeviceTestBase
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void SpaceLeftInALargeChunk_IsUsedByTheNextData(bool isTransient)
+    {
+        // The pool is full: another chunk would be created and destroyed in each frame
+        const uint pieceSize = 8 * 1024 * 1024;
+        var pool = isTransient ? GD.TransientChunks : GD.UploadChunks;
+        UploadChunk[] chunks = [pool.Rent(pieceSize * 4), pool.Rent(pieceSize * 4)];
+        foreach (var chunk in chunks) pool.Return(chunk);
+
+        var list = new UploadChunkList(pool);
+        for (var frame = 0; frame < 3; frame++)
+        {
+            var full = list.Allocate(pieceSize * 4, 16, out _);
+            var shared = list.Allocate(pieceSize, 16, out var firstOffset);
+            Assert.AreSame(shared, list.Allocate(pieceSize, 16, out var secondOffset));
+            Assert.AreEqual((0u, pieceSize), (firstOffset, secondOffset));
+            CollectionAssert.AreEquivalent(chunks, new[] { full, shared });
+            list.Release();
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void FullLargeChunk_DoesNotReplaceTheCurrentOne(bool isTransient)
+    {
+        var list = new UploadChunkList(isTransient ? GD.TransientChunks : GD.UploadChunks);
+        var current = list.Allocate(SmallSize, 16, out _);
+        Assert.AreNotSame(current, list.Allocate(LargeSize, 16, out _));
+        Assert.AreSame(current, list.Allocate(SmallSize, 16, out _));
+        list.Release();
+    }
+
+    [TestMethod]
     public void OldTransientRange_IsRefusedInTheSameWayWithoutItsChunk()
     {
         var destination = GD.CreateBuffer(new BufferDescription(256, BufferUsage.StructuredBufferReadWrite));
