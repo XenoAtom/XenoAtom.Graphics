@@ -79,7 +79,7 @@ var canUseBC = (device.Features & GraphicsFeatures.TextureCompressionBC) != 0;
 
 `GraphicsAdapter.Limits` has the maximum sizes and counts, such as the size of a texture or the textures that a shader can read. `GraphicsDevice.GetPixelFormatSupport` says what is possible with a format.
 
-To start faster, store `GraphicsDevice.GetPipelineCacheData` when the application ends, and give it to `GraphicsDeviceOptions.PipelineCacheData` the next time.
+To start faster, store `GraphicsDevice.GetPipelineCacheData` when the application ends, and give it to `GraphicsDeviceOptions.PipelineCacheData` the next time. Data that is damaged, or that comes from an older version of the library or from another GPU or driver, is ignored: the device starts with an empty cache, and the log says why at the level `Info`. The library finds damage, but not a change that somebody makes on purpose: store the file in a folder that only the user can write.
 
 ## Resources and lifetime
 

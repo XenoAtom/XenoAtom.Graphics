@@ -50,6 +50,8 @@ public sealed unsafe class GraphicsManager : GraphicsObject
 
     private readonly GCHandle _thisHandle;
     private readonly DebugLogDelegate? _debugLog;
+    private readonly DebugLogLevel _debugLogLevel;
+    private readonly DebugLogKind _debugLogKind;
     private readonly GraphicsAdapter[] _adapters;
     private readonly HashSet<string> _enabledExtensions = new(StringComparer.Ordinal);
     private readonly VkDebugUtilsMessengerEXT _debugMessenger;
@@ -75,6 +77,8 @@ public sealed unsafe class GraphicsManager : GraphicsObject
         }
 
         _debugLog = options.Debug ? options.DebugLog : null;
+        _debugLogLevel = options.DebugLogLevel;
+        _debugLogKind = options.DebugLogKind;
 
         var availableExtensions = EnumerateInstanceExtensions(null);
         var layers = new List<string>();
@@ -131,7 +135,7 @@ public sealed unsafe class GraphicsManager : GraphicsObject
         }
 
         // Otherwise, the application would think that its calls are checked
-        if (options.Debug && (options.DebugLogLevel & DebugLogLevel.Warning) != 0 && (options.DebugLogKind & DebugLogKind.Validation) != 0)
+        if (options.Debug)
         {
             if (validationLayerVersion is null)
             {
@@ -473,8 +477,12 @@ public sealed unsafe class GraphicsManager : GraphicsObject
         return VK_FALSE;
     }
 
-    private void Log(DebugLogLevel level, DebugLogKind kind, string message)
+    /// <summary>
+    /// Logs a message when the options ask for its level and its kind.
+    /// </summary>
+    internal void Log(DebugLogLevel level, DebugLogKind kind, string message)
     {
+        if ((level & _debugLogLevel) == 0 || (kind & _debugLogKind) == 0) return;
         try
         {
             _debugLog?.Invoke(level, kind, message);

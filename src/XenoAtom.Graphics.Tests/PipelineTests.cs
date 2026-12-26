@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using XenoAtom.Graphics.Vk;
 
 namespace XenoAtom.Graphics.Tests
 {
@@ -181,13 +183,64 @@ namespace XenoAtom.Graphics.Tests
         [TestMethod]
         public void PipelineCacheData_IsGivenBackToAnotherDevice()
         {
+            var emptyLength = GD.GetPipelineCacheData().Length;
             var data = CreateIncrementPipeline(GD);
-            using var device = GD.Adapter.CreateDevice(new GraphicsDeviceOptions { PipelineCacheData = data });
+            var log = new List<string>();
+            var length = GetCacheLengthOfNewDevice(data, log);
+            Assert.IsTrue(PipelineCacheHash.IsPresent(data) && PipelineCacheHash.IsRight(data));
 
             // Lavapipe has no cache, and returns an incomplete header
-            if (GD.Adapter.Kind == GraphicsAdapterKind.Cpu) return;
+            if (data.Length == emptyLength) Assert.Inconclusive("The driver has no pipeline cache.");
             Assert.IsTrue(GD.Adapter.IsPipelineCacheCompatible(data));
-            Assert.IsTrue(device.GetPipelineCacheData().Length >= data.Length, "The device starts with the pipelines of the other one");
+            Assert.IsTrue(length >= data.Length, "The device starts with the pipelines of the other one");
+            Assert.AreEqual(0, log.Count, string.Join('\n', log));
+        }
+
+        [TestMethod]
+        [DataRow("One bit of the data", "its hash is wrong")]
+        [DataRow("One bit of the marker", "it has no hash")]
+        [DataRow("One bit of the hash", "its hash is wrong")]
+        [DataRow("Random bytes after the header", "its hash is wrong")]
+        [DataRow("Random bytes after the header, without a hash", "it has no hash")]
+        [DataRow("Without a hash", "it has no hash")]
+        [DataRow("Without the last byte", "it has no hash")]
+        [DataRow("First half", "it has no hash")]
+        [DataRow("Only the hash", "its hash is wrong")]
+        [DataRow("One byte", "it has no hash")]
+        [DataRow("Another driver", "it comes from another GPU")]
+        [DataRow("Empty", null)]
+        public void PipelineCacheData_ThatIsNotRight_IsIgnored(string change, string? reason)
+        {
+            var emptyLength = GD.GetPipelineCacheData().Length;
+            var data = CreateIncrementPipeline(GD);
+            var hashOffset = data.Length - PipelineCacheHash.Size;
+            const int HeaderSize = 32;
+            var random = new byte[1000];
+            new Random(1).NextBytes(random);
+            switch (change)
+            {
+                case "One bit of the data": data[hashOffset - 1] ^= 1; break;
+                case "One bit of the marker": data[hashOffset] ^= 1; break;
+                case "One bit of the hash": data[^1] ^= 1; break;
+                case "Random bytes after the header": data = [.. data[..HeaderSize], .. random, .. data[hashOffset..]]; break;
+                case "Random bytes after the header, without a hash": data = [.. data[..HeaderSize], .. random]; break;
+                case "Without a hash": data = data[..hashOffset]; break;
+                case "Without the last byte": data = data[..^1]; break;
+                case "First half": data = data[..(data.Length / 2)]; break;
+                case "Only the hash": data = data[hashOffset..]; break;
+                case "One byte": data = data[..1]; break;
+                case "Another driver":
+                    data[HeaderSize - 1] ^= 1;
+                    PipelineCacheHash.Write(data);
+                    break;
+                case "Empty": data = []; break;
+                default: throw new ArgumentException(change);
+            }
+
+            var log = new List<string>();
+            Assert.AreEqual(emptyLength, GetCacheLengthOfNewDevice(data, log), "The device starts with an empty cache");
+            Assert.AreEqual(reason is null ? 0 : 1, log.Count, string.Join('\n', log));
+            if (reason is not null) StringAssert.Contains(log[0], reason);
         }
 
         [TestMethod]
@@ -211,6 +264,24 @@ namespace XenoAtom.Graphics.Tests
 
             using var device = GD.Adapter.CreateDevice(new GraphicsDeviceOptions { PipelineCacheData = new byte[100] });
             CreateIncrementPipeline(device);
+        }
+
+        /// <summary>
+        /// Creates a device with the data of a pipeline cache, and gets the size of the data that it starts with.
+        /// </summary>
+        private int GetCacheLengthOfNewDevice(byte[] data, List<string> log)
+        {
+            using var manager = GraphicsManager.Create(new GraphicsManagerOptions(true, (level, _, message) =>
+            {
+                if (level == DebugLogLevel.Info && message.StartsWith("The data of the pipeline cache is ignored")) log.Add(message);
+            }, DebugLogLevel.Info, DebugLogKind.General));
+            Assert.IsTrue(manager.TryGetAdapterByUuid(GD.Adapter.DeviceUuid, out var adapter));
+            using var device = adapter.CreateDevice(new GraphicsDeviceOptions { PipelineCacheData = data });
+            var length = device.GetPipelineCacheData().Length;
+
+            // The driver can use this cache
+            CreateIncrementPipeline(device);
+            return length;
         }
 
         private static byte[] CreateIncrementPipeline(GraphicsDevice device)

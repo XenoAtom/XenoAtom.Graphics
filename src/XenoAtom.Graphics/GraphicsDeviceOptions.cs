@@ -56,10 +56,14 @@ public struct GraphicsDeviceOptions
     public bool PreferStandardClipSpaceYDirection;
 
     /// <summary>
-    /// What <see cref="GraphicsDevice.GetPipelineCacheData"/> returned in an earlier run, so that the driver does not compile the same pipelines again. It is ignored when it comes
-    /// from another GPU or from another version of the driver. It can be released once the device is created.
+    /// What <see cref="GraphicsDevice.GetPipelineCacheData"/> returned in an earlier run, so that the driver does not compile the same pipelines again. It can be released once
+    /// the device is created.
     /// </summary>
-    /// <remarks>The driver trusts this data: do not load it from a place where others can write.</remarks>
+    /// <remarks>
+    /// <para>Data that is damaged, or that comes from an older version of the library, from another GPU or from another version of the driver, is ignored: the device starts with an empty cache, and
+    /// <see cref="GraphicsManagerOptions.DebugLog"/> receives one message that says why, when the options ask for the level <see cref="DebugLogLevel.Info"/>.</para>
+    /// <para>The library finds damage with a hash, but not a change that somebody makes on purpose, and the driver trusts the data: store it in a folder that only the user can write.</para>
+    /// </remarks>
     public ReadOnlyMemory<byte> PipelineCacheData;
 
     /// <summary>

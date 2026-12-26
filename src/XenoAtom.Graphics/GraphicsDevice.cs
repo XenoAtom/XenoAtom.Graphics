@@ -232,7 +232,11 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
     /// <summary>
     /// Gets what the driver has compiled for the pipelines of this device, to give it to <see cref="GraphicsDeviceOptions.PipelineCacheData"/> in the next run.
     /// </summary>
-    /// <returns>The data. Its content depends on the driver.</returns>
+    /// <returns>The data of the driver, and a hash that the library adds at the end to find damage.</returns>
+    /// <remarks>
+    /// Data that is damaged, or that comes from an older version of the library, from another GPU or from another version of the driver, is ignored by the next device. The hash finds damage, but not
+    /// a change that somebody makes on purpose: store the data in a folder that only the user can write.
+    /// </remarks>
     /// <exception cref="GraphicsException">The driver failed.</exception>
     /// <exception cref="ObjectDisposedException">The device is disposed.</exception>
     public byte[] GetPipelineCacheData()
@@ -242,14 +246,16 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
         {
             nuint size = 0;
             vkGetPipelineCacheData(VkDevice, VkPipelineCache, &size, null).VkCheck("Unable to get the size of the pipeline cache.");
-            var data = new byte[size];
+            var data = new byte[size + PipelineCacheHash.Size];
             VkResult result;
             fixed (byte* pData = data) result = vkGetPipelineCacheData(VkDevice, VkPipelineCache, &size, pData);
 
             // Another thread has created a pipeline since the first call
             if (result == VK_INCOMPLETE) continue;
             result.VkCheck("Unable to get the pipeline cache.");
-            return size == (nuint)data.Length ? data : data[..(int)size];
+            Array.Resize(ref data, (int)size + PipelineCacheHash.Size);
+            PipelineCacheHash.Write(data);
+            return data;
         }
     }
 
@@ -321,14 +327,41 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
 
     private VkPipelineCache CreatePipelineCache(ReadOnlySpan<byte> data)
     {
-        // Drivers check the header too, but not all of them do it well
-        if (!Adapter.IsPipelineCacheCompatible(data)) data = default;
+        data = GetUsablePipelineCacheData(data);
         fixed (byte* pData = data)
         {
             var info = new VkPipelineCacheCreateInfo { initialDataSize = (nuint)data.Length, pInitialData = pData };
             vkCreatePipelineCache(VkDevice, info, null, out var cache).VkCheck("Unable to create a pipeline cache.");
             return cache;
         }
+    }
+
+    /// <summary>
+    /// Gets the part of the data for the driver, or nothing when it cannot be used. The driver may check only the header, and crash with damaged data.
+    /// </summary>
+    private ReadOnlySpan<byte> GetUsablePipelineCacheData(ReadOnlySpan<byte> data)
+    {
+        // The application has no data yet
+        if (data.IsEmpty) return default;
+
+        string reason;
+        if (!PipelineCacheHash.IsPresent(data))
+        {
+            reason = "it has no hash. It is incomplete, or an older version of the library wrote it";
+        }
+        else if (!PipelineCacheHash.IsRight(data))
+        {
+            reason = "its hash is wrong. It is damaged";
+        }
+        else
+        {
+            data = data[..^PipelineCacheHash.Size];
+            if (Adapter.IsPipelineCacheCompatible(data)) return data;
+            reason = "it comes from another GPU or another version of the driver";
+        }
+
+        Adapter.Manager.Log(DebugLogLevel.Info, DebugLogKind.General, $"The data of the pipeline cache is ignored: {reason}.");
+        return default;
     }
 
     /// <summary>
