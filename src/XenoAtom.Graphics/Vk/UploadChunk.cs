@@ -190,6 +190,13 @@ internal sealed class UploadChunkList(UploadChunkPool pool)
     private readonly List<UploadChunk> _chunks = new();
     private UploadChunk? _current;
 
+    /// <summary>
+    /// The count of chunks for which there is room.
+    /// </summary>
+    public int Capacity => _chunks.Capacity;
+
+    public void EnsureCapacity(int count) => _chunks.EnsureCapacity(count);
+
     public UploadChunk Allocate(uint size, uint alignment, out uint offset)
     {
         Debug.Assert(BitOperations.IsPow2(alignment));

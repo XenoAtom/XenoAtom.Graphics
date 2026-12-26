@@ -139,6 +139,16 @@ internal sealed unsafe class BarrierBatch
 
     public bool IsEmpty => _imageCount == 0 && !HasMemoryBarrier;
 
+    /// <summary>
+    /// The count of image barriers for which there is room.
+    /// </summary>
+    public int ImageCapacity => _images.Length;
+
+    public void EnsureCapacity(int imageCount)
+    {
+        if (_images.Length < imageCount) Array.Resize(ref _images, imageCount);
+    }
+
     public void AddMemory(VkPipelineStageFlags2 sourceStages, VkAccessFlags2 sourceAccess, VkPipelineStageFlags2 destinationStages, VkAccessFlags2 destinationAccess)
     {
         SourceStages |= sourceStages;
@@ -272,7 +282,7 @@ internal sealed class ResourceTracker
     private int _entryCount;
     private uint _generation = 1;
 
-    // The entries with something that the next pass may read
+    // The entries with something that the next pass may read. There is always room for all of them.
     private int[] _modified = new int[32];
     private int _modifiedCount;
     private uint _batch = 1;
@@ -301,6 +311,22 @@ internal sealed class ResourceTracker
     public bool IsInPass { get; private set; }
 
     public int ResourceCount => _entryCount;
+
+    /// <summary>
+    /// The count of object ids, of resources and of <see cref="GuardedTextures"/> for which there is room.
+    /// </summary>
+    public (int IdCount, int ResourceCount, int GuardedTextureCount) Capacity => (_slots.Length, _entries.Length, _guardedTextures.Capacity);
+
+    public void EnsureCapacity(int idCount, int resourceCount, int guardedTextureCount)
+    {
+        if (_slots.Length < idCount) Array.Resize(ref _slots, idCount);
+        if (_entries.Length < resourceCount)
+        {
+            Array.Resize(ref _entries, resourceCount);
+            Array.Resize(ref _modified, resourceCount);
+        }
+        _guardedTextures.EnsureCapacity(guardedTextureCount);
+    }
 
     /// <summary>
     /// True for the recording of a command buffer, and false for the ones of the device itself.
@@ -532,7 +558,7 @@ internal sealed class ResourceTracker
     private ref Entry GetEntry(int id, GraphicsObject? owner, TrackedImage? image = null)
     {
         if (image is { IsRetired: true }) ThrowRetired();
-        if (id >= _slots.Length) Array.Resize(ref _slots, Math.Max(id + 1, Math.Max(64, _slots.Length * 2)));
+        if (id >= _slots.Length) EnsureCapacity(Math.Max(id + 1, Math.Max(64, _slots.Length * 2)), 0, 0);
         ref var slot = ref _slots[id];
         if (slot.Generation == _generation)
         {
@@ -544,7 +570,7 @@ internal sealed class ResourceTracker
 
         // First use in this recording
         owner?.AddReference();
-        if (_entryCount == _entries.Length) Array.Resize(ref _entries, _entryCount * 2);
+        if (_entryCount == _entries.Length) EnsureCapacity(0, _entryCount * 2, 0);
         slot = new Slot { Generation = _generation, Index = _entryCount };
         ref var entry = ref _entries[_entryCount++];
         entry = new Entry { Id = id, Owner = owner, Image = image };
@@ -561,7 +587,6 @@ internal sealed class ResourceTracker
     {
         if (entry.IsInModified) return;
         entry.IsInModified = true;
-        if (_modifiedCount == _modified.Length) Array.Resize(ref _modified, _modifiedCount * 2);
         _modified[_modifiedCount++] = _slots[entry.Id].Index;
     }
 

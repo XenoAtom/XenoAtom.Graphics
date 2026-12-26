@@ -54,6 +54,10 @@ public sealed unsafe partial class GraphicsDevice
 
     private readonly Lock _recordingLock = new();
     private readonly Stack<CommandRecording> _recordings = new();
+    private int _recordingCount;
+
+    // What all the recordings of the pool have room for
+    private RecordingCapacity _recordingCapacity;
     private ulong _generation;
 
     /// <summary>
@@ -238,11 +242,18 @@ public sealed unsafe partial class GraphicsDevice
     internal CommandRecording RentRecording(CommandBufferBeginFlags flags)
     {
         CommandRecording? recording;
+        RecordingCapacity capacity;
         lock (_recordingLock)
         {
-            _recordings.TryPop(out recording);
+            // There is always room for all the recordings, so that their return does not allocate
+            if (!_recordings.TryPop(out recording)) _recordings.EnsureCapacity(++_recordingCount);
+            capacity = _recordingCapacity;
         }
-        recording ??= new CommandRecording(this);
+        if (recording is null)
+        {
+            recording = new CommandRecording(this);
+            recording.EnsureCapacity(capacity);
+        }
         try
         {
             recording.Begin(flags);
@@ -262,6 +273,12 @@ public sealed unsafe partial class GraphicsDevice
         lock (_recordingLock)
         {
             _recordings.Push(recording);
+            var capacity = recording.Capacity;
+            if (capacity == _recordingCapacity) return;
+
+            // Any of them can be the next one for the largest command buffer, also a long time after its first use. If each one grew only then, a later frame would allocate again.
+            _recordingCapacity = RecordingCapacity.Max(_recordingCapacity, capacity);
+            foreach (var other in _recordings) other.EnsureCapacity(_recordingCapacity);
         }
     }
 

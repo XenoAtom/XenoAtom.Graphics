@@ -6,6 +6,7 @@ using System;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using XenoAtom.Graphics.Utilities;
 using XenoAtom.Graphics.Vk;
 using XenoAtom.Interop;
 
@@ -633,6 +634,97 @@ public class SubmissionTests : GraphicsDeviceTestBase
                     => Enumerable.Range(0, count).Select(i => i == 1 ? (BindableResource)bindings.Destination : new DeviceBufferRange(bindings.Source, offset, sizeof(uint))).ToArray();
             }
         }
+    }
+
+    [TestMethod]
+    public void LargeRecording_InAnyPlaceOfThePool_DoesNotAllocate()
+    {
+        // With the first device, all the methods run once
+        MeasureLargeRecordings(GD.Adapter);
+        Assert.AreEqual(0, MeasureLargeRecordings(GD.Adapter));
+    }
+
+    // Three command buffers take a recording at the same time. Only the last one needs more than the first length of the arrays. Returns what is allocated after the first frame.
+    private static long MeasureLargeRecordings(GraphicsAdapter adapter)
+    {
+        const uint ChunkSize = 256 * 1024;
+        const int ChunkCount = 5;
+        var resources = new DisposeCollector();
+        using var device = adapter.CreateDevice(new GraphicsDeviceOptions { OnResourceCreated = resource => resources.Add(resource) });
+        var layout = device.CreateResourceLayout(new ResourceLayoutDescription(
+            new ResourceLayoutElementDescription("CopySrc", ResourceKind.StructuredBufferReadOnly, ShaderStages.Compute),
+            new ResourceLayoutElementDescription("CopyDst", ResourceKind.StructuredBufferReadWrite, ShaderStages.Compute)));
+        var pipeline = device.CreateComputePipeline(new ComputePipelineDescription(TestShaders.LoadCompute(device, "FillBuffer"), layout));
+        var buffers = Enumerable.Range(0, 100).Select(_ => device.CreateBuffer(new BufferDescription(16, BufferUsage.StructuredBufferReadWrite))).ToArray();
+        var textures = Enumerable.Range(0, 20)
+            .Select(_ => device.CreateTexture(TextureDescription.Texture2D(1, 1, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Sampled))).ToArray();
+        var destination = device.CreateBuffer(new BufferDescription(ChunkSize, BufferUsage.VertexBuffer));
+        var data = new byte[ChunkSize];
+        var commands = Enumerable.Range(0, 3).Select(_ => device.CreateCommandBuffer()).ToArray();
+
+        Frame(0);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 9; i++) Frame(i % commands.Length);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        resources.DisposeAll();
+        return allocated;
+
+        // The pool gives the last recording that came back. The command buffers begin in another order each time, so that the last one does not always get the same recording.
+        void Frame(int first)
+        {
+            for (var i = 0; i < commands.Length; i++) commands[(first + i) % commands.Length].Begin();
+            foreach (var cb in commands)
+            {
+                if (cb == commands[^1]) RecordLarge(cb);
+                else cb.UpdateBuffer(buffers[0], 0, 1u);
+                cb.End();
+                device.Submit(cb);
+            }
+            device.WaitForIdle();
+            foreach (var cb in commands) cb.Reset();
+        }
+
+        void RecordLarge(CommandBuffer cb)
+        {
+            foreach (var buffer in buffers) cb.UpdateBuffer(buffer, 0, 1u);
+            foreach (var texture in textures) cb.ClearTexture(texture);
+            for (var i = 0; i < ChunkCount; i++)
+            {
+                cb.UpdateBuffer(destination, 0, data);
+                cb.AllocateTransient(ChunkSize, out _);
+            }
+            cb.SetPipeline(pipeline);
+            cb.SetComputeResources(0, buffers[0], buffers[1]);
+            cb.Dispatch(1, 1, 1);
+        }
+    }
+
+    [TestMethod]
+    public void LastRecording_ThatComesBack_DoesNotAllocate()
+    {
+        var recordings = Enumerable.Range(0, 33).Select(_ => GD.RentRecording(CommandBufferBeginFlags.OneTime)).ToArray();
+        foreach (var recording in recordings.AsSpan(1)) recording.Release();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        recordings[0].Release();
+        Assert.AreEqual(0, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
+    [TestMethod]
+    public void Recordings_GetTheCapacityOfTheLargestOne()
+    {
+        var capacity = new RecordingCapacity(1000, 200, 8, 64, 16, 32, 128);
+        var recordings = Enumerable.Range(0, 3).Select(_ => GD.RentRecording(CommandBufferBeginFlags.OneTime)).ToArray();
+
+        // One comes back before the largest one, and one after it
+        recordings[1].EnsureCapacity(capacity);
+        foreach (var recording in recordings) recording.Release();
+        foreach (var recording in recordings) Assert.AreEqual(capacity, recording.Capacity);
+
+        // The last one is new
+        var others = Enumerable.Range(0, recordings.Length + 1).Select(_ => GD.RentRecording(CommandBufferBeginFlags.OneTime)).ToArray();
+        CollectionAssert.DoesNotContain(recordings, others[^1]);
+        Assert.AreEqual(capacity, others[^1].Capacity);
+        foreach (var recording in others) recording.Release();
     }
 
     [TestMethod]

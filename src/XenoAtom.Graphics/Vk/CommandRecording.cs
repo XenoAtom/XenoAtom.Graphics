@@ -67,6 +67,27 @@ internal sealed unsafe partial class CommandRecording
     public ulong Generation { get; private set; }
 
     /// <summary>
+    /// What this object has room for. It keeps it for its next recordings.
+    /// </summary>
+    public RecordingCapacity Capacity
+    {
+        get
+        {
+            var (idCount, resourceCount, guardedTextureCount) = Resources.Capacity;
+            return new RecordingCapacity(idCount, resourceCount, guardedTextureCount, Resources.Barriers.ImageCapacity, _uploads.Capacity, _transients.Capacity, _descriptorPools.Capacity);
+        }
+    }
+
+    public void EnsureCapacity(in RecordingCapacity capacity)
+    {
+        Resources.EnsureCapacity(capacity.IdCount, capacity.ResourceCount, capacity.GuardedTextureCount);
+        Resources.Barriers.EnsureCapacity(capacity.ImageBarrierCount);
+        _uploads.EnsureCapacity(capacity.UploadChunkCount);
+        _transients.EnsureCapacity(capacity.TransientChunkCount);
+        _descriptorPools.EnsureCapacity(capacity.DescriptorPoolCount);
+    }
+
+    /// <summary>
     /// Checks whether a recording made with this object is released. It can be called from any thread, also when the object is used by another recording since.
     /// </summary>
     public bool IsReleased(ulong generation) => Volatile.Read(ref _releasedGeneration) >= generation;
@@ -319,4 +340,23 @@ internal sealed unsafe partial class CommandRecording
         vkCreateDescriptorPool(_device.VkDevice, info, null, out var pool).VkCheck("Unable to create a descriptor pool.");
         return pool;
     }
+}
+
+/// <summary>
+/// The lengths of the arrays and of the lists of a <see cref="CommandRecording"/>.
+/// </summary>
+internal readonly record struct RecordingCapacity(
+    int IdCount, int ResourceCount, int GuardedTextureCount, int ImageBarrierCount, int UploadChunkCount, int TransientChunkCount, int DescriptorPoolCount)
+{
+    /// <summary>
+    /// Gets the larger one of each count.
+    /// </summary>
+    public static RecordingCapacity Max(in RecordingCapacity left, in RecordingCapacity right) => new(
+        Math.Max(left.IdCount, right.IdCount),
+        Math.Max(left.ResourceCount, right.ResourceCount),
+        Math.Max(left.GuardedTextureCount, right.GuardedTextureCount),
+        Math.Max(left.ImageBarrierCount, right.ImageBarrierCount),
+        Math.Max(left.UploadChunkCount, right.UploadChunkCount),
+        Math.Max(left.TransientChunkCount, right.TransientChunkCount),
+        Math.Max(left.DescriptorPoolCount, right.DescriptorPoolCount));
 }
