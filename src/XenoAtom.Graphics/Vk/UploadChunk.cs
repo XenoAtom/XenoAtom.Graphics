@@ -145,7 +145,7 @@ internal sealed class UploadChunkPool(GraphicsDevice device, bool isTransient)
     }
 
     /// <summary>
-    /// Destroys the chunks that nothing has used for some submissions and some time.
+    /// Destroys the chunks that nothing has used for some submissions and some time. It does not allocate, because it can happen in any frame.
     /// </summary>
     public void Trim()
     {

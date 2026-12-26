@@ -125,6 +125,38 @@ public class UploadChunkTests : GraphicsDeviceTestBase
     }
 
     [TestMethod]
+    [DataRow(false, ChunkSize)]
+    [DataRow(false, LargeSize)]
+    [DataRow(false, PoolSize)]
+    [DataRow(true, ChunkSize)]
+    [DataRow(true, LargeSize)]
+    [DataRow(true, PoolSize)]
+    public void ReleaseOfUnusedChunks_DoesNotAllocate(bool isTransient, uint size)
+    {
+        // The largest chunk has a memory block of its own, the other ones share theirs. Run alone, this test also checks the first release of the process.
+        var pool = isTransient ? GD.TransientChunks : GD.UploadChunks;
+        var before = UsedBytes;
+        Assert.AreEqual(0, Release(1));
+        Assert.AreEqual(0, Release((int)(PoolSize / size)));
+
+        long Release(int count)
+        {
+            var chunks = new UploadChunk[count];
+            for (var i = 0; i < count; i++) chunks[i] = pool.Rent(size);
+            foreach (var chunk in chunks) pool.Return(chunk);
+            for (var i = 0; i < UnusedSubmissionCount; i++) GD.WaitForIdle();
+            _time.Advance(UnusedTime);
+            Assert.IsTrue(UsedBytes >= before + (ulong)size * (uint)count, $"Released too early: {UsedBytes} bytes, {before} before");
+
+            var allocated = GC.GetAllocatedBytesForCurrentThread();
+            pool.Trim();
+            allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
+            Assert.AreEqual(before, UsedBytes);
+            return allocated;
+        }
+    }
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public void ChunksOfEveryTenthFrame_AreNotCreatedAgain(bool isTransient)

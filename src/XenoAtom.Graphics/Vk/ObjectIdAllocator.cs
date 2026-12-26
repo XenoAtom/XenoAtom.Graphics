@@ -20,7 +20,11 @@ internal sealed class ObjectIdAllocator
     {
         lock (_lock)
         {
-            return _free.TryDequeue(out var id, out _) ? id : _count++;
+            if (_free.TryDequeue(out var id, out _)) return id;
+
+            // There is always room for all the ids, so that Free does not allocate
+            _free.EnsureCapacity(_count + 1);
+            return _count++;
         }
     }
 

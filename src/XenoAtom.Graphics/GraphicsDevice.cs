@@ -58,6 +58,11 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
             ExternalFunctions = new ExternalFunctions(VkDevice, features);
 
             MemoryAllocator = new VkMemoryAllocator(VkDevice, adapter, _enabledExtensions.Contains(MemoryBudgetExtensionName));
+
+            // The runtime allocates managed memory when it looks for a native function, at the first call. These two free the upload chunks, which can happen in any frame: they are called here
+            // with nothing to destroy, as Vulkan allows.
+            vkDestroyBuffer(VkDevice, default, null);
+            vkFreeMemory(VkDevice, default, null);
             UploadChunks = new UploadChunkPool(this, isTransient: false);
             TransientChunks = new UploadChunkPool(this, isTransient: true);
             _timeline = CreateTimeline();
