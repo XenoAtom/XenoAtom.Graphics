@@ -14,7 +14,7 @@ namespace XenoAtom.Graphics;
 /// <summary>
 /// A graphics adapter of the system, capable of creating a <see cref="GraphicsDevice"/>. It belongs to its <see cref="GraphicsManager"/>.
 /// </summary>
-/// <remarks>The members of this class can be used from any thread.</remarks>
+/// <remarks>Except for window queries, the members of this class can be used from any thread.</remarks>
 public sealed unsafe partial class GraphicsAdapter
 {
     private readonly GraphicsVersion _apiVersion;
@@ -279,6 +279,40 @@ public sealed unsafe partial class GraphicsAdapter
         }
 
         return new GraphicsDevice(this, options);
+    }
+
+    /// <summary>Lists the native image formats and color spaces this adapter can use together on a surface.</summary>
+    /// <param name="source">The window or layer to ask about. Call on its thread, also while a swapchain uses it.</param>
+    /// <returns>The supported pairs, not the physical limits of the screen. Query again after a screen change.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="source"/> is null.</exception>
+    /// <exception cref="GraphicsException">The surface cannot be created or queried.</exception>
+    /// <exception cref="ObjectDisposedException">The native instance has been destroyed.</exception>
+    public SwapchainFormat[] GetSwapchainFormats(SwapchainSource source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (!IsSupported || (SupportedFeatures & GraphicsFeatures.Presentation) == 0) return [];
+
+        Manager.AddReference();
+        VkSurfaceKHR surface = default;
+        try
+        {
+            surface = VkSurfaceUtil.CreateSurface(Manager, source);
+            vkGetInstanceProcAddr<PFN_vkGetPhysicalDeviceSurfaceSupportKHR>(Manager.VkInstance)
+                .Invoke(VkPhysicalDevice, QueueFamilyIndex, surface, out var canPresent).VkCheck("Unable to query the support of the surface.");
+            if (!canPresent) return [];
+
+            var formats = new List<SwapchainFormat>();
+            foreach (var native in VkSurfaceUtil.GetFormats(this, surface))
+            {
+                if (VkSurfaceUtil.GetFormat(native) is { } format) formats.Add(format);
+            }
+            return formats.ToArray();
+        }
+        finally
+        {
+            if (surface != default) vkGetInstanceProcAddr<PFN_vkDestroySurfaceKHR>(Manager.VkInstance).Invoke(Manager.VkInstance, surface, null);
+            Manager.ReleaseReference();
+        }
     }
 
     /// <inheritdoc />

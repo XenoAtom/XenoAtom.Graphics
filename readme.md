@@ -14,7 +14,7 @@ It is a fork of the excellent [Veldrid](https://github.com/veldrid/veldrid) libr
 - **No managed allocation** to record, update and submit once the application runs steadily, with transient memory for the data of a frame.
 - **Memory pools** that follow the budget of the driver and release what is not used.
 - **Feature negotiation**: require the features that you need, and test the optional ones.
-- **Swapchains**: Win32, Xlib, Wayland and headless surfaces, or [your own](https://github.com/XenoAtom/XenoAtom.Graphics/blob/main/doc/readme.md#writing-a-swapchain), written on the public API. The age of each image tells what to draw again, and a render area limits the pass to it.
+- **Swapchains**: sRGB, Display P3 and HDR on supporting surfaces. Use Win32, Xlib, Wayland, a macOS Metal layer, a headless surface or [your own](https://github.com/XenoAtom/XenoAtom.Graphics/blob/main/doc/readme.md#writing-a-swapchain), written on the public API. The age of each image tells what to draw again, and a render area limits the pass to it.
 - **Ready for 2D**: premultiplied alpha, blending with two sources for the text on sub-pixels, linear blending in textures without sRGB, views that ignore the alpha, and arrays of textures.
 - **Interop**: import and export of textures (dma-buf with DRM format modifiers, opaque file descriptors and Windows handles) and of semaphores (sync files and opaque handles).
 - **No window system needed**, and software drivers such as Lavapipe work.

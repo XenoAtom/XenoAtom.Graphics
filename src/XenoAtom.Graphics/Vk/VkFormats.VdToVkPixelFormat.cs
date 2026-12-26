@@ -141,6 +141,8 @@ namespace XenoAtom.Graphics.Vk
 
                 case PixelFormat.R5_G6_B5_UNorm:
                     return VK_FORMAT_R5G6B5_UNORM_PACK16;
+                case PixelFormat.B10_G10_R10_A2_UNorm:
+                    return VK_FORMAT_A2R10G10B10_UNORM_PACK32;
                 case PixelFormat.R10_G10_B10_A2_UNorm:
                     return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
                 case PixelFormat.R10_G10_B10_A2_UInt:

@@ -19,7 +19,7 @@ XenoAtom.Graphics is a low-level graphics library for .NET powered by Vulkan 1.3
 
 You need .NET 11 and a driver for Vulkan 1.3. A software driver such as Lavapipe is enough. No window system is needed.
 
-On macOS, install the [Vulkan SDK](https://vulkan.lunarg.com/), whose driver KosmicKrisp translates Vulkan to Metal. The library finds the Vulkan loader in the folder of the application, in `lib` of the environment variable `VULKAN_SDK`, in `/usr/local/lib` and in `/opt/homebrew/lib`. When several drivers are installed, the variable `VK_DRIVER_FILES` of the loader chooses one: MoltenVK supports only Vulkan 1.2 in its older versions. There is no swapchain for the windows of macOS.
+On macOS, install the [Vulkan SDK](https://vulkan.lunarg.com/), whose driver KosmicKrisp translates Vulkan to Metal. The library finds the Vulkan loader in the folder of the application, in `lib` of the environment variable `VULKAN_SDK`, in `/usr/local/lib` and in `/opt/homebrew/lib`. When several drivers are installed, `VK_DRIVER_FILES` selects one. Use KosmicKrisp and a `CAMetalLayer` for a window.
 
 ```console
 $ dotnet add package XenoAtom.Graphics
@@ -151,7 +151,7 @@ Without `PartiallyBoundArrays`, fill the empty places with any texture. When the
 
 The library does not know which textures a shader reads: each one of the array counts as read by each draw or dispatch. So the barriers are right for all of them, and a texture of the array cannot be a target of the current framebuffer, even when the shader does not read it: leave its place empty during this pass. The cost for the CPU grows with the array, so do not make it larger than needed.
 
-**Threads.** All the members of the manager, the adapters and the device can be called from any thread, except the disposal of the device and of the manager. One thread at a time can use a command buffer or a swapchain.
+**Threads.** Call `GetSwapchainFormats` on the window thread. Other members of the manager, adapters and device can be called from any thread, except disposal of the device and manager. One thread at a time can use a command buffer or a swapchain.
 
 ## Commands and submissions
 
@@ -353,11 +353,30 @@ swapchain.Dispose();
 - `Framebuffer` is another one after each `Acquire`: read it for each frame. Pipelines are created with `OutputDescription`.
 - `State` says where the swapchain is. It is `NeedsResize` when no image can be acquired, for example while the window is minimized (the size is 0). `Width`, `Height` and `ImageCount` are then still those of the last images.
 - Dispose the swapchain before the window. The disposal waits for the last frames and frees the window, even when command buffers have used the images. If `IsWindowInUse` is still true, after a failure or a lost device, dispose the device too before the window.
-- `Resize` to a size that is not empty, the first `Acquire` after a change of `SyncToVerticalBlank`, and the disposal end the use of the images: a recording that has used one is lost, and its next command throws. Begin a new one for each frame, and let no other thread record with these images during these calls.
+- `Resize` to a size that is not empty, the first `Acquire` after a change of `SyncToVerticalBlank` or `PreferredFormat`, and the disposal end the use of the images: a recording that has used one is lost, and its next command throws. Begin a new one for each frame, and let no other thread record with these images during these calls.
 - On Windows, call the swapchain from the thread of the window. The driver can send messages to the window during these calls, which never end if this thread waits for the one that makes them.
-- With `SwapchainDescription.ColorSrgb`, the format of the framebuffers has sRGB, for [linear blending](#colors-and-blending). It is a view of the images when the surface has only formats without sRGB.
+- On macOS, pass a pointer to a `CAMetalLayer` to `SwapchainSource.CreateMetalLayer`, not a window or view. Keep the layer alive just like the window. Query and present on the window thread. Set the size in pixels, including the scale of the layer.
 - `SwapchainSource` creates the surface of a Win32, Xlib or Wayland window. `CreateHeadless` gives a surface that nothing shows, for tests. With Xlib, call `XInitThreads` before any other function of Xlib. The display and the window belong to you, and must live longer than the swapchain.
 - With `SyncToVerticalBlank`, each frame is shown and `Acquire` waits for the display. Without it, a new frame replaces the one that waits or is shown at once, with a possible tearing, when the system can.
+
+**Colors.** `device.Adapter.GetSwapchainFormats(source)` lists native image formats and color spaces in pairs. It works before and after creating the swapchain. The list describes the surface, not the light the screen can emit.
+
+```csharp
+var wanted = new SwapchainFormat(PixelFormat.R16_G16_B16_A16_Float, SwapchainColorSpace.ScRgb);
+using var swapchain = device.CreateSwapchain(description with { PreferredFormat = wanted });
+if (swapchain.Acquire() is SwapchainStatus.Success or SwapchainStatus.Suboptimal)
+{
+    var fallback = swapchain.ActiveFormat != wanted;
+    Render(swapchain.ActiveFormat.Value, swapchain.OutputDescription, fallback);
+    swapchain.Present();
+}
+```
+
+- An exact match uses the requested format for both image and view. A missing or null preference keeps the original sRGB choice: `PreferBgraOrder` and `ColorSrgb`. The latter asks for an sRGB render view for [linear blending](#colors-and-blending), even on a UNorm image. If that path also fails, creation throws.
+- On a screen change set `swapchain.PreferredFormat` before the next acquire. Use `Resize` to recheck an unchanged preference, even at the same size. `ActiveFormat` is null until images exist. Check it after each acquire.
+- sRGB and Display P3 use the sRGB curve. Encode once: a view ending in `_SRgb` already encodes linear output. With scRGB, 1 means 80 cd/m² on Windows and normal white on macOS. With Rec. 2020, 1 is 10,000 cd/m² for PQ or relative peak white for HLG. Use 10-bit UNorm or RGBA16F for PQ and HLG. Prefer float on KosmicKrisp: only float enables extended range on the layer.
+- Headroom is peak luminance divided by normal white. On Windows use `DisplayAdvancedColorInfo.MaxLuminanceInNits` and `SdrWhiteLevelInNits`. On macOS read `NSScreen.maximumExtendedDynamicRangeColorComponentValue`. On Wayland use the output image description's maximum and reference luminances when the compositor reports them through `color-management-v1`. X11 has no standard live value.
+- The library enables `VK_EXT_swapchain_colorspace` and `VK_EXT_hdr_metadata` when available. `TrySetHdrMetadata` returns false without an active HDR pair or metadata support. In `HdrMetadata`, leave unknown values at zero. The driver receives the mastering display and light levels again on resize with the same pair, even after a failed attempt. It need not use them. The application still converts the colors.
 
 **Partial frames.** An image that comes back still has an older frame. `ImageAge` says how many frames ago it was presented, so that a user interface draws only what has changed since:
 

@@ -36,7 +36,7 @@ namespace XenoAtom.Graphics
         public bool SyncToVerticalBlank { get; init; }
 
         /// <summary>
-        /// Indicates whether the color target of the Swapchain will use an sRGB PixelFormat.
+        /// Indicates whether the default render view uses an sRGB pixel format. This controls encoding, not the color space.
         /// </summary>
         /// <remarks>
         /// When the surface has only the other kind of format, the framebuffers have this one through a view of the images, if the adapter supports <c>VK_KHR_swapchain_mutable_format</c>. The images
@@ -45,9 +45,15 @@ namespace XenoAtom.Graphics
         public bool ColorSrgb { get; init; }
 
         /// <summary>
-        /// Indicates whether the color target of the Swapchain will use an BGRA PixelFormat or a RGBA PixelFormat. By default, this is false (preferring RGBA).
+        /// Indicates whether the default choice prefers BGRA over RGBA.
         /// </summary>
         public bool PreferBgraOrder { get; init; }
+
+        /// <summary>
+        /// Gets the exact image and render format to try first. When null or unavailable, use the sRGB color space with
+        /// <see cref="ColorSrgb"/> and <see cref="PreferBgraOrder"/>. Check <see cref="SurfaceSwapchain.ActiveFormat"/> after acquisition.
+        /// </summary>
+        public SwapchainFormat? PreferredFormat { get; init; }
 
         /// <summary>
         /// Constructs a new SwapchainDescription. Color space will be set to sRGB.

@@ -49,6 +49,7 @@
                 case PixelFormat.R8_G8_B8_A8_SInt:
                 case PixelFormat.B8_G8_R8_A8_UNorm:
                 case PixelFormat.B8_G8_R8_A8_UNorm_SRgb:
+                case PixelFormat.B10_G10_R10_A2_UNorm:
                 case PixelFormat.R10_G10_B10_A2_UNorm:
                 case PixelFormat.R10_G10_B10_A2_UInt:
                 case PixelFormat.R11_G11_B10_Float:

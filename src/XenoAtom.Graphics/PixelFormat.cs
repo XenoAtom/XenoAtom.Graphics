@@ -278,5 +278,9 @@
         /// RGB component order, in 16 bits: red in the 5 most significant ones, green in 6, blue in 5. Each component is an unsigned normalized integer.
         /// </summary>
         R5_G6_B5_UNorm,
+        /// <summary>
+        /// BGRA in 32 bits, from least to most significant: 10 bits each for blue, green and red, 2 for alpha. Unsigned normalized.
+        /// </summary>
+        B10_G10_R10_A2_UNorm,
     }
 }

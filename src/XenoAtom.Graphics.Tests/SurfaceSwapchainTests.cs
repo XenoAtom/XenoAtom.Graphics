@@ -21,11 +21,150 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
     private const int InitialHeight = 150;
 
     private IntPtr _window;
+    private nint _layer;
 
     [TestCleanup]
     public void DestroyWindow()
     {
         if (_window != 0) DestroyWindow(_window);
+        if (_layer != 0) objc_release(_layer);
+    }
+
+    [TestMethod]
+    public void PreferredFormat_FallsBackToTheOriginalSrgbChoice()
+    {
+        var source = CreateSource();
+        var formats = GD.Adapter.GetSwapchainFormats(source);
+        var missing = new SwapchainFormat(PixelFormat.R8_UNorm, SwapchainColorSpace.DisplayP3);
+        using var s = GD.CreateSwapchain(new SwapchainDescription(source, InitialWidth, InitialHeight, null, true) { PreferredFormat = missing });
+        Assert.AreEqual(missing, s.PreferredFormat);
+        Assert.IsTrue(s.ActiveFormat.HasValue);
+        var active = s.ActiveFormat.Value;
+        Assert.AreEqual(SwapchainColorSpace.Srgb, active.ColorSpace);
+        CollectionAssert.Contains(formats, active);
+        Assert.IsFalse(s.TrySetHdrMetadata(default));
+        Assert.IsTrue(s.OutputDescription.ColorAttachments[0].Format is PixelFormat.R8_G8_B8_A8_UNorm_SRgb or PixelFormat.B8_G8_R8_A8_UNorm_SRgb);
+
+        // Query the same window while its images are in use. An exact choice takes priority over ColorSrgb.
+        RenderFrame(s, RgbaFloat.Blue);
+        var next = GD.Adapter.GetSwapchainFormats(source).First(f => f.ColorSpace == SwapchainColorSpace.Srgb);
+        s.PreferredFormat = next;
+        Assert.AreEqual(active, s.ActiveFormat);
+        Assert.AreEqual(SwapchainStatus.Success, s.Acquire());
+        Assert.AreEqual(next, s.ActiveFormat);
+        Assert.AreEqual(next.Format, s.OutputDescription.ColorAttachments[0].Format);
+        Assert.AreEqual(SwapchainStatus.Success, s.Present());
+    }
+
+    [TestMethod]
+    public void MetalLayer_ChangesColorWhilePresenting()
+    {
+        if (!OperatingSystem.IsMacOS()) Assert.Inconclusive("Needs a CAMetalLayer.");
+        Assert.Throws<ArgumentException>(() => SwapchainSource.CreateMetalLayer(0));
+        var source = CreateSource();
+        var formats = GD.Adapter.GetSwapchainFormats(source);
+        SwapchainFormat[] choices =
+        [
+            new(PixelFormat.B8_G8_R8_A8_UNorm_SRgb, SwapchainColorSpace.Srgb),
+            new(PixelFormat.B8_G8_R8_A8_UNorm, SwapchainColorSpace.DisplayP3),
+            new(PixelFormat.R16_G16_B16_A16_Float, SwapchainColorSpace.ScRgb),
+            new(PixelFormat.R16_G16_B16_A16_Float, SwapchainColorSpace.Rec2020Pq),
+            new(PixelFormat.R16_G16_B16_A16_Float, SwapchainColorSpace.Rec2020Hlg),
+            new(PixelFormat.B10_G10_R10_A2_UNorm, SwapchainColorSpace.Rec2020Pq),
+        ];
+        using var s = GD.CreateSwapchain(new SwapchainDescription(source, 0, 0, null, true) { PreferredFormat = choices[0] });
+        Assert.IsNull(s.ActiveFormat);
+        s.Resize(InitialWidth, InitialHeight);
+        using var commands = GD.CreateCommandBuffer();
+        var metadata = new HdrMetadata
+        {
+            Red = new(.68f, .32f),
+            Green = new(.265f, .69f),
+            Blue = new(.15f, .06f),
+            WhitePoint = new(.3127f, .329f),
+            MinLuminance = .01f,
+            MaxLuminance = 1000,
+            MaxContentLightLevel = 950,
+            MaxFrameAverageLightLevel = 350
+        };
+        for (var i = 0; i < choices.Length; i++)
+        {
+            var choice = choices[i];
+            CollectionAssert.Contains(formats, choice);
+            Assert.AreEqual(SwapchainStatus.Success, s.Acquire());
+            Assert.AreEqual(choice, s.ActiveFormat);
+            Assert.AreEqual(choice.Format, s.OutputDescription.ColorAttachments[0].Format);
+            Assert.AreEqual(choice.Format, s.Framebuffer.ColorTargets[0].Target.Format);
+            var hasMetadata = i >= 2 && GD.EnabledExtensions.Contains("VK_EXT_hdr_metadata");
+            Assert.AreEqual(hasMetadata, s.TrySetHdrMetadata(metadata));
+            if (hasMetadata) Assert.Throws<ArgumentException>(() => s.TrySetHdrMetadata(metadata with { Red = new(float.NaN, 0) }));
+            if (i != 3) s.PreferredFormat = i + 1 < choices.Length ? choices[i + 1] : null;
+            Assert.AreEqual(choice, s.ActiveFormat);
+            commands.Begin();
+            commands.SetFramebuffer(s.Framebuffer);
+            commands.ClearColorTarget(0, RgbaFloat.Red);
+            commands.End();
+            GD.Submit(commands, s);
+            Assert.AreEqual(SwapchainStatus.Success, s.Present());
+            if (i == 3)
+            {
+                // A resize without a change of pair replays the HDR metadata.
+                ResizeWindow(128, 96);
+                s.Resize(128, 96);
+                Assert.AreEqual(128u, s.Width);
+                Assert.AreEqual(choice, s.ActiveFormat);
+                s.PreferredFormat = choices[i + 1];
+            }
+        }
+        RenderFrame(s, RgbaFloat.Green);
+        Assert.AreEqual(SwapchainColorSpace.Srgb, s.ActiveFormat?.ColorSpace);
+    }
+
+    [TestMethod]
+    public void MetalLayer_RetryAfterFailedResizeRestoresMetadata()
+    {
+        if (!OperatingSystem.IsMacOS() || !GD.EnabledExtensions.Contains("VK_EXT_hdr_metadata")) Assert.Inconclusive("Needs Metal and HDR metadata.");
+        var format = new SwapchainFormat(PixelFormat.R16_G16_B16_A16_Float, SwapchainColorSpace.Rec2020Pq);
+        using var s = GD.CreateSwapchain(new SwapchainDescription(CreateSource(), InitialWidth, InitialHeight, null, true) { PreferredFormat = format });
+        Assert.IsTrue(s.TrySetHdrMetadata(new HdrMetadata { MaxLuminance = 1000, MaxContentLightLevel = 900 }));
+        var getter = sel_registerName("EDRMetadata");
+        Assert.AreNotEqual(0, objc_msgSend(_layer, getter));
+
+        GD.FailingCall = NativeCall.CreateSwapchain;
+        Assert.Throws<GraphicsException>(() => s.Resize(InitialWidth, InitialHeight));
+        Assert.IsNull(s.ActiveFormat);
+        // The layer outlives the native swapchain. Remove its copy so only a new call can restore it.
+        SetMetadata(_layer, sel_registerName("setEDRMetadata:"), 0);
+        Assert.AreEqual(0, objc_msgSend(_layer, getter));
+        s.Resize(InitialWidth, InitialHeight);
+        Assert.AreEqual(SwapchainStatus.Success, s.Acquire());
+        Assert.AreEqual(format, s.ActiveFormat);
+        Assert.AreNotEqual(0, objc_msgSend(_layer, getter));
+        Assert.AreEqual(SwapchainStatus.Success, s.Present());
+    }
+
+    [TestMethod]
+    public void SteadyFrames_DoNotAllocate()
+    {
+        using var s = CreateSwapchain(vsync: true);
+        s.PreferredFormat = s.ActiveFormat;
+        using var commands = GD.CreateCommandBuffer();
+        void Frame()
+        {
+            if (s.Acquire() != SwapchainStatus.Success) Assert.Fail("Acquire failed.");
+            commands.Begin();
+            commands.SetFramebuffer(s.Framebuffer);
+            commands.ClearColorTarget(0, RgbaFloat.Blue);
+            commands.End();
+            var token = GD.Submit(commands, s);
+            if (s.Present() != SwapchainStatus.Success) Assert.Fail("Present failed.");
+            token.Wait();
+        }
+
+        for (var i = 0; i < 16; i++) Frame();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 16; i++) Frame();
+        Assert.AreEqual(0, GC.GetAllocatedBytesForCurrentThread() - before);
     }
 
     [TestMethod]
@@ -445,9 +584,16 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
 
     private SwapchainSource CreateSource()
     {
+        if (OperatingSystem.IsMacOS())
+        {
+            if (!GD.Adapter.Manager.EnabledInstanceExtensions.Contains("VK_EXT_metal_surface")) Assert.Inconclusive("No Metal surface.");
+            _layer = objc_msgSend(objc_getClass("CAMetalLayer"), sel_registerName("new"));
+            Assert.AreNotEqual(0, _layer);
+            ResizeWindow(InitialWidth, InitialHeight);
+            return SwapchainSource.CreateMetalLayer(_layer);
+        }
         if (!OperatingSystem.IsWindows())
         {
-            // KosmicKrisp has no surface without a window
             const string extension = "VK_EXT_headless_surface";
             if (!GD.Adapter.Manager.EnabledInstanceExtensions.Contains(extension)) Assert.Inconclusive($"{extension} is not supported.");
             return SwapchainSource.CreateHeadless();
@@ -462,9 +608,32 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
 
     private void ResizeWindow(int width, int height)
     {
+        if (_layer != 0) SetBounds(_layer, sel_registerName("setBounds:"), new Rect(0, 0, width, height));
         const uint SWP_NOMOVE = 2, SWP_NOZORDER = 4, SWP_NOACTIVATE = 16;
         if (_window != 0) Assert.IsTrue(SetWindowPos(_window, 0, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE));
     }
+
+    private readonly record struct Rect(double X, double Y, double Width, double Height);
+
+    private const string ObjC = "/usr/lib/libobjc.A.dylib";
+
+    [LibraryImport(ObjC, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint objc_getClass(string name);
+
+    [LibraryImport(ObjC, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint sel_registerName(string name);
+
+    [LibraryImport(ObjC)]
+    private static partial nint objc_msgSend(nint target, nint selector);
+
+    [LibraryImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static partial void SetBounds(nint target, nint selector, Rect bounds);
+
+    [LibraryImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static partial void SetMetadata(nint target, nint selector, nint value);
+
+    [LibraryImport(ObjC)]
+    private static partial void objc_release(nint target);
 
     [LibraryImport("user32", EntryPoint = "CreateWindowExW", StringMarshalling = StringMarshalling.Utf16)]
     private static partial IntPtr CreateWindowEx(uint exStyle, string className, string title, uint style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);

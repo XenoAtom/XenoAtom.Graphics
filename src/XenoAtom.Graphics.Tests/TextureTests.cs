@@ -1616,6 +1616,7 @@ namespace XenoAtom.Graphics.Tests
 
             new FormatProps(PixelFormat.R10_G10_B10_A2_UInt, 10, 10, 10, 2),
             new FormatProps(PixelFormat.R10_G10_B10_A2_UNorm, 10, 10, 10, 2),
+            new FormatProps(PixelFormat.B10_G10_R10_A2_UNorm, 10, 10, 10, 2),
             new FormatProps(PixelFormat.R11_G11_B10_Float, 11, 11, 10, 0)
         };
 

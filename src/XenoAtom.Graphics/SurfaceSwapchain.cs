@@ -27,7 +27,7 @@ namespace XenoAtom.Graphics;
 /// <para>
 /// The command buffers do not keep the images when they are replaced or when this object is disposed. The ones that use them cannot be submitted any more, and the next command of a recording that uses
 /// them throws an <see cref="ObjectDisposedException"/>. The images are replaced by a <see cref="Swapchain.Resize"/> to a size that is not empty, and by the <see cref="Swapchain.Acquire()"/> that
-/// follows a change of <see cref="SyncToVerticalBlank"/>.
+/// follows a change of <see cref="SyncToVerticalBlank"/> or <see cref="PreferredFormat"/>.
 /// </para>
 /// <para>
 /// During a call that replaces the images and during the disposal, no other thread can use a command buffer whose current recording uses one of them, even for a command that has nothing to do with them.
@@ -55,12 +55,15 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     private uint _requestedHeight;
     private bool _syncToVerticalBlank;
     private bool _mustRecreate;
+    private SwapchainFormat? _preferredFormat;
+    private (SwapchainFormat Format, VkHdrMetadataEXT Value)? _hdrMetadata;
 
     internal SurfaceSwapchain(GraphicsDevice device, in SwapchainDescription description) : base(device)
     {
         _functions = new SwapchainFunctions(device);
         _syncToVerticalBlank = description.SyncToVerticalBlank;
         _colorSrgb = description.ColorSrgb;
+        _preferredFormat = description.PreferredFormat;
         _preferBgraOrder = description.PreferBgraOrder;
         _depthFormat = description.DepthFormat;
         try
@@ -90,6 +93,46 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             _mustRecreate |= _syncToVerticalBlank != value;
             _syncToVerticalBlank = value;
         }
+    }
+
+    /// <summary>
+    /// Gets or sets the exact image and render format to try first. A change replaces the images on the next acquire or resize.
+    /// </summary>
+    /// <remarks>
+    /// A null or unavailable pair selects the original sRGB path, including <see cref="SwapchainDescription.ColorSrgb"/>.
+    /// Resize even at the same size to recheck the same preference after a screen change. Use the swapchain thread.
+    /// </remarks>
+    public SwapchainFormat? PreferredFormat
+    {
+        get => _preferredFormat;
+        set
+        {
+            _mustRecreate |= _preferredFormat != value;
+            _preferredFormat = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets the native pair in use, or null without images. Read on the swapchain thread after acquiring a frame.
+    /// Compare with a non-null <see cref="PreferredFormat"/> to detect fallback. The render view in <see cref="Swapchain.OutputDescription"/> may differ.
+    /// </summary>
+    public SwapchainFormat? ActiveFormat => _swapchain?.Format;
+
+    /// <summary>Sets static HDR metadata on the swapchain thread. The same format keeps it across resizes.</summary>
+    /// <param name="metadata">The mastering display and content light levels.</param>
+    /// <returns>False without an active HDR pair or <c>VK_EXT_hdr_metadata</c>. True means the driver received it, not that the screen used it.</returns>
+    /// <exception cref="ArgumentException">A chromaticity or luminance is invalid.</exception>
+    /// <exception cref="ObjectDisposedException">The swapchain is disposed.</exception>
+    public bool TrySetHdrMetadata(in HdrMetadata metadata)
+    {
+        ThrowIfDisposed();
+        if (_functions.vkSetHdrMetadataEXT.IsNull || _swapchain is null ||
+            _swapchain.Format.ColorSpace is not (SwapchainColorSpace.ScRgb or SwapchainColorSpace.Rec2020Pq or SwapchainColorSpace.Rec2020Hlg)) return false;
+
+        var value = metadata.ToVulkan();
+        _swapchain.SetHdrMetadata(value);
+        _hdrMetadata = (_swapchain.Format, value);
+        return true;
     }
 
     /// <summary>
@@ -215,7 +258,8 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         _functions.vkGetPhysicalDeviceSurfaceCapabilitiesKHR.Invoke(physicalDevice, _surface!.Handle, out var capabilities).VkCheck("Unable to get the capabilities of a surface.");
         if (capabilities.maxImageExtent.width == 0 || capabilities.maxImageExtent.height == 0) return false;
 
-        var (format, pixelFormat, colorFormat) = ChooseFormat();
+        var (format, active, colorFormat) = ChooseFormat();
+        var pixelFormat = active.Format;
         var isMutable = colorFormat != pixelFormat;
         var viewFormats = stackalloc VkFormat[2];
         var formatList = VkFormats.GetViewFormatList(pixelFormat, viewFormats);
@@ -266,7 +310,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             var handle = default(VkSwapchainKHR);
             var result = Device.IsFailing(NativeCall.CreateSwapchain) ? VK_ERROR_OUT_OF_HOST_MEMORY : _functions.vkCreateSwapchainKHR.Invoke(Device.VkDevice, &info, null, &handle);
             Device.CheckDeviceResult(result, "Unable to create a swapchain.");
-            swapchain = new NativeSwapchain(Device, _functions, _surface, handle);
+            swapchain = new NativeSwapchain(Device, _functions, _surface, handle, active);
 
             _functions.vkGetSwapchainImagesKHR.Invoke(Device.VkDevice, handle, out var count).VkCheck("Unable to get the images of a swapchain.");
             var images = new VkImage[count];
@@ -285,6 +329,12 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             swapchain?.Dispose();
             RemoveImages();
             throw;
+        }
+        // A failed creation has retired the old images. Keep the metadata until a different pair succeeds.
+        if (_hdrMetadata is { } hdr)
+        {
+            if (hdr.Format == active) swapchain.SetHdrMetadata(hdr.Value);
+            else _hdrMetadata = null;
         }
         _swapchain = swapchain;
         _mustRecreate = false;
@@ -319,26 +369,30 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     }
 
     // Returns the format of the surface, the one of its images, and the one in which they are rendered
-    private (VkSurfaceFormatKHR, PixelFormat, PixelFormat) ChooseFormat()
+    private (VkSurfaceFormatKHR, SwapchainFormat, PixelFormat) ChooseFormat()
     {
-        var physicalDevice = Device.Adapter.VkPhysicalDevice;
-        _functions.vkGetPhysicalDeviceSurfaceFormatsKHR.Invoke(physicalDevice, _surface!.Handle, out var count).VkCheck("Unable to get the formats of a surface.");
-        var formats = new VkSurfaceFormatKHR[count];
-        _functions.vkGetPhysicalDeviceSurfaceFormatsKHR.Invoke(physicalDevice, _surface.Handle, formats).VkCheck("Unable to get the formats of a surface.");
+        var formats = VkSurfaceUtil.GetFormats(Device.Adapter, _surface!.Handle);
+        if (_preferredFormat is { } preferred)
+        {
+            foreach (var native in formats)
+            {
+                if (VkSurfaceUtil.GetFormat(native) == preferred) return (native, preferred, preferred.Format);
+            }
+        }
 
         var rgba = _colorSrgb ? PixelFormat.R8_G8_B8_A8_UNorm_SRgb : PixelFormat.R8_G8_B8_A8_UNorm;
         var bgra = _colorSrgb ? PixelFormat.B8_G8_R8_A8_UNorm_SRgb : PixelFormat.B8_G8_R8_A8_UNorm;
         ReadOnlySpan<PixelFormat> wantedFormats = _preferBgraOrder ? [bgra, rgba] : [rgba, bgra];
         foreach (var wanted in wantedFormats)
         {
-            if (!Device.IgnoresWantedSurfaceFormats && TryFind(wanted, out var format)) return (format, wanted, wanted);
+            if (!Device.IgnoresWantedSurfaceFormats && TryFind(wanted, out var format)) return (format, new(wanted, SwapchainColorSpace.Srgb), wanted);
         }
 
         // Many surfaces have only one of the two kinds of formats: a view of the images gives the other one
         foreach (var wanted in Device.CanUseMutableSwapchains ? wantedFormats : [])
         {
             var counterpart = FormatHelpers.GetSrgbCounterpart(wanted)!.Value;
-            if (TryFind(counterpart, out var format)) return (format, counterpart, wanted);
+            if (TryFind(counterpart, out var format)) return (format, new(counterpart, SwapchainColorSpace.Srgb), wanted);
         }
         throw new GraphicsException($"The surface has no {(_colorSrgb ? "sRGB" : "UNorm")} format of 32 bits.");
 
@@ -409,16 +463,25 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         // What the queue must have executed, once retired. Without fences, it must come after the presents: 0 until this marker is submitted.
         private ulong _lastSubmission;
 
-        public NativeSwapchain(GraphicsDevice device, SwapchainFunctions functions, Surface surface, VkSwapchainKHR handle)
+        public NativeSwapchain(GraphicsDevice device, SwapchainFunctions functions, Surface surface, VkSwapchainKHR handle, SwapchainFormat format)
         {
             _device = device;
             _functions = functions;
             _surface = surface;
             Handle = handle;
+            Format = format;
             surface.AddReference();
         }
 
         public readonly VkSwapchainKHR Handle;
+        public readonly SwapchainFormat Format;
+
+        public void SetHdrMetadata(VkHdrMetadataEXT metadata)
+        {
+            var handle = Handle;
+            _functions.vkSetHdrMetadataEXT.Invoke(_device.VkDevice, 1, &handle, &metadata);
+        }
+
         public GraphicsSemaphore[] PresentSemaphores = [];
         public Texture[] Textures = [];
 
@@ -517,7 +580,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     {
         public readonly PFN_vkGetPhysicalDeviceSurfaceSupportKHR vkGetPhysicalDeviceSurfaceSupportKHR;
         public readonly PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR vkGetPhysicalDeviceSurfaceCapabilitiesKHR;
-        public readonly PFN_vkGetPhysicalDeviceSurfaceFormatsKHR vkGetPhysicalDeviceSurfaceFormatsKHR;
+        public readonly PFN_vkSetHdrMetadataEXT vkSetHdrMetadataEXT;
         public readonly PFN_vkGetPhysicalDeviceSurfacePresentModesKHR vkGetPhysicalDeviceSurfacePresentModesKHR;
         public readonly PFN_vkDestroySurfaceKHR vkDestroySurfaceKHR;
         public readonly PFN_vkCreateSwapchainKHR vkCreateSwapchainKHR;
@@ -531,7 +594,8 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             var instance = device.Adapter.Manager.VkInstance;
             vkGetPhysicalDeviceSurfaceSupportKHR = vkGetInstanceProcAddr<PFN_vkGetPhysicalDeviceSurfaceSupportKHR>(instance);
             vkGetPhysicalDeviceSurfaceCapabilitiesKHR = vkGetInstanceProcAddr<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>(instance);
-            vkGetPhysicalDeviceSurfaceFormatsKHR = vkGetInstanceProcAddr<PFN_vkGetPhysicalDeviceSurfaceFormatsKHR>(instance);
+            if (device.EnabledExtensions.Contains(GraphicsDevice.HdrMetadataExtensionName))
+                vkSetHdrMetadataEXT = vkGetDeviceProcAddr<PFN_vkSetHdrMetadataEXT>(device.VkDevice);
             vkGetPhysicalDeviceSurfacePresentModesKHR = vkGetInstanceProcAddr<PFN_vkGetPhysicalDeviceSurfacePresentModesKHR>(instance);
             vkDestroySurfaceKHR = vkGetInstanceProcAddr<PFN_vkDestroySurfaceKHR>(instance);
             vkCreateSwapchainKHR = vkGetDeviceProcAddr<PFN_vkCreateSwapchainKHR>(device.VkDevice);

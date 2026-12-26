@@ -59,6 +59,16 @@ namespace XenoAtom.Graphics
             return new WaylandSwapchainSource(display, surface);
         }
 
+        /// <summary>Creates a source for a macOS CAMetalLayer using <c>VK_EXT_metal_surface</c>.</summary>
+        /// <param name="layer">A CAMetalLayer pointer, not a view or a window. The caller owns it until the swapchain is disposed and <see cref="SurfaceSwapchain.IsWindowInUse"/> is false.</param>
+        /// <returns>A source for the layer. Use it and its swapchain on the window thread.</returns>
+        /// <exception cref="ArgumentException">The pointer is zero.</exception>
+        public static SwapchainSource CreateMetalLayer(nint layer)
+        {
+            if (layer == 0) throw new ArgumentException("The layer cannot be null.", nameof(layer));
+            return new MetalLayerSwapchainSource(layer);
+        }
+
         /// <summary>
         /// Creates a new SwapchainSource that is not shown anywhere (<c>VK_EXT_headless_surface</c>), to test the presentation without a window system.
         /// </summary>
@@ -67,6 +77,11 @@ namespace XenoAtom.Graphics
     }
 
     internal sealed class HeadlessSwapchainSource : SwapchainSource;
+
+    internal sealed class MetalLayerSwapchainSource(nint layer) : SwapchainSource
+    {
+        public nint Layer { get; } = layer;
+    }
 
     internal sealed class Win32SwapchainSource : SwapchainSource
     {

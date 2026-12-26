@@ -26,6 +26,7 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
     private const string MemoryBudgetExtensionName = "VK_EXT_memory_budget";
     private const string SwapchainMaintenanceExtensionName = "VK_EXT_swapchain_maintenance1";
     private const string SwapchainMaintenanceKhrExtensionName = "VK_KHR_swapchain_maintenance1";
+    internal const string HdrMetadataExtensionName = "VK_EXT_hdr_metadata";
     private const string MutableSwapchainExtensionName = "VK_KHR_swapchain_mutable_format";
 
     private readonly HashSet<string> _enabledExtensions;
@@ -420,7 +421,11 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
         var maintenanceExtension = (features & GraphicsFeatures.Presentation) != 0 ? GetSwapchainMaintenanceExtension(adapter.SupportedExtensions, adapter.Manager.EnabledInstanceExtensions) : null;
         hasPresentFences = maintenanceExtension is not null;
         if (maintenanceExtension is not null) extensions.Add(maintenanceExtension);
-        if ((features & GraphicsFeatures.Presentation) != 0 && adapter.SupportedExtensions.Contains(MutableSwapchainExtensionName)) extensions.Add(MutableSwapchainExtensionName);
+        if ((features & GraphicsFeatures.Presentation) != 0)
+        {
+            if (adapter.SupportedExtensions.Contains(MutableSwapchainExtensionName)) extensions.Add(MutableSwapchainExtensionName);
+            if (adapter.SupportedExtensions.Contains(HdrMetadataExtensionName)) extensions.Add(HdrMetadataExtensionName);
+        }
         var presentFenceFeature = new VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT { swapchainMaintenance1 = true };
 
         var priority = 1.0f;

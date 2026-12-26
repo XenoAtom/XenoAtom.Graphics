@@ -78,6 +78,7 @@ public class DeviceCreationTests
         {
             Assert.AreEqual(GraphicsFeatures.RobustBufferAccess, device.Features);
             Assert.IsFalse(device.EnabledExtensions.Contains("VK_KHR_swapchain"));
+            Assert.IsFalse(device.EnabledExtensions.Contains("VK_EXT_hdr_metadata"));
             Assert.IsFalse(device.EnabledExtensions.Contains("VK_NOT_an_extension"));
             Assert.IsNull(device.AnisotropicSampler4x);
             Assert.Throws<GraphicsException>(() => device.CreateSampler(SamplerDescription.Aniso4x));
