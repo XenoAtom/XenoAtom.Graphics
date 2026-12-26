@@ -53,6 +53,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
 
     // The previous ones, until the GPU and the window system have finished with them
     private readonly List<NativeSwapchain> _retiredSwapchains = new();
+    private readonly SwapchainTimingFunctions? _timingFunctions;
     private readonly PresentTimingRingBuffer? _timingHistory;
     private ulong _nextPresentId;
     private ulong _lastPresentId;
@@ -66,7 +67,11 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     internal SurfaceSwapchain(GraphicsDevice device, in SwapchainDescription description) : base(device)
     {
         _functions = new SwapchainFunctions(device);
-        if (device.HasPresentTimingExt || device.HasGoogleDisplayTiming) _timingHistory = new PresentTimingRingBuffer(64);
+        if (device.HasPresentTimingExt || device.HasGoogleDisplayTiming)
+        {
+            _timingFunctions = new SwapchainTimingFunctions(device);
+            _timingHistory = new PresentTimingRingBuffer(64);
+        }
         _syncToVerticalBlank = description.SyncToVerticalBlank;
         _colorSrgb = description.ColorSrgb;
         _preferredFormat = description.PreferredFormat;
@@ -159,7 +164,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     /// Gets the display event reported by <see cref="ReadPresentTimings"/> for the active swapchain, or <see cref="PresentStage.None"/>
     /// when presentation timing is disabled or not supported by the device or surface. Read on the swapchain thread.
     /// </summary>
-    public PresentStage TimingStage => _swapchain?.TimingStage ?? PresentStage.None;
+    public PresentStage TimingStage => _swapchain?.Timings?.TimingStage ?? PresentStage.None;
 
     /// <summary>
     /// Copies completed presentation timings that have not been read yet into <paramref name="destination"/> without waiting,
@@ -225,38 +230,11 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         void* baseNext = fence != default ? &fenceInfo : null;
 
         var nextPresentId = _nextPresentId + 1;
-        var presentId2Info = new VkPresentId2KHR { swapchainCount = 1, pPresentIds = &nextPresentId };
-        var timingInfo = new VkPresentTimingInfoEXT { timeDomainId = native.TimeDomainId, presentStageQueries = native.VkStage };
-        var timingsInfo = new VkPresentTimingsInfoEXT { swapchainCount = 1, pTimingInfos = &timingInfo };
-        var googleTime = new VkPresentTimeGOOGLE { presentID = (uint)nextPresentId, desiredPresentTime = 0 };
-        var googleTimesInfo = new VkPresentTimesInfoGOOGLE { swapchainCount = 1, pTimes = &googleTime };
-
+        var timingChain = default(PresentTimingChain);
         var queryExtTiming = false;
-        if (native.TimingBackend == PresentTimingBackend.Ext)
-        {
-            presentId2Info.pNext = baseNext;
-            if (native.TryReserveTimingSlot())
-            {
-                queryExtTiming = true;
-                timingsInfo.pNext = &presentId2Info;
-                info.pNext = &timingsInfo;
-            }
-            else
-            {
-                // The swapchain's internal timing queue is full of uncompleted presents: present without querying timing
-                // rather than risking VK_ERROR_PRESENT_TIMING_QUEUE_FULL_EXT (which releases the image and consumes the semaphore).
-                info.pNext = &presentId2Info;
-            }
-        }
-        else if (native.TimingBackend == PresentTimingBackend.Google)
-        {
-            googleTimesInfo.pNext = baseNext;
-            info.pNext = &googleTimesInfo;
-        }
-        else
-        {
-            info.pNext = baseNext;
-        }
+        info.pNext = native.Timings is { } timings
+            ? timings.AttachPresentInfo(&timingChain, nextPresentId, baseNext, out queryExtTiming)
+            : baseNext;
 
         lock (Device.QueueLock)
         {
@@ -276,7 +254,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             if (result is VK_SUCCESS or VK_SUBOPTIMAL_KHR)
             {
                 _lastPresentId = nextPresentId;
-                if (queryExtTiming) native.OnTimingQueryEnqueued();
+                if (queryExtTiming) native.Timings!.OnTimingQueryEnqueued();
             }
 
             // With the other errors, nothing is enqueued: the present can be tried again. When the device is lost or the
@@ -381,24 +359,10 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
 
         var extStage = PresentStage.None;
         VkPresentStageFlagsEXT extVkStage = default;
-        if (Device.HasPresentTimingExt && !_functions.vkGetPhysicalDeviceSurfaceCapabilities2KHR.IsNull)
-        {
-            var presentTimingCaps = new VkPresentTimingSurfaceCapabilitiesEXT();
-            var presentId2Caps = new VkSurfaceCapabilitiesPresentId2KHR { pNext = &presentTimingCaps };
-            var surfaceCaps2 = new VkSurfaceCapabilities2KHR { pNext = &presentId2Caps };
-            var surfaceInfo = new VkPhysicalDeviceSurfaceInfo2KHR { surface = _surface.Handle };
-            if (_functions.vkGetPhysicalDeviceSurfaceCapabilities2KHR.Invoke(physicalDevice, &surfaceInfo, &surfaceCaps2) == VK_SUCCESS
-                && presentId2Caps.presentId2Supported != VK_FALSE
-                && presentTimingCaps.presentTimingSupported != VK_FALSE)
-            {
-                (extStage, extVkStage) = PresentTimingClock.SelectStage(presentTimingCaps.presentStageQueries);
-            }
-        }
-
         var createFlags = isMutable ? VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR : default;
-        if (extStage != PresentStage.None)
+        if (_timingFunctions is not null)
         {
-            createFlags |= VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT | VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR;
+            createFlags |= _timingFunctions.ProbeSurface(Device, _surface.Handle, out extStage, out extVkStage);
         }
 
         var info = new VkSwapchainCreateInfoKHR
@@ -446,7 +410,10 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             var images = new VkImage[count];
             _functions.vkGetSwapchainImagesKHR.Invoke(Device.VkDevice, handle, images).VkCheck("Unable to get the images of a swapchain.");
             swapchain.CreatePresentObjects((int)count);
-            swapchain.InitializePresentTiming(extStage, extVkStage, count);
+            if (_timingFunctions is not null)
+            {
+                swapchain.Timings = SwapchainTimings.TryCreate(Device, _timingFunctions, handle, extStage, extVkStage, count);
+            }
 
             var description = TextureDescription.Texture2D(extent.width, extent.height, 1, 1, pixelFormat, isMutable ? usage | TextureUsage.MutableFormat : usage);
             textures = Array.ConvertAll(images, image => new Texture(Device, description, image.Value.Handle));
@@ -487,9 +454,9 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         if (_timingHistory is null) return;
         for (var i = 0; i < _retiredSwapchains.Count; i++)
         {
-            _retiredSwapchains[i].DrainTimings(_timingHistory, _nextPresentId);
+            _retiredSwapchains[i].Timings?.Drain(_timingHistory, _nextPresentId);
         }
-        _swapchain?.DrainTimings(_timingHistory, _nextPresentId);
+        _swapchain?.Timings?.Drain(_timingHistory, _nextPresentId);
     }
 
     // Never waits
@@ -501,7 +468,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             var swapchain = _retiredSwapchains[i];
             if (swapchain.IsCompleted())
             {
-                if (_timingHistory is not null) swapchain.DrainTimings(_timingHistory, _nextPresentId);
+                if (_timingHistory is not null) swapchain.Timings?.Drain(_timingHistory, _nextPresentId);
                 swapchain.Dispose();
             }
             else
@@ -601,22 +568,11 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         }
     }
 
-    private enum PresentTimingBackend
-    {
-        None = 0,
-        Ext = 1,
-        Google = 2
-    }
-
     /// <summary>
     /// A native swapchain, with the objects that its presents use.
     /// </summary>
     private sealed class NativeSwapchain : IDisposable
     {
-        private const int TimingBatchSize = 32;
-        private const int StagesPerEntry = 4;
-        private const uint MaxTimingQueueSize = 256;
-
         private readonly GraphicsDevice _device;
         private readonly SwapchainFunctions _functions;
         private readonly Surface _surface;
@@ -627,26 +583,6 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
 
         // What the queue must have executed, once retired. Without fences, it must come after the presents: 0 until this marker is submitted.
         private ulong _lastSubmission;
-
-        // Present timing state and reusable scratch buffers for zero-allocation steady-state draining.
-        private uint _timingQueueSize;
-        private uint _outstandingTimingQueries;
-        private ulong _timeDomainsCounter;
-        private VkTimeDomainKHR _timeDomain;
-        private int _domainCount;
-        private VkTimeDomainKHR[] _domainScratch = [];
-        private ulong[] _domainIdScratch = [];
-        private VkPastPresentationTimingEXT[] _extTimingScratch = [];
-        private VkPresentStageTimeEXT[] _extStageScratch = [];
-        private VkPastPresentationTimingGOOGLE[] _googleTimingScratch = [];
-
-        private bool _hasCalibration;
-        private VkTimeDomainKHR _calibrationDomain;
-        private ulong _calibrationDomainId;
-        private VkPresentStageFlagsEXT _calibrationStage;
-        private ulong _calibrationHostTicks;
-        private ulong _calibrationDomainNs;
-        private long _calibrationCapturedAt;
 
         public NativeSwapchain(GraphicsDevice device, SwapchainFunctions functions, Surface surface, VkSwapchainKHR handle, SwapchainFormat format)
         {
@@ -660,328 +596,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
 
         public readonly VkSwapchainKHR Handle;
         public readonly SwapchainFormat Format;
-        public PresentTimingBackend TimingBackend { get; private set; }
-        public PresentStage TimingStage { get; private set; }
-        public VkPresentStageFlagsEXT VkStage { get; private set; }
-        public ulong TimeDomainId { get; private set; }
-
-        public void InitializePresentTiming(PresentStage extStage, VkPresentStageFlagsEXT extVkStage, uint imageCount)
-        {
-            if (extStage != PresentStage.None
-                && !_functions.vkSetSwapchainPresentTimingQueueSizeEXT.IsNull
-                && !_functions.vkGetSwapchainTimeDomainPropertiesEXT.IsNull
-                && !_functions.vkGetPastPresentationTimingEXT.IsNull)
-            {
-                var queueSize = Math.Max((uint)TimingBatchSize, imageCount * 4);
-                if (_functions.vkSetSwapchainPresentTimingQueueSizeEXT.Invoke(_device.VkDevice, Handle, queueSize) == VK_SUCCESS)
-                {
-                    if (RefreshTimeDomains())
-                    {
-                        _timingQueueSize = queueSize;
-                        _extTimingScratch = new VkPastPresentationTimingEXT[TimingBatchSize];
-                        _extStageScratch = new VkPresentStageTimeEXT[TimingBatchSize * StagesPerEntry];
-                        TimingBackend = PresentTimingBackend.Ext;
-                        TimingStage = extStage;
-                        VkStage = extVkStage;
-
-                        // Prime calibration for domains that require calibrated timestamps so in-flight samples have a baseline immediately.
-                        if (PresentTimingClock.CanCalibrateNanosecondDomain(PresentTimingClock.CurrentPlatform, _timeDomain, _device.CalibrateableTimeDomains))
-                        {
-                            var calibrationStage = _timeDomain == VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT ? extVkStage : default;
-                            var now = Stopwatch.GetTimestamp();
-                            if (TryCaptureCalibration(_timeDomain, TimeDomainId, calibrationStage, out var hostTicks, out var domainNs))
-                            {
-                                _hasCalibration = true;
-                                _calibrationDomain = _timeDomain;
-                                _calibrationDomainId = TimeDomainId;
-                                _calibrationStage = calibrationStage;
-                                _calibrationHostTicks = hostTicks;
-                                _calibrationDomainNs = domainNs;
-                                _calibrationCapturedAt = now;
-                            }
-                        }
-                        return;
-                    }
-
-                    // Release the unused internal queue before falling back to VK_GOOGLE_display_timing.
-                    _functions.vkSetSwapchainPresentTimingQueueSizeEXT.Invoke(_device.VkDevice, Handle, 0);
-                }
-            }
-
-            if (_device.HasGoogleDisplayTiming
-                && !_functions.vkGetPastPresentationTimingGOOGLE.IsNull
-                && PresentTimingClock.SupportsGoogleDisplayTimingClock(PresentTimingClock.CurrentPlatform))
-            {
-                _googleTimingScratch = new VkPastPresentationTimingGOOGLE[TimingBatchSize];
-                TimingBackend = PresentTimingBackend.Google;
-                TimingStage = PresentStage.DriverReported;
-            }
-        }
-
-        public bool TryReserveTimingSlot()
-        {
-            if (TimingBackend != PresentTimingBackend.Ext) return false;
-            if (_outstandingTimingQueries < _timingQueueSize) return true;
-            if (_timingQueueSize >= MaxTimingQueueSize) return false;
-            var nextSize = Math.Min(MaxTimingQueueSize, _timingQueueSize * 2);
-            if (_functions.vkSetSwapchainPresentTimingQueueSizeEXT.Invoke(_device.VkDevice, Handle, nextSize) != VK_SUCCESS) return false;
-            _timingQueueSize = nextSize;
-            return _outstandingTimingQueries < _timingQueueSize;
-        }
-
-        public void OnTimingQueryEnqueued() => _outstandingTimingQueries++;
-
-        public void DrainTimings(PresentTimingRingBuffer history, ulong lastSubmittedPresentId)
-        {
-            if (TimingBackend == PresentTimingBackend.Ext)
-            {
-                DrainExtTimings(history);
-            }
-            else if (TimingBackend == PresentTimingBackend.Google)
-            {
-                DrainGoogleTimings(history, lastSubmittedPresentId);
-            }
-        }
-
-        private bool RefreshTimeDomains()
-        {
-            for (var attempt = 0; attempt < 4; attempt++)
-            {
-                var query = new VkSwapchainTimeDomainPropertiesEXT();
-                if (_functions.vkGetSwapchainTimeDomainPropertiesEXT.Invoke(_device.VkDevice, Handle, &query, null) != VK_SUCCESS || query.timeDomainCount == 0)
-                {
-                    return false;
-                }
-
-                if (_domainScratch.Length < (int)query.timeDomainCount)
-                {
-                    _domainScratch = new VkTimeDomainKHR[query.timeDomainCount];
-                    _domainIdScratch = new ulong[query.timeDomainCount];
-                }
-
-                ulong counter = 0;
-                VkResult result;
-                fixed (VkTimeDomainKHR* pDomains = _domainScratch)
-                fixed (ulong* pDomainIds = _domainIdScratch)
-                {
-                    query.timeDomainCount = (uint)_domainScratch.Length;
-                    query.pTimeDomains = pDomains;
-                    query.pTimeDomainIds = pDomainIds;
-                    result = _functions.vkGetSwapchainTimeDomainPropertiesEXT.Invoke(_device.VkDevice, Handle, &query, &counter);
-                }
-
-                if (result == VK_INCOMPLETE) continue;
-                if (result != VK_SUCCESS) return false;
-
-                var count = Math.Min((int)query.timeDomainCount, _domainScratch.Length);
-                _domainCount = count;
-                _timeDomainsCounter = counter;
-                if (!PresentTimingClock.TrySelectTimeDomain(
-                        PresentTimingClock.CurrentPlatform,
-                        _domainScratch.AsSpan(0, count),
-                        _domainIdScratch.AsSpan(0, count),
-                        _device.CalibrateableTimeDomains,
-                        out var domain,
-                        out var domainId))
-                {
-                    return false;
-                }
-
-                _timeDomain = domain;
-                TimeDomainId = domainId;
-                return true;
-            }
-            return false;
-        }
-
-        private bool IsKnownSwapchainDomain(VkTimeDomainKHR domain, ulong domainId)
-        {
-            for (var i = 0; i < _domainCount; i++)
-            {
-                if (_domainScratch[i] == domain && _domainIdScratch[i] == domainId) return true;
-            }
-            return false;
-        }
-
-        private void DrainExtTimings(PresentTimingRingBuffer history)
-        {
-            var info = new VkPastPresentationTimingInfoEXT { swapchain = Handle };
-            var refreshedDomains = false;
-            var disableExtAfterDrain = false;
-
-            fixed (VkPastPresentationTimingEXT* pEntries = _extTimingScratch)
-            fixed (VkPresentStageTimeEXT* pStages = _extStageScratch)
-            {
-                while (true)
-                {
-                    for (var i = 0; i < _extTimingScratch.Length; i++)
-                    {
-                        pEntries[i] = new VkPastPresentationTimingEXT
-                        {
-                            presentStageCount = StagesPerEntry,
-                            pPresentStages = pStages + i * StagesPerEntry
-                        };
-                    }
-
-                    var properties = new VkPastPresentationTimingPropertiesEXT
-                    {
-                        presentationTimingCount = (uint)_extTimingScratch.Length,
-                        pPresentationTimings = pEntries
-                    };
-
-                    var result = _functions.vkGetPastPresentationTimingEXT.Invoke(_device.VkDevice, &info, &properties);
-                    if (result != VK_SUCCESS && result != VK_INCOMPLETE) break;
-
-                    // Refresh the swapchain's time domains before calibrating any sample whose domain ID was newly introduced.
-                    if (properties.timeDomainsCounter != _timeDomainsCounter && !refreshedDomains)
-                    {
-                        refreshedDomains = true;
-                        if (!RefreshTimeDomains()) disableExtAfterDrain = true;
-                    }
-
-                    var count = Math.Min((int)properties.presentationTimingCount, _extTimingScratch.Length);
-                    for (var i = 0; i < count; i++)
-                    {
-                        ref readonly var entry = ref pEntries[i];
-                        if (entry.reportComplete == VK_FALSE) continue;
-                        if (_outstandingTimingQueries > 0) _outstandingTimingQueries--;
-                        if (entry.presentId == 0) continue;
-
-                        var stageCount = Math.Min((int)entry.presentStageCount, StagesPerEntry);
-                        for (var s = 0; s < stageCount; s++)
-                        {
-                            var stageTime = entry.pPresentStages[s];
-                            var mappedStage = PresentTimingClock.MapDisplayStage(stageTime.stage);
-                            if (mappedStage == PresentStage.None || stageTime.time == 0) continue;
-                            if (TryConvertExtTimestamp(stageTime.time, entry.timeDomain, entry.timeDomainId, stageTime.stage, out var stopwatchTimestamp))
-                            {
-                                history.Push(new PresentTiming(entry.presentId, stopwatchTimestamp, mappedStage));
-                            }
-                            break;
-                        }
-                    }
-
-                    if (result != VK_INCOMPLETE || count == 0) break;
-                }
-            }
-
-            if (disableExtAfterDrain)
-            {
-                TimingBackend = PresentTimingBackend.None;
-                TimingStage = PresentStage.None;
-            }
-        }
-
-        private bool TryConvertExtTimestamp(ulong sampleNs, VkTimeDomainKHR domain, ulong domainId, VkPresentStageFlagsEXT stage, out long stopwatchTimestamp)
-        {
-            stopwatchTimestamp = 0;
-            var platform = PresentTimingClock.CurrentPlatform;
-            var frequency = Stopwatch.Frequency;
-            if (PresentTimingClock.IsDirectHostNanosecondDomain(platform, domain))
-            {
-                return PresentTimingClock.TryConvertDirectNanosecondsToStopwatch(sampleNs, frequency, out stopwatchTimestamp);
-            }
-
-            if (!PresentTimingClock.CanCalibrateNanosecondDomain(platform, domain, _device.CalibrateableTimeDomains))
-            {
-                return false;
-            }
-
-            var calibrationStage = domain == VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT ? stage : default;
-            var now = Stopwatch.GetTimestamp();
-            var hasMatchingCache = _hasCalibration
-                && _calibrationDomain == domain
-                && _calibrationDomainId == domainId
-                && _calibrationStage == calibrationStage;
-            var cacheAge = now >= _calibrationCapturedAt ? now - _calibrationCapturedAt : long.MaxValue;
-
-            if (!hasMatchingCache || cacheAge >= frequency)
-            {
-                var isSwapchainLocal = domain is VK_TIME_DOMAIN_SWAPCHAIN_LOCAL_EXT or VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT;
-                var canQueryFresh = !isSwapchainLocal || IsKnownSwapchainDomain(domain, domainId);
-                if (canQueryFresh && TryCaptureCalibration(domain, domainId, calibrationStage, out var hostTicks, out var domainNs))
-                {
-                    _hasCalibration = true;
-                    _calibrationDomain = domain;
-                    _calibrationDomainId = domainId;
-                    _calibrationStage = calibrationStage;
-                    _calibrationHostTicks = hostTicks;
-                    _calibrationDomainNs = domainNs;
-                    _calibrationCapturedAt = now;
-                }
-                else if (!hasMatchingCache || cacheAge >= frequency * 5)
-                {
-                    return false;
-                }
-            }
-
-            return PresentTimingClock.TryConvertCalibratedNanosecondsToStopwatch(
-                sampleNs, _calibrationHostTicks, _calibrationDomainNs, frequency, out stopwatchTimestamp);
-        }
-
-        private bool TryCaptureCalibration(VkTimeDomainKHR domain, ulong domainId, VkPresentStageFlagsEXT calibrationStage, out ulong hostTicks, out ulong domainNs)
-        {
-            hostTicks = 0;
-            domainNs = 0;
-            if (_functions.vkGetCalibratedTimestampsKHR.IsNull) return false;
-            if (!PresentTimingClock.TryGetHostStopwatchDomain(PresentTimingClock.CurrentPlatform, out var hostDomain)) return false;
-
-            var swapchainInfo = new VkSwapchainCalibratedTimestampInfoEXT
-            {
-                swapchain = Handle,
-                presentStage = calibrationStage,
-                timeDomainId = domainId
-            };
-
-            var infos = stackalloc VkCalibratedTimestampInfoKHR[2];
-            infos[0] = new VkCalibratedTimestampInfoKHR { timeDomain = hostDomain };
-            infos[1] = new VkCalibratedTimestampInfoKHR
-            {
-                timeDomain = domain,
-                pNext = domain is VK_TIME_DOMAIN_SWAPCHAIN_LOCAL_EXT or VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT ? &swapchainInfo : null
-            };
-
-            var timestamps = stackalloc ulong[2];
-            ulong maxDeviation = 0;
-            if (_functions.vkGetCalibratedTimestampsKHR.Invoke(_device.VkDevice, 2, infos, timestamps, &maxDeviation) != VK_SUCCESS)
-            {
-                return false;
-            }
-
-            if (timestamps[0] == 0 || timestamps[1] == 0) return false;
-            hostTicks = timestamps[0];
-            domainNs = timestamps[1];
-            return true;
-        }
-
-        private void DrainGoogleTimings(PresentTimingRingBuffer history, ulong lastSubmittedPresentId)
-        {
-            var frequency = Stopwatch.Frequency;
-            fixed (VkPastPresentationTimingGOOGLE* pEntries = _googleTimingScratch)
-            {
-                while (true)
-                {
-                    var count = (uint)_googleTimingScratch.Length;
-                    var result = _functions.vkGetPastPresentationTimingGOOGLE.Invoke(_device.VkDevice, Handle, &count, pEntries);
-                    if (result != VK_SUCCESS && result != VK_INCOMPLETE) break;
-
-                    var readCount = Math.Min((int)count, _googleTimingScratch.Length);
-                    for (var i = 0; i < readCount; i++)
-                    {
-                        ref readonly var entry = ref pEntries[i];
-                        if (entry.actualPresentTime == 0) continue;
-                        var presentId = PresentTimingClock.ReconstructGooglePresentId(entry.presentID, lastSubmittedPresentId);
-                        if (presentId == 0) continue;
-                        if (PresentTimingClock.TryConvertDirectNanosecondsToStopwatch(entry.actualPresentTime, frequency, out var stopwatchTimestamp))
-                        {
-                            history.Push(new PresentTiming(presentId, stopwatchTimestamp, PresentStage.DriverReported));
-                        }
-                    }
-
-                    if (result != VK_INCOMPLETE || readCount == 0) break;
-                }
-            }
-        }
+        public SwapchainTimings? Timings;
 
         public void SetHdrMetadata(VkHdrMetadataEXT metadata)
         {
@@ -1087,7 +702,6 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     {
         public readonly PFN_vkGetPhysicalDeviceSurfaceSupportKHR vkGetPhysicalDeviceSurfaceSupportKHR;
         public readonly PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR vkGetPhysicalDeviceSurfaceCapabilitiesKHR;
-        public readonly PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR vkGetPhysicalDeviceSurfaceCapabilities2KHR;
         public readonly PFN_vkSetHdrMetadataEXT vkSetHdrMetadataEXT;
         public readonly PFN_vkGetPhysicalDeviceSurfacePresentModesKHR vkGetPhysicalDeviceSurfacePresentModesKHR;
         public readonly PFN_vkDestroySurfaceKHR vkDestroySurfaceKHR;
@@ -1096,19 +710,12 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         public readonly PFN_vkGetSwapchainImagesKHR vkGetSwapchainImagesKHR;
         public readonly PFN_vkAcquireNextImageKHR vkAcquireNextImageKHR;
         public readonly PFN_vkQueuePresentKHR vkQueuePresentKHR;
-        public readonly PFN_vkSetSwapchainPresentTimingQueueSizeEXT vkSetSwapchainPresentTimingQueueSizeEXT;
-        public readonly PFN_vkGetSwapchainTimeDomainPropertiesEXT vkGetSwapchainTimeDomainPropertiesEXT;
-        public readonly PFN_vkGetPastPresentationTimingEXT vkGetPastPresentationTimingEXT;
-        public readonly PFN_vkGetCalibratedTimestampsKHR vkGetCalibratedTimestampsKHR;
-        public readonly PFN_vkGetPastPresentationTimingGOOGLE vkGetPastPresentationTimingGOOGLE;
 
         public SwapchainFunctions(GraphicsDevice device)
         {
             var instance = device.Adapter.Manager.VkInstance;
             vkGetPhysicalDeviceSurfaceSupportKHR = vkGetInstanceProcAddr<PFN_vkGetPhysicalDeviceSurfaceSupportKHR>(instance);
             vkGetPhysicalDeviceSurfaceCapabilitiesKHR = vkGetInstanceProcAddr<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>(instance);
-            if (device.Adapter.Manager.EnabledInstanceExtensions.Contains(GraphicsManager.SurfaceCapabilitiesExtensionName))
-                vkGetPhysicalDeviceSurfaceCapabilities2KHR = vkGetInstanceProcAddr<PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR>(instance);
             if (device.EnabledExtensions.Contains(GraphicsDevice.HdrMetadataExtensionName))
                 vkSetHdrMetadataEXT = vkGetDeviceProcAddr<PFN_vkSetHdrMetadataEXT>(device.VkDevice);
             vkGetPhysicalDeviceSurfacePresentModesKHR = vkGetInstanceProcAddr<PFN_vkGetPhysicalDeviceSurfacePresentModesKHR>(instance);
@@ -1118,17 +725,6 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             vkGetSwapchainImagesKHR = vkGetDeviceProcAddr<PFN_vkGetSwapchainImagesKHR>(device.VkDevice);
             vkAcquireNextImageKHR = vkGetDeviceProcAddr<PFN_vkAcquireNextImageKHR>(device.VkDevice);
             vkQueuePresentKHR = vkGetDeviceProcAddr<PFN_vkQueuePresentKHR>(device.VkDevice);
-            if (device.HasPresentTimingExt)
-            {
-                vkSetSwapchainPresentTimingQueueSizeEXT = vkGetDeviceProcAddr<PFN_vkSetSwapchainPresentTimingQueueSizeEXT>(device.VkDevice);
-                vkGetSwapchainTimeDomainPropertiesEXT = vkGetDeviceProcAddr<PFN_vkGetSwapchainTimeDomainPropertiesEXT>(device.VkDevice);
-                vkGetPastPresentationTimingEXT = vkGetDeviceProcAddr<PFN_vkGetPastPresentationTimingEXT>(device.VkDevice);
-                vkGetCalibratedTimestampsKHR = vkGetDeviceProcAddr<PFN_vkGetCalibratedTimestampsKHR>(device.VkDevice);
-            }
-            if (device.HasGoogleDisplayTiming)
-            {
-                vkGetPastPresentationTimingGOOGLE = vkGetDeviceProcAddr<PFN_vkGetPastPresentationTimingGOOGLE>(device.VkDevice);
-            }
         }
     }
 }
