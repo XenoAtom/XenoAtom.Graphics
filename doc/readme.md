@@ -729,6 +729,7 @@ using var manager = GraphicsManager.Create(options);
 
 - There is one queue, which does the graphics, the compute, the copies and the presentation.
 - There is no hardware YCbCr sampler conversion: read `PixelFormat.NV12` and `PixelFormat.P010` planes separately through `GraphicsDevice.CreatePlaneView` and convert to RGB in the shader.
+- With NVIDIA driver 610.88 on Windows, a shared Direct3D 11 texture in `PixelFormat.NV12` with 64 x 64 pixels has wrong chroma in Vulkan. With 64 x 1024 pixels, it is right.
 - A dma-buf has one file descriptor for all its planes.
 - Vulkan says when a present is finished only with `VK_EXT_swapchain_maintenance1` or `VK_KHR_swapchain_maintenance1`. Without them, the library destroys the old images of a window when the queue has completed the work submitted until their replacement. This is the usual way, but Vulkan does not guarantee that it is enough.
 - There is no tessellation and no ASTC compression.
