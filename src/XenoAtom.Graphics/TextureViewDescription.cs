@@ -30,9 +30,9 @@ namespace XenoAtom.Graphics
         /// <summary>
         /// An optional <see cref="PixelFormat"/> which specifies how the data within <see cref="Target"/> will be viewed.
         /// If this value is null, then the created TextureView will use the same <see cref="PixelFormat"/> as the target
-        /// <see cref="Texture"/>. If not null, this format must be "compatible" with the target Texture's. For uncompressed
-        /// formats, the overall size and number of components in this format must be equal to the underlying format. For
-        /// compressed formats, it is only possible to use the same PixelFormat or its sRGB/non-sRGB counterpart.
+        /// <see cref="Texture"/>. Both <see cref="TextureUsage.MutableSrgb"/> and <see cref="TextureUsage.MutableFormat"/> allow the sRGB counterpart.
+        /// With <see cref="TextureUsage.MutableFormat"/>, an uncompressed texture that is not external can also have views
+        /// in other compatible formats with the same size and number of components.
         /// </summary>
         public PixelFormat? Format;
         /// <summary>
@@ -44,8 +44,7 @@ namespace XenoAtom.Graphics
         /// <summary>
         /// Constructs a new TextureViewDescription.
         /// </summary>
-        /// <param name="target">The desired target <see cref="Texture"/>. This <see cref="Texture"/> must have been created
-        /// with the <see cref="TextureUsage.Sampled"/> usage flag.</param>
+        /// <param name="target">The texture with <see cref="TextureUsage.Sampled"/> or <see cref="TextureUsage.Storage"/>.</param>
         /// <exception cref="ArgumentNullException"><paramref name="target"/> is null.</exception>
         public TextureViewDescription(Texture target)
         {
@@ -61,12 +60,8 @@ namespace XenoAtom.Graphics
         /// <summary>
         /// Constructs a new TextureViewDescription.
         /// </summary>
-        /// <param name="target">The desired target <see cref="Texture"/>. This <see cref="Texture"/> must have been created
-        /// with the <see cref="TextureUsage.Sampled"/> usage flag.</param>
-        /// <param name="format">Specifies how the data within the target Texture will be viewed.
-        /// This format must be "compatible" with the target Texture's. For uncompressed formats, the overall size and number of
-        /// components in this format must be equal to the underlying format. For compressed formats, it is only possible to use
-        /// the same PixelFormat or its sRGB/non-sRGB counterpart.</param>
+        /// <param name="target">The texture with <see cref="TextureUsage.Sampled"/> or <see cref="TextureUsage.Storage"/>.</param>
+        /// <param name="format">How to read the texels. See <see cref="Format"/> for the allowed formats.</param>
         /// <exception cref="ArgumentNullException"><paramref name="target"/> is null.</exception>
         public TextureViewDescription(Texture target, PixelFormat format)
         {
@@ -104,10 +99,7 @@ namespace XenoAtom.Graphics
         /// Constructs a new TextureViewDescription.
         /// </summary>
         /// <param name="target">The desired target <see cref="Texture"/>.</param>
-        /// <param name="format">Specifies how the data within the target Texture will be viewed.
-        /// This format must be "compatible" with the target Texture's. For uncompressed formats, the overall size and number of
-        /// components in this format must be equal to the underlying format. For compressed formats, it is only possible to use
-        /// the same PixelFormat or its sRGB/non-sRGB counterpart.</param>
+        /// <param name="format">How to read the texels. See <see cref="Format"/> for the allowed formats.</param>
         /// <param name="baseMipLevel">The base mip level visible in the view. Must be less than <see cref="Texture.MipLevels"/>.
         /// </param>
         /// <param name="mipLevels">The number of mip levels visible in the view.</param>

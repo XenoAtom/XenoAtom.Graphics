@@ -166,10 +166,11 @@ public sealed unsafe class TextureView : GraphicsDeviceObject
     private static VkImageUsageFlags GetUsage(Texture texture, PixelFormat format, TextureSwizzle swizzle)
     {
         var usage = texture.VkUsage & (swizzle.IsIdentity ? VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT : VK_IMAGE_USAGE_SAMPLED_BIT);
+        if (Texture.NeedsStorageView(format, texture.Usage)) usage &= ~VK_IMAGE_USAGE_STORAGE_BIT;
         if (format == texture.Format) return usage;
 
-        // The creation of an external texture has checked only this one, for its own tiling
-        if (texture.IsExternal) return usage & VK_IMAGE_USAGE_SAMPLED_BIT;
+        // External textures were checked for their own tiling (by the caller for WrapTexture). Only a required storage view was checked for writes.
+        if (texture.IsExternal) return Texture.NeedsStorageView(texture.Format, texture.Usage) ? usage : usage & VK_IMAGE_USAGE_SAMPLED_BIT;
 
         var features = texture.Device.GetFormatFeatures(VkFormats.VdToVkPixelFormat(format));
         if ((features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) == 0) usage &= ~VK_IMAGE_USAGE_SAMPLED_BIT;

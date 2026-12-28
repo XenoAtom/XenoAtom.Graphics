@@ -101,13 +101,21 @@ public sealed unsafe partial class GraphicsAdapter
             }
         }
 
-        var isMutable = (description.Usage & TextureUsage.MutableFormat) != 0;
+        var isMutable = (description.Usage & Texture.Mutable) != 0;
         if (isMutable && !isPlanar)
         {
-            // The views read or render the texture in this format
+            // Check both views for this tiling. Extended usage alone would let either format supply a missing feature of the other.
             if (FormatHelpers.GetSrgbCounterpart(description.Format) is not { } viewFormat) return false;
             var viewUsage = description.Usage & (TextureUsage.RenderTarget | TextureUsage.Sampled);
-            if (viewUsage == 0 || !TryGetExternalTextureProperties(description with { Format = viewFormat, Usage = viewUsage }, handleType, drmFormatModifier, out _)) return false;
+            if (Texture.NeedsStorageView(description.Format, description.Usage))
+            {
+                var baseUsage = description.Usage & ~(TextureUsage.MutableSrgb | TextureUsage.Storage);
+                if (VkFormats.VdToVkTextureUsage(baseUsage, isExternal: true) != 0
+                    && !TryGetExternalTextureProperties(description with { Usage = baseUsage }, handleType, drmFormatModifier, out _)) return false;
+                viewUsage |= TextureUsage.Storage;
+            }
+            if (viewUsage == 0 && (description.Usage & TextureUsage.MutableFormat) != 0) return false;
+            if (viewUsage != 0 && !TryGetExternalTextureProperties(description with { Format = viewFormat, Usage = viewUsage }, handleType, drmFormatModifier, out _)) return false;
         }
 
         var viewFormats = stackalloc VkFormat[2];
@@ -126,7 +134,7 @@ public sealed unsafe partial class GraphicsAdapter
             type = VkFormats.VdToVkTextureType(description.Kind),
             tiling = tiling,
             usage = VkFormats.VdToVkTextureUsage(description.Usage, isExternal: true),
-            flags = Texture.GetCreateFlags(description.Format, description.Usage & TextureUsage.MutableFormat)
+            flags = Texture.GetCreateFlags(description.Format, description.Usage & (Texture.Mutable | TextureUsage.Storage))
         };
         var externalProperties = new VkExternalImageFormatProperties();
         var imageProperties = new VkImageFormatProperties2 { pNext = &externalProperties };
@@ -212,7 +220,7 @@ public sealed unsafe partial class GraphicsAdapter
         return false;
     }
 
-    private static TextureUsage ToUsage(VkFormatFeatureFlags features)
+    internal static TextureUsage ToUsage(VkFormatFeatureFlags features)
     {
         var usage = (TextureUsage)0;
         if ((features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0) usage |= TextureUsage.Sampled;

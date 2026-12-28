@@ -139,6 +139,10 @@ namespace XenoAtom.Graphics
                             $"{nameof(ResourceLayout)}. It must be a {nameof(Texture)} or {nameof(TextureView)} whose target " +
                             $"has {nameof(TextureUsage)}.{nameof(TextureUsage.Storage)}.");
                     }
+                    if (resource.Resource is Texture && Texture.NeedsStorageView(texture.Format, texture.Usage))
+                    {
+                        throw new GraphicsException($"The texture in slot {slot} needs a view without sRGB for {nameof(ResourceKind)}.{kind}.");
+                    }
                     if (resource.Resource is TextureView view && (view.VkUsage & VK_IMAGE_USAGE_STORAGE_BIT) == 0)
                     {
                         throw new GraphicsException($"The view in slot {slot} cannot be a {nameof(ResourceKind)}.{kind}: "

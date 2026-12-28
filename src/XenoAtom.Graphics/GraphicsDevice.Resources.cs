@@ -333,7 +333,8 @@ public sealed unsafe partial class GraphicsDevice
             _ => limits.maxImageDimension3D
         };
         var layers = (ulong)description.ArrayLayers * (isCubemap ? 6u : 1u);
-        if (size <= maxSize && layers <= limits.maxImageArrayLayers && description.SampleCount == TextureSampleCount.Count1 && (isExternal || !FormatHelpers.IsPlanarFormat(description.Format))) return;
+        if (size <= maxSize && layers <= limits.maxImageArrayLayers && description.SampleCount == TextureSampleCount.Count1
+            && (isExternal || !Texture.NeedsFormatList(description.Format, description.Usage))) return;
 
         if (!TryGetTextureLimits(description.Format, description.Kind, description.Usage, isExternal, out var formatLimits))
         {
@@ -367,7 +368,20 @@ public sealed unsafe partial class GraphicsDevice
                 properties = default;
                 return false;
             }
-
+        }
+        if (Texture.NeedsStorageView(format, usage) && FormatHelpers.GetSrgbCounterpart(format) is { } storageFormat)
+        {
+            // Extended usage is for storage only. The texture's own format must support the other uses of its views.
+            var required = usage & (TextureUsage.Sampled | TextureUsage.RenderTarget);
+            if ((GraphicsAdapter.ToUsage(GetFormatFeatures(vkFormat)) & required) != required
+                || (GetFormatFeatures(VkFormats.VdToVkPixelFormat(storageFormat)) & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) == 0)
+            {
+                properties = default;
+                return false;
+            }
+        }
+        if (Texture.NeedsFormatList(format, usage))
+        {
             var viewFormats = stackalloc VkFormat[2];
             var formatList = VkFormats.GetViewFormatList(format, viewFormats);
             var info = new VkPhysicalDeviceImageFormatInfo2
@@ -410,6 +424,12 @@ public sealed unsafe partial class GraphicsDevice
     // Gets why a texture cannot have this format, kind and usage together, whatever its size is. Null when it can, if the adapter supports it.
     internal static string? GetUsageError(PixelFormat format, TextureKind kind, TextureUsage usage)
     {
+        if ((usage & TextureUsage.MutableSrgb) != 0)
+        {
+            if ((usage & TextureUsage.MutableFormat) != 0) return $"{nameof(TextureUsage.MutableSrgb)} cannot be combined with {nameof(TextureUsage.MutableFormat)}.";
+            if (FormatHelpers.GetSrgbCounterpart(format) is null) return $"{nameof(TextureUsage.MutableSrgb)} needs a format with and without sRGB, not {format}.";
+            if ((usage & TextureUsage.Storage) != 0 && FormatHelpers.IsCompressedFormat(format)) return $"The compressed format {format} cannot be used with {nameof(TextureUsage.Storage)}.";
+        }
         if (FormatHelpers.IsPlanarFormat(format))
         {
             const TextureUsage AllowedPlanar = TextureUsage.Sampled | TextureUsage.MutableFormat | TextureUsage.TransferSource | TextureUsage.TransferDestination;
@@ -462,7 +482,11 @@ public sealed unsafe partial class GraphicsDevice
     /// <summary>
     /// Creates a texture for a native image that was created by other code with the same <c>VkDevice</c>.
     /// </summary>
-    /// <param name="description">The description of the image. Its usage must not say more than the usage of the image.</param>
+    /// <param name="description">
+    /// The caller must ensure that the native image allows every requested usage and view for its actual tiling.
+    /// With <see cref="TextureUsage.MutableSrgb"/>, both formats must be allowed. Both must support sampling or rendering when requested,
+    /// and the format without sRGB must support storage when requested. The library cannot query these properties from a <c>VkImage</c> handle.
+    /// </param>
     /// <param name="vkImage">The native <c>VkImage</c>. It still belongs to the caller, who destroys it after the texture is disposed and the GPU has completed the submissions that use it.</param>
     /// <returns>A new external texture, to be disposed by the caller. It must be acquired before it is used: see <see cref="Texture.IsExternal"/>.</returns>
     /// <exception cref="ArgumentException">The image is null.</exception>
@@ -608,13 +632,13 @@ public sealed unsafe partial class GraphicsDevice
         {
             throw new GraphicsException($"The format {format} of a view is not compatible with the format {target.Format} of the texture: it must have the same size and count of components, or be its sRGB counterpart.");
         }
-        if ((target.Usage & TextureUsage.MutableFormat) == 0)
+        if ((target.Usage & Texture.Mutable) == 0)
         {
-            throw new GraphicsException($"A view with another format than its texture requires a texture with {nameof(TextureUsage)}.{nameof(TextureUsage.MutableFormat)}.");
+            throw new GraphicsException($"A view with another format than its texture requires {nameof(TextureUsage.MutableFormat)} or {nameof(TextureUsage.MutableSrgb)}.");
         }
-        if (target.IsExternal && format != FormatHelpers.GetSrgbCounterpart(target.Format))
+        if ((target.IsExternal || (target.Usage & TextureUsage.MutableSrgb) != 0) && format != FormatHelpers.GetSrgbCounterpart(target.Format))
         {
-            throw new GraphicsException($"The view of an external texture can only have its format with or without sRGB: {format} is not possible for {target.Format}.");
+            throw new GraphicsException($"This texture can only have views with or without sRGB: {format} is not possible for {target.Format}.");
         }
     }
 

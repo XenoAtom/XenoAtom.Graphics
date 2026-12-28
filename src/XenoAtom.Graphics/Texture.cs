@@ -62,7 +62,7 @@ public sealed unsafe partial class Texture : GraphicsDeviceObject, IMappableReso
             var formatList = VkFormats.GetViewFormatList(Format, viewFormats);
             var info = new VkImageCreateInfo
             {
-                pNext = FormatHelpers.IsPlanarFormat(Format) ? &formatList : null,
+                pNext = NeedsFormatList(Format, Usage) ? &formatList : null,
                 flags = GetCreateFlags(Format, Usage),
                 mipLevels = MipLevels,
                 arrayLayers = ActualArrayLayers,
@@ -154,8 +154,19 @@ public sealed unsafe partial class Texture : GraphicsDeviceObject, IMappableReso
     /// </summary>
     public TextureSampleCount SampleCount { get; }
 
+    internal const TextureUsage Mutable = TextureUsage.MutableFormat | TextureUsage.MutableSrgb;
+
+    internal static bool NeedsFormatList(PixelFormat format, TextureUsage usage)
+        => (usage & TextureUsage.MutableSrgb) != 0 || FormatHelpers.IsPlanarFormat(format);
+
+    // Only the view without sRGB needs storage support. With an sRGB base, Vulkan must check the usages across the pair.
+    internal static bool NeedsStorageView(PixelFormat format, TextureUsage usage)
+        => (usage & (TextureUsage.MutableSrgb | TextureUsage.Storage)) == (TextureUsage.MutableSrgb | TextureUsage.Storage)
+           && format is PixelFormat.R8_G8_B8_A8_UNorm_SRgb or PixelFormat.B8_G8_R8_A8_UNorm_SRgb;
+
     internal static VkImageCreateFlags GetCreateFlags(PixelFormat format, TextureUsage usage)
-        => ((usage & TextureUsage.MutableFormat) != 0 || FormatHelpers.IsPlanarFormat(format) ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : default)
+        => ((usage & Mutable) != 0 || FormatHelpers.IsPlanarFormat(format) ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : default)
+           | (NeedsStorageView(format, usage) ? VK_IMAGE_CREATE_EXTENDED_USAGE_BIT : default)
            | ((usage & TextureUsage.Cubemap) != 0 ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : default);
 
     internal bool IsStaging => (Usage & TextureUsage.Staging) != 0;
