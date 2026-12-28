@@ -321,7 +321,9 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
         Assert.AreEqual(srgb, format is PixelFormat.R8_G8_B8_A8_UNorm_SRgb or PixelFormat.B8_G8_R8_A8_UNorm_SRgb);
         for (var i = 0; i < swapchain.ImageCount * 2; i++)
         {
-            var image = Render(swapchain, new RgbaFloat(0.5f, 0, 0.5f, 1), out var texel);
+            // Avoid the UNorm rounding tie at 0.5 while keeping the same sRGB byte.
+            const float Linear = 128 / 255f;
+            var image = Render(swapchain, new RgbaFloat(Linear, 0, Linear, 1), out var texel);
             Assert.AreEqual(FormatHelpers.GetSrgbCounterpart(format), image.Format);
             if (texel is { } color) Assert.AreEqual(new RgbaByte((byte)expected, 0, (byte)expected, 255), color);
         }

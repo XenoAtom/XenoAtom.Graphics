@@ -689,7 +689,7 @@ public class SwapchainTests : GraphicsDeviceTestBase
     }
 
     /// <summary>
-    /// The images are UNorm, and a linear 0.5 is 188 in sRGB.
+    /// The images are UNorm, and a linear 0.5 is 188 in sRGB. Alpha stays linear, so use an exact byte value rather than a rounding tie.
     /// </summary>
     [TestMethod]
     public void SoftwareSwapchain_IsRenderedInItsColorFormat()
@@ -699,7 +699,7 @@ public class SwapchainTests : GraphicsDeviceTestBase
         Assert.AreEqual(ColorFormat, swapchain.OutputDescription.ColorAttachments[0].Format);
         for (var i = 0; i < 4; i++)
         {
-            RenderFrame(swapchain, i % 2 == 0 ? new RgbaFloat(0.5f, 0, 1, 0.5f) : RgbaFloat.Black);
+            RenderFrame(swapchain, i % 2 == 0 ? new RgbaFloat(0.5f, 0, 1, 128 / 255f) : RgbaFloat.Black);
             CollectionAssert.AreEqual(i % 2 == 0 ? new byte[] { 255, 0, 188, 128 } : [0, 0, 0, 255], swapchain.Display[^4..]);
         }
     }
@@ -712,7 +712,7 @@ public class SwapchainTests : GraphicsDeviceTestBase
     {
         using var compositor = CreateCompositor(memory, TextureUsage.MutableFormat);
         using var swapchain = new SharedSwapchain(GD, compositor, 64, 32, PixelFormat.R8_G8_B8_A8_UNorm_SRgb);
-        for (var i = 0; i < 4; i++) RenderFrame(swapchain, new RgbaFloat(0.5f, 0, 1, 0.5f));
+        for (var i = 0; i < 4; i++) RenderFrame(swapchain, new RgbaFloat(0.5f, 0, 1, 128 / 255f));
         Assert.AreEqual(new RgbaByte(188, 0, 255, 128), compositor.ReadOutput(0, 0));
     }
 

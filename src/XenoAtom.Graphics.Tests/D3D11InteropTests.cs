@@ -100,6 +100,11 @@ public sealed unsafe class D3D11InteropTests : GraphicsDeviceTestBase
         Assert.AreEqual(1ul, timeline.Value);
     }
 
+    // With NVIDIA 610.88 the D3D11 and Vulkan layouts of plane 1 disagree at 64x64 even though
+    // D3D11 reads both planes back correctly. This extent works on both drivers and still tests padded rows.
+    private const uint Width = 64;
+    private const uint Height = 1024;
+
     [TestMethod]
     public void D3D11_SharedNV12AndFence_SamplesExpectedPixels()
     {
@@ -112,8 +117,6 @@ public sealed unsafe class D3D11InteropTests : GraphicsDeviceTestBase
             Assert.Inconclusive("The adapter does not support ExternalMemoryWin32 and ExternalSemaphoreWin32.");
         }
 
-        const uint Width = 64;
-        const uint Height = 64;
         var nv12Desc = TextureDescription.Texture2D(Width, Height, 1, 1, PixelFormat.NV12, TextureUsage.Sampled);
         if (!GD.Adapter.TryGetExternalTextureProperties(nv12Desc, ExternalMemoryHandleType.D3D11Texture, null, out var texProps) || !texProps.IsImportable)
         {
@@ -272,7 +275,98 @@ public sealed unsafe class D3D11InteropTests : GraphicsDeviceTestBase
     }
 
     [TestMethod]
-    public void D3D11_KeyedMutex_SharedNV12_SamplesExpectedPixels()
+    public void D3D11_KeyedMutex_HeldKey_TimesOutAndCanBeRetried()
+    {
+        var desc = TextureDescription.Texture2D(64, 64, 1, 1, PixelFormat.NV12, TextureUsage.Sampled);
+        using var d3d = CreateKeyedNV12Session(desc);
+        using var sharedTex = d3d.CreateKeyedNV12Texture(desc);
+        using var mutex = sharedTex.QueryKeyedMutex();
+        using var imported = ImportSharedTexture(sharedTex, desc);
+        using var timeline = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
+        using var commands = GD.CreateCommandBuffer();
+        commands.Begin(CommandBufferBeginFlags.OneTime);
+        commands.End();
+
+        SubmissionToken HandOver(TimeSpan timeout) => GD.Submit(new SubmitDescription
+        {
+            CommandBuffers = [commands],
+            SignalSemaphores = [new SemaphoreOperation(timeline, 1)],
+            AcquiredTextures = [ExternalTextureTransfer.AcquireKeyed(imported, key: 0, timeout)],
+            ReleasedTextures = [ExternalTextureTransfer.ReleaseKeyed(imported, key: 1)]
+        });
+
+        var beforeSubmitted = GD.SubmittedValue;
+        mutex.AcquireSync(0, 5000);
+        try
+        {
+            // The key is correct, but D3D11 still owns the mutex. Only Submit should time out.
+            Assert.Throws<TimeoutException>(() => HandOver(TimeSpan.FromMilliseconds(50)));
+        }
+        finally
+        {
+            // Also unblock a driver that queued the acquire instead of reporting VK_TIMEOUT.
+            mutex.ReleaseSync(0);
+            d3d.Flush();
+        }
+
+        Assert.AreEqual(beforeSubmitted, GD.SubmittedValue);
+        Assert.IsFalse(imported.IsAcquired);
+
+        Assert.AreEqual(0ul, timeline.Value);
+        var retry = HandOver(TimeSpan.FromSeconds(5));
+        Assert.IsTrue(retry.Wait(TimeSpan.FromSeconds(5)), "The keyed mutex retry did not complete.");
+        Assert.AreEqual(1ul, timeline.Value);
+        mutex.AcquireSync(1, 5000);
+        mutex.ReleaseSync(0);
+    }
+
+    [TestMethod]
+    public void D3D11_KeyedMutex_FailedSubmission_ReturnsPreviouslyAcquiredKeys()
+    {
+        var desc = TextureDescription.Texture2D(64, 64, 1, 1, PixelFormat.NV12, TextureUsage.Sampled);
+        using var d3d = CreateKeyedNV12Session(desc);
+        using var first = d3d.CreateKeyedNV12Texture(desc);
+        using var second = d3d.CreateKeyedNV12Texture(desc);
+        using var firstMutex = first.QueryKeyedMutex();
+        using var secondMutex = second.QueryKeyedMutex();
+        using var firstTexture = ImportSharedTexture(first, desc);
+        using var secondTexture = ImportSharedTexture(second, desc);
+
+        SubmissionToken HandOver() => GD.Submit(new SubmitDescription
+        {
+            AcquiredTextures = [ExternalTextureTransfer.AcquireKeyed(firstTexture, 7, TimeSpan.FromSeconds(5)),
+                                ExternalTextureTransfer.AcquireKeyed(secondTexture, 0, TimeSpan.FromMilliseconds(50))],
+            ReleasedTextures = [ExternalTextureTransfer.ReleaseKeyed(firstTexture, 1), ExternalTextureTransfer.ReleaseKeyed(secondTexture, 1)]
+        });
+
+        firstMutex.AcquireSync(0, 5000);
+        firstMutex.ReleaseSync(7);
+        secondMutex.AcquireSync(0, 5000);
+        d3d.Flush();
+        try
+        {
+            Assert.Throws<TimeoutException>(() => HandOver());
+            // The first mutex must be back at its original key, not the requested release key.
+            firstMutex.AcquireSync(7, 5000);
+            firstMutex.ReleaseSync(7);
+        }
+        finally
+        {
+            secondMutex.ReleaseSync(0);
+            d3d.Flush();
+        }
+
+        // Even when both acquires succeed, the command submission itself can still fail.
+        GD.FailingCall = NativeCall.QueueSubmit;
+        Assert.Throws<GraphicsException>(() => HandOver());
+        Assert.IsTrue(HandOver().Wait(TimeSpan.FromSeconds(5)));
+        firstMutex.AcquireSync(1, 5000);
+        firstMutex.ReleaseSync(0);
+        secondMutex.AcquireSync(1, 5000);
+        secondMutex.ReleaseSync(0);
+    }
+
+    private D3D11Session CreateKeyedNV12Session(TextureDescription nv12Desc)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -283,49 +377,45 @@ public sealed unsafe class D3D11InteropTests : GraphicsDeviceTestBase
             Assert.Inconclusive("The adapter does not support GraphicsFeatures.Win32KeyedMutex.");
         }
 
-        const uint Width = 64;
-        const uint Height = 64;
-        var nv12Desc = TextureDescription.Texture2D(Width, Height, 1, 1, PixelFormat.NV12, TextureUsage.Sampled);
         if (!GD.Adapter.TryGetExternalTextureProperties(nv12Desc, ExternalMemoryHandleType.D3D11Texture, null, out var texProps) || !texProps.IsImportable)
         {
             Assert.Inconclusive("The adapter cannot import a Direct3D 11 NV12 texture.");
         }
 
-        using var d3d = D3D11Session.CreateForLuid(GD.Adapter.DeviceLuid);
+        var d3d = D3D11Session.CreateForLuid(GD.Adapter.DeviceLuid);
         if (!d3d.SupportsSharedNV12())
         {
+            d3d.Dispose();
             Assert.Inconclusive("The Direct3D 11 device does not support ExtendedNV12SharedTextureSupported.");
         }
-        using var sharedTex = d3d.CreateNV12Texture(Width, Height, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX | D3D11_RESOURCE_MISC_SHARED_NTHANDLE);
-        using var sharedTex2 = d3d.CreateNV12Texture(Width, Height, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX | D3D11_RESOURCE_MISC_SHARED_NTHANDLE);
+        return d3d;
+    }
+
+    private Texture ImportSharedTexture(D3D11Texture texture, TextureDescription desc)
+    {
+        var handle = texture.CreateSharedHandle();
+        try
+        {
+            return GD.ImportTexture(desc, TextureImportDescription.FromD3D11Texture(handle));
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
+    [TestMethod]
+    public void D3D11_KeyedMutex_SharedNV12_SamplesExpectedPixels()
+    {
+        var nv12Desc = TextureDescription.Texture2D(Width, Height, 1, 1, PixelFormat.NV12, TextureUsage.Sampled);
+        using var d3d = CreateKeyedNV12Session(nv12Desc);
+        using var sharedTex = d3d.CreateKeyedNV12Texture(nv12Desc);
+        using var sharedTex2 = d3d.CreateKeyedNV12Texture(nv12Desc);
         using var stagingTex = d3d.CreateNV12Texture(Width, Height, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_WRITE, 0);
         using var mutex = sharedTex.QueryKeyedMutex();
         using var mutex2 = sharedTex2.QueryKeyedMutex();
-
-        var texHandle = sharedTex.CreateSharedHandle();
-        Texture imported;
-        try
-        {
-            imported = GD.ImportTexture(nv12Desc, TextureImportDescription.FromD3D11Texture(texHandle));
-        }
-        finally
-        {
-            CloseHandle(texHandle);
-        }
-
-        var texHandle2 = sharedTex2.CreateSharedHandle();
-        Texture imported2;
-        try
-        {
-            imported2 = GD.ImportTexture(nv12Desc, TextureImportDescription.FromD3D11Texture(texHandle2));
-        }
-        finally
-        {
-            CloseHandle(texHandle2);
-        }
-
-        using var _ = imported;
-        using var _2 = imported2;
+        using var imported = ImportSharedTexture(sharedTex, nv12Desc);
+        using var imported2 = ImportSharedTexture(sharedTex2, nv12Desc);
         using var yView = GD.CreatePlaneView(imported, 0);
         using var uvView = GD.CreatePlaneView(imported, 1);
         using var target = GD.CreateTexture(TextureDescription.Texture2D(Width, Height, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.RenderTarget));
@@ -631,6 +721,9 @@ public sealed unsafe class D3D11InteropTests : GraphicsDeviceTestBase
             var hr = ((delegate* unmanaged[Stdcall]<void*, uint, void*, uint, int>)Vtbl(_device)[33])(_device, D3D11_FEATURE_D3D11_OPTIONS4, &supported, sizeof(int));
             return hr >= 0 && supported != 0;
         }
+
+        public D3D11Texture CreateKeyedNV12Texture(TextureDescription desc)
+            => CreateNV12Texture(desc.Width, desc.Height, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX | D3D11_RESOURCE_MISC_SHARED_NTHANDLE);
 
         public D3D11Texture CreateNV12Texture(uint width, uint height, uint usage, uint bindFlags, uint cpuAccessFlags, uint miscFlags)
         {

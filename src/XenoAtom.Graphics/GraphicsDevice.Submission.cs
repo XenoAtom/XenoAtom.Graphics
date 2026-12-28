@@ -111,7 +111,7 @@ public sealed unsafe partial class GraphicsDevice
     /// <para>The GPU waits for the semaphores, takes the acquired textures, executes the command buffers, gives back the released textures, then signals the semaphores.</para>
     /// <para>A submission can wait for a value of a timeline semaphore that nothing has signaled yet. Until then, neither this submission nor the next ones progress, and
     /// <see cref="WaitForIdle"/> or the disposal of the device wait too.</para>
-    /// <para>When it throws, nothing is submitted and nothing changes, unless the device is lost.</para>
+    /// <para>Keyed mutexes are acquired before submitting commands and semaphores. On failure, previously acquired mutexes are released with their original keys unless the device is lost.</para>
     /// </remarks>
     /// <exception cref="GraphicsException">
     /// A command buffer is not recorded, belongs to another device or cannot be submitted again. A command buffer uses an external texture that is not acquired. A texture is acquired
@@ -122,7 +122,7 @@ public sealed unsafe partial class GraphicsDevice
     /// The value that signals a timeline semaphore is not above the ones that were already set, submitted or waited for, or a value is too far from the current one.
     /// </exception>
     /// <exception cref="InvalidOperationException">The swapchain has no acquired image, or its image is already submitted.</exception>
-    /// <exception cref="TimeoutException">A keyed mutex in <see cref="SubmitDescription.AcquiredTextures"/> was not acquired before its timeout expired. Nothing is submitted and all states are restored.</exception>
+    /// <exception cref="TimeoutException">A keyed mutex in <see cref="SubmitDescription.AcquiredTextures"/> was not acquired before its timeout expired. No commands or semaphore operations are submitted and all states are restored.</exception>
     /// <exception cref="GraphicsDeviceLostException">The device is lost.</exception>
     /// <exception cref="ObjectDisposedException">The device, a command buffer, a semaphore or a texture is disposed.</exception>
     public SubmissionToken Submit(scoped in SubmitDescription description)
@@ -565,10 +565,6 @@ public sealed unsafe partial class GraphicsDevice
         {
             var keyedMutex = new VkWin32KeyedMutexAcquireReleaseInfoKHR
             {
-                acquireCount = (uint)acquireMutexCount,
-                pAcquireSyncs = acquireMutexCount > 0 ? acquireSyncs : null,
-                pAcquireKeys = acquireMutexCount > 0 ? acquireKeys : null,
-                pAcquireTimeouts = acquireMutexCount > 0 ? acquireTimeouts : null,
                 releaseCount = (uint)releaseMutexCount,
                 pReleaseSyncs = releaseMutexCount > 0 ? releaseSyncs : null,
                 pReleaseKeys = releaseMutexCount > 0 ? releaseKeys : null,
@@ -576,7 +572,7 @@ public sealed unsafe partial class GraphicsDevice
             var submits = stackalloc VkSubmitInfo2[2];
             submits[0] = new VkSubmitInfo2
             {
-                pNext = acquireMutexCount > 0 || releaseMutexCount > 0 ? &keyedMutex : null,
+                pNext = releaseMutexCount > 0 ? &keyedMutex : null,
                 waitSemaphoreInfoCount = (uint)waitCount,
                 pWaitSemaphoreInfos = semaphores,
                 commandBufferInfoCount = (uint)recordingCount,
@@ -590,10 +586,46 @@ public sealed unsafe partial class GraphicsDevice
             if (last == 1) submits[1] = new VkSubmitInfo2();
             submits[last].signalSemaphoreInfoCount = 1;
             submits[last].pSignalSemaphoreInfos = &signal;
-            return IsFailing(NativeCall.QueueSubmit) ? VK_ERROR_OUT_OF_HOST_MEMORY
+
+            // Validation layers (1.4.304) record every batch before calling the driver and do not undo
+            // pending commands or signals on VK_TIMEOUT. Keep them out of the call that can time out.
+            // One call per key also tells us exactly which mutexes to give back on failure.
+            var acquired = 0;
+            for (; acquired < acquireMutexCount; acquired++)
+            {
+                var acquire = new VkWin32KeyedMutexAcquireReleaseInfoKHR
+                {
+                    acquireCount = 1,
+                    pAcquireSyncs = acquireSyncs + acquired,
+                    pAcquireKeys = acquireKeys + acquired,
+                    pAcquireTimeouts = acquireTimeouts + acquired
+                };
+                var submit = new VkSubmitInfo2 { pNext = &acquire };
+                var result = vkQueueSubmit2(VkQueue, 1, &submit);
+                if (result != VK_SUCCESS) return UndoKeyedAcquires(result, acquired, acquireSyncs, acquireKeys);
+            }
+
+            var submitted = IsFailing(NativeCall.QueueSubmit) ? VK_ERROR_OUT_OF_HOST_MEMORY
                 : IsFailing(NativeCall.QueueSubmitTimeout) ? VK_TIMEOUT
                 : vkQueueSubmit2(VkQueue, last + 1, submits);
+            return submitted == VK_SUCCESS ? submitted : UndoKeyedAcquires(submitted, acquired, acquireSyncs, acquireKeys);
         }
+    }
+
+    private VkResult UndoKeyedAcquires(VkResult failure, int count, VkDeviceMemory* memories, ulong* keys)
+    {
+        if (count == 0 || failure == VK_ERROR_DEVICE_LOST) return failure;
+
+        // The commands did not run. Restore the producer's keys, not the consumer's release keys.
+        var release = new VkWin32KeyedMutexAcquireReleaseInfoKHR
+        {
+            releaseCount = (uint)count,
+            pReleaseSyncs = memories,
+            pReleaseKeys = keys
+        };
+        var submit = new VkSubmitInfo2 { pNext = &release };
+        var result = vkQueueSubmit2(VkQueue, 1, &submit);
+        return result == VK_SUCCESS ? failure : result;
     }
 
     /// <summary>
