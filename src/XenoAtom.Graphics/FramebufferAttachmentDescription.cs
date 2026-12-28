@@ -29,7 +29,7 @@ namespace XenoAtom.Graphics
         /// <remarks>
         /// <para>With the sRGB counterpart of a <c>UNorm</c> format, the shaders write linear colors, the blending is linear, and the texels are the same as without it for the other uses of the texture.
         /// The pipelines have this format: see <see cref="Framebuffer.OutputDescription"/>.</para>
-        /// <para>Use <see cref="TextureUsage.MutableSrgb"/> for the sRGB counterpart, or <see cref="TextureUsage.MutableFormat"/> for other compatible formats.</para>
+        /// <para>Another format than the one of the texture needs a color target with <see cref="TextureUsage.MutableFormat"/>, and a format with the same size and count of components.</para>
         /// </remarks>
         public PixelFormat? Format;
 

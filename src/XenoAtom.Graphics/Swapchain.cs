@@ -244,7 +244,7 @@ public abstract class Swapchain : GraphicsDeviceObject
     /// <param name="images">The images, with the same size and the same format. When this method throws, they still belong to the caller.</param>
     /// <param name="colorFormat">
     /// The format of the color target of the framebuffers, or <c>null</c> for the one of the images. For example, a linear renderer needs the sRGB counterpart of a <c>UNorm</c> format. Another format
-    /// than the one of the images needs <see cref="TextureUsage.MutableSrgb"/> or <see cref="TextureUsage.MutableFormat"/>. See <see cref="FramebufferAttachmentDescription.Format"/>.
+    /// than the one of the images needs <see cref="TextureUsage.MutableFormat"/>: see <see cref="FramebufferAttachmentDescription.Format"/>.
     /// </param>
     /// <param name="depthFormat">The format of the depth texture shared by the framebuffers, or <c>null</c>.</param>
     /// <param name="resources">

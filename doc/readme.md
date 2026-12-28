@@ -253,17 +253,13 @@ A pipeline that blends with the second color has a single color target.
 **Linear blending.** The GPU converts the colors of an `SRgb` format: the shaders read and write linear colors, and the blending is linear. White with an alpha of 50 % on black gives the byte 188 in a target with sRGB, and 128 without it. When a texture has only the format without sRGB, for example because a display or another process gave it, render it through its sRGB counterpart:
 
 ```csharp
-var description = TextureDescription.Texture2D(256, 256, 1, 1, PixelFormat.B8_G8_R8_A8_UNorm, TextureUsage.RenderTarget | TextureUsage.MutableSrgb);
+var description = TextureDescription.Texture2D(256, 256, 1, 1, PixelFormat.B8_G8_R8_A8_UNorm, TextureUsage.RenderTarget | TextureUsage.MutableFormat);
 using var texture = device.CreateTexture(description);
 using var framebuffer = device.CreateFramebuffer(new FramebufferDescription(null,
     [new FramebufferAttachmentDescription(texture, 0) { Format = PixelFormat.B8_G8_R8_A8_UNorm_SRgb }]));
 ```
 
-`Framebuffer.OutputDescription`, with which the pipelines are created, has the format of the target. To read the texture in another format, give this format to a `TextureView`.
-
-`TextureUsage.MutableSrgb` allows just the two forms of a format, with and without sRGB. It requires both to exist. Giving the driver this list can help it compress the texture. With `Storage`, bind the view without sRGB for shader writes. Add `Sampled` to read through the sRGB view.
-
-For other compatible formats with the same size and number of components, use `TextureUsage.MutableFormat`. The two flags cannot be combined.
+`Framebuffer.OutputDescription`, with which the pipelines are created, has the format of the target. To read the texture in another format, give this format to a `TextureView`. The formats have the same size and the same components, and the texture needs `TextureUsage.MutableFormat`.
 
 **Alpha without a meaning.** The alpha of a texture that a display or another process wrote can have any value. Read such a texture through a view with a swizzle, which gives an alpha of 1 to the shaders:
 
@@ -675,7 +671,7 @@ device.Submit(new SubmitDescription
 - Acquire a texture with `ExternalTextureState.Discarded` when its content is not needed, such as before its first use.
 - The texture can stay with the device for several submissions: acquire it in the first one, and release it in the last one. A command buffer that uses a texture that is not acquired is refused.
 - An external texture has only the usages that you ask for. Add `TransferSource` or `TransferDestination` to copy it. A layout outside, such as `TextureLayout.TransferSource`, needs its usage too.
-- With `TextureUsage.MutableFormat` or `TextureUsage.MutableSrgb`, the texture can be read and rendered in its format with or without sRGB, and in no other one. For `WrapTexture` the caller must check that the native image and its tiling allow the requested views. With `MutableSrgb`, check sampling and rendering in both formats when requested, and storage in the format without sRGB.
+- With `TextureUsage.MutableFormat`, the texture can be read and rendered in its format with or without sRGB, and in no other one.
 - The images of a swapchain are transferred by the swapchain only: a submission that lists one of them is refused.
 
 **Direct3D 11 frames.** Import a shared Direct3D 11 texture created with `D3D11_RESOURCE_MISC_SHARED_NTHANDLE` through `TextureImportDescription.FromD3D11Texture(ntHandle)` (legacy KMT handles are not supported). Hand over the texture in `TextureLayout.General` (or `ExternalTextureState.Discarded` on acquire) and synchronize either with a shared timeline fence (`ExternalSemaphoreHandleType.D3D11Fence` on `GraphicsSemaphore.ImportHandle`) or with a keyed mutex (`ExternalTextureTransfer.AcquireKeyed` and `ReleaseKeyed`, requiring `GraphicsFeatures.Win32KeyedMutex` and a Direct3D texture created with `D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX | D3D11_RESOURCE_MISC_SHARED_NTHANDLE`). On macOS, KosmicKrisp (`LunarG/KosmicKrisp` `adad2398`, `kk_image.c:449`) does not support importing `IOSurface` textures (its `VK_EXT_external_memory_metal` path imports heaps, not IOSurfaces), so lock the `IOSurface` on the CPU and upload its planes with `UpdateTexture`.
@@ -742,7 +738,7 @@ using var manager = GraphicsManager.Create(options);
 The versions up to 0.12 have the API of Veldrid. What changes without an error of the compiler:
 
 - **Features.** A device enables `GraphicsFeatures.Default`, and not all that the adapter has. Ask for the other ones.
-- **Views.** A `TextureView` with another format needs a texture created with `TextureUsage.MutableSrgb` or `TextureUsage.MutableFormat`.
+- **Views.** A `TextureView` with another format needs a texture created with `TextureUsage.MutableFormat`.
 - **Synchronization.** `Submit` returns a token instead of signaling a fence. There is no wait for any of several tokens: wait for each one, or signal a timeline semaphore.
 - **Lifetime.** There is no `DisposeWhenIdle`: `Dispose` does not wait, except for the device and a window swapchain, and the resource lives as long as the GPU uses it.
 - **Layouts.** The library makes all the transitions. Native code finds a texture in the layout of `VulkanInfo.GetRestingImageLayout`.

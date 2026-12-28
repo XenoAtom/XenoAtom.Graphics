@@ -302,7 +302,7 @@ public sealed unsafe partial class Texture
         var viewFormats = stackalloc VkFormat[2];
         var formatList = VkFormats.GetViewFormatList(Format, viewFormats);
         formatList.pNext = pNext;
-        var hasFormatList = (Usage & Mutable) != 0 || FormatHelpers.IsPlanarFormat(Format);
+        var hasFormatList = (Usage & TextureUsage.MutableFormat) != 0 || FormatHelpers.IsPlanarFormat(Format);
         var externalInfo = new VkExternalMemoryImageCreateInfo { pNext = hasFormatList ? &formatList : pNext, handleTypes = GraphicsAdapter.ToVulkan(handleType) };
         var info = new VkImageCreateInfo
         {

@@ -20,20 +20,6 @@ public class ExternalTextureTests : GraphicsDeviceTestBase
     private static ExternalSemaphoreHandleType OpaqueSemaphoreType => OperatingSystem.IsWindows() ? ExternalSemaphoreHandleType.OpaqueWin32 : ExternalSemaphoreHandleType.OpaqueFd;
 
     [TestMethod]
-    [DataRow(PixelFormat.R8_G8_B8_A8_UNorm)]
-    [DataRow(PixelFormat.R8_G8_B8_A8_UNorm_SRgb)]
-    public void MutableSrgb_StorageCanUseTheUnencodedViewAlone(PixelFormat format)
-    {
-        var description = TextureDescription.Texture2D(8, 8, 1, 1, format, TextureUsage.MutableSrgb | TextureUsage.Storage);
-        // If both uses are supported, removing Sampled must still allow the write.
-        var sampled = CreateOpaque(description with { Usage = description.Usage | TextureUsage.Sampled });
-        GD.CreateTextureView(new TextureViewDescription(sampled, PixelFormat.R8_G8_B8_A8_UNorm_SRgb));
-        var texture = GD.CreateExportableTexture(description, new TextureExportDescription(OpaqueType));
-        GD.CreateTextureView(new TextureViewDescription(texture, PixelFormat.R8_G8_B8_A8_UNorm));
-        Assert.Throws<GraphicsException>(() => GD.CreateTextureView(new TextureViewDescription(texture, PixelFormat.R8_G8_B8_A8_UNorm_SRgb)));
-    }
-
-    [TestMethod]
     [DataRow(1u, 1u)]
     [DataRow(3u, 2u)]
     public void OpaqueMemory_IsSharedWithAnotherDevice(uint mipLevels, uint arrayLayers)

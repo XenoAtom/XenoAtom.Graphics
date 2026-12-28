@@ -56,12 +56,5 @@ namespace XenoAtom.Graphics
         /// outside (see <see cref="Texture.IsExternal"/>).
         /// </summary>
         TransferDestination = 1 << 9,
-
-        /// <summary>
-        /// A <see cref="TextureView"/> or a target of a <see cref="Framebuffer"/> can use the format of the texture with or without sRGB.
-        /// The format must exist in both forms. The driver receives the list of these two formats, which can help it compress the texture.
-        /// Use the view without sRGB for <see cref="Storage"/>. Cannot be combined with <see cref="MutableFormat"/>.
-        /// </summary>
-        MutableSrgb = 1 << 10,
     }
 }

@@ -16,65 +16,6 @@ public sealed class FormatViewTests : GraphicsDeviceTestBase
 {
     private const TextureUsage MutableTarget = TextureUsage.RenderTarget | TextureUsage.MutableFormat;
 
-    [TestMethod]
-    [DataRow(PixelFormat.R8_G8_B8_A8_UNorm)]
-    [DataRow(PixelFormat.R8_G8_B8_A8_UNorm_SRgb)]
-    public void MutableSrgb_OnlyAllowsThePairForViewsAndTargets(PixelFormat format)
-    {
-        const TextureUsage usage = TextureUsage.MutableSrgb | TextureUsage.Sampled | TextureUsage.RenderTarget | TextureUsage.Storage;
-        const PixelFormat linear = PixelFormat.R8_G8_B8_A8_UNorm, srgb = PixelFormat.R8_G8_B8_A8_UNorm_SRgb, other = PixelFormat.R8_G8_B8_A8_UInt;
-        Assert.IsTrue(GD.GetPixelFormatSupport(format, TextureKind.Texture2D, usage));
-        var texture = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, format, usage));
-        var bytes = GD.CreateTextureView(new TextureViewDescription(texture, linear));
-        var decoded = GD.CreateTextureView(new TextureViewDescription(texture, srgb));
-        Assert.Throws<GraphicsException>(() => GD.CreateTextureView(new TextureViewDescription(texture, other)));
-        Assert.Throws<GraphicsException>(() => Target(other));
-        var write = GD.CreateResourceLayout(new ResourceLayoutDescription(new ResourceLayoutElementDescription("Output", ResourceKind.TextureReadWrite, ShaderStages.Compute)));
-        GD.CreateResourceSet(new ResourceSetDescription(write, bytes));
-        Assert.Throws<GraphicsException>(() => GD.CreateResourceSet(new ResourceSetDescription(write, decoded)));
-        if (format == srgb) Assert.Throws<GraphicsException>(() => GD.CreateResourceSet(new ResourceSetDescription(write, texture)));
-        else GD.CreateResourceSet(new ResourceSetDescription(write, texture));
-
-        using var commands = GD.CreateCommandBuffer();
-        foreach (var target in new[] { Target(linear), Target(srgb) })
-        {
-            commands.Begin();
-            commands.SetFramebuffer(target);
-            commands.ClearColorTarget(0, new RgbaFloat(0.5f, 0.5f, 0.5f, 1));
-            commands.End();
-            GD.Submit(commands);
-            var encoded = target.ColorTargets[0].Format == srgb;
-            AssertTexel(encoded ? 188 : 128, 255, ReadThroughAShader(bytes));
-            AssertTexel(encoded ? 128 : 55, 255, ReadThroughAShader(decoded));
-        }
-
-        Framebuffer Target(PixelFormat viewFormat) => GD.CreateFramebuffer(new FramebufferDescription(null,
-            [new FramebufferAttachmentDescription(texture, 0) { Format = viewFormat }]));
-    }
-
-    [TestMethod]
-    [DataRow(PixelFormat.R8_G8_B8_A8_UNorm)]
-    [DataRow(PixelFormat.R8_G8_B8_A8_UNorm_SRgb)]
-    public void MutableSrgb_StorageAloneNeedsAViewWithoutSrgb(PixelFormat format)
-    {
-        var texture = GD.CreateTexture(TextureDescription.Texture2D(4, 4, 1, 1, format, TextureUsage.MutableSrgb | TextureUsage.Storage));
-        GD.CreateTextureView(new TextureViewDescription(texture, PixelFormat.R8_G8_B8_A8_UNorm));
-        Assert.Throws<GraphicsException>(() => GD.CreateTextureView(new TextureViewDescription(texture, PixelFormat.R8_G8_B8_A8_UNorm_SRgb)));
-    }
-
-    [TestMethod]
-    [DataRow(PixelFormat.R32_Float, TextureUsage.Sampled)]
-    [DataRow(PixelFormat.NV12, TextureUsage.Sampled)]
-    [DataRow(PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Sampled | TextureUsage.MutableFormat)]
-    [DataRow(PixelFormat.BC3_UNorm_SRgb, TextureUsage.Storage)]
-    public void MutableSrgb_RejectsInvalidDescriptions(PixelFormat format, TextureUsage usage)
-    {
-        var description = TextureDescription.Texture2D(4, 4, 1, 1, format, usage | TextureUsage.MutableSrgb);
-        Assert.IsFalse(GD.GetPixelFormatSupport(format, description.Kind, description.Usage));
-        Assert.Throws<GraphicsException>(() => GD.CreateTexture(description));
-        Assert.Throws<GraphicsException>(() => GD.WrapTexture(description, 1));
-    }
-
     /// <summary>
     /// A linear 0.5 is 188 in sRGB. The blending of the encoded values would give 128.
     /// </summary>
