@@ -403,12 +403,11 @@ public sealed unsafe class GraphicsManager : GraphicsObject
         var extensions = new List<string>();
         if (!availableExtensions.Contains(SurfaceExtensionName) || !availableExtensions.Contains(SurfaceCapabilitiesExtensionName)) return extensions;
 
-        var hasExt = availableExtensions.Contains(SurfaceMaintenanceExtensionName);
-        if (hasExt) extensions.Add(SurfaceMaintenanceExtensionName);
+        if (availableExtensions.Contains(SurfaceMaintenanceExtensionName)) extensions.Add(SurfaceMaintenanceExtensionName);
 
-        // A validation layer warns about an extension that is more recent than itself. The other family is enough to debug, when there is one.
+        // A validation layer reports errors for each device with an extension that is more recent than itself. A swapchain works without it.
         var isKhrKnown = validationLayerVersion is not { } version || (uint)version >= (uint)SurfaceMaintenanceKhrVersion;
-        if (availableExtensions.Contains(SurfaceMaintenanceKhrExtensionName) && (isKhrKnown || !hasExt)) extensions.Add(SurfaceMaintenanceKhrExtensionName);
+        if (isKhrKnown && availableExtensions.Contains(SurfaceMaintenanceKhrExtensionName)) extensions.Add(SurfaceMaintenanceKhrExtensionName);
 
         if (extensions.Count > 0) extensions.Add(SurfaceCapabilitiesExtensionName);
         return extensions;
