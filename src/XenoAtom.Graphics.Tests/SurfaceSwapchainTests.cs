@@ -83,7 +83,11 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
         s.Resize(InitialWidth, InitialHeight);
         var alpha = s.ActiveAlpha;
         Assert.IsNotNull(alpha);
-        if (OperatingSystem.IsMacOS()) Assert.AreEqual(wanted, alpha);
+        if (OperatingSystem.IsMacOS())
+        {
+            // MoltenVK has no premultiplied alpha, and the library then takes the inherited one
+            Assert.AreEqual(wanted == SwapchainAlpha.Premultiplied && GD.Adapter.IsMoltenVK ? SwapchainAlpha.Inherited : wanted, alpha);
+        }
         RenderFrame(s, RgbaFloat.Blue);
         s.Resize(InitialWidth / 2, InitialHeight / 2);
         Assert.AreEqual(alpha, s.ActiveAlpha);
