@@ -80,6 +80,7 @@ public sealed unsafe partial class GraphicsAdapter
         var tiling = GetTiling(handleType, drmFormatModifier);
         if (isPlanar)
         {
+            if (!SupportsPlaneViews) return false;
             var plane0 = FormatHelpers.GetPlaneFormat(description.Format, 0);
             var plane1 = FormatHelpers.GetPlaneFormat(description.Format, 1);
             if (tiling == VK_IMAGE_TILING_OPTIMAL)

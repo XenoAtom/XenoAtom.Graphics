@@ -310,6 +310,7 @@ public sealed unsafe partial class GraphicsDevice
         }
         if (FormatHelpers.IsPlanarFormat(description.Format))
         {
+            if (!Adapter.SupportsPlaneViews) throw new GraphicsException("The adapter does not support plane views of multi-planar textures.");
             if (description.MipLevels != 1) throw new GraphicsException($"The planar format {description.Format} must have a single mip level.");
             if (description.SampleCount != TextureSampleCount.Count1) throw new GraphicsException($"The planar format {description.Format} must have a single sample.");
             if ((description.Width & 1) != 0 || (description.Height & 1) != 0)
@@ -361,7 +362,7 @@ public sealed unsafe partial class GraphicsDevice
         {
             var plane0 = VkFormats.VdToVkPixelFormat(FormatHelpers.GetPlaneFormat(format, 0));
             var plane1 = VkFormats.VdToVkPixelFormat(FormatHelpers.GetPlaneFormat(format, 1));
-            if ((GetFormatFeatures(plane0) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) == 0
+            if (!Adapter.SupportsPlaneViews || (GetFormatFeatures(plane0) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) == 0
                 || (GetFormatFeatures(plane1) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) == 0)
             {
                 properties = default;

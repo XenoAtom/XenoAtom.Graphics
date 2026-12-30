@@ -119,6 +119,15 @@ public sealed unsafe partial class GraphicsAdapter
 
         if (!hasMinimumVersion) return;
 
+        if (_extensions.Contains("VK_KHR_portability_subset"))
+        {
+            // A plane view has a different component count from its multi-planar image.
+            var portability = new VkPhysicalDevicePortabilitySubsetFeaturesKHR();
+            var features = new VkPhysicalDeviceFeatures2 { pNext = &portability };
+            vkGetPhysicalDeviceFeatures2(physicalDevice, &features);
+            SupportsPlaneViews = portability.imageViewFormatReinterpretation;
+        }
+
         if (_extensions.Contains(VkFeatureSet.VertexAttributeDivisorExtensionName))
         {
             var divisor = new VkPhysicalDeviceVertexAttributeDivisorProperties();
@@ -191,6 +200,8 @@ public sealed unsafe partial class GraphicsAdapter
     /// True for MoltenVK, whose swapchain differs from the ones of the other drivers.
     /// </summary>
     internal bool IsMoltenVK { get; }
+
+    internal bool SupportsPlaneViews { get; } = true;
 
     /// <summary>
     /// Gets the PCI id of the vendor, or the id that Khronos gives to the vendor.

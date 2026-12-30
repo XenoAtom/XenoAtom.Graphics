@@ -595,6 +595,12 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
         featureSet.Enable(features);
         featureSet.EnablePromoted(extensions);
         void* next = VkFeatureSet.Chain(&featureSet, features);
+        var portability = new VkPhysicalDevicePortabilitySubsetFeaturesKHR { imageViewFormatReinterpretation = true };
+        if (extensions.Contains("VK_KHR_portability_subset") && adapter.SupportsPlaneViews)
+        {
+            portability.pNext = next;
+            next = &portability;
+        }
         if (hasPresentFences)
         {
             presentFenceFeature.pNext = next;
