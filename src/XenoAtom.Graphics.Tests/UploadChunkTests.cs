@@ -263,16 +263,17 @@ public class UploadChunkTests : GraphicsDeviceTestBase
     public void ChunkOfAPendingSubmission_IsNotReleased(bool isTransient)
     {
         var large = new FrameWriter(GD, isTransient);
-        var other = new FrameWriter(GD, isTransient);
+        var pool = isTransient ? GD.TransientChunks : GD.UploadChunks;
         var semaphore = GD.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
         var token = large.Submit(1, LargeSize, LargeSize, semaphore);
         try
         {
-            // Only the submission keeps the recording now
-            large.Reset();
+            // Fill the pool so a premature return destroys the chunk immediately. Queuing hundreds of
+            // submissions behind this wait can fill a Metal command queue before the CPU can signal it.
+            pool.Return(pool.Rent(PoolSize));
             var used = UsedBytes;
-            _time.Advance(UnusedTime);
-            for (var i = 0; i < UnusedSubmissionCount * 2; i++) other.Submit(2, 0);
+            large.Reset();
+            GD.Refresh();
             Assert.IsFalse(token.IsCompleted);
             Assert.AreEqual(used, UsedBytes);
         }

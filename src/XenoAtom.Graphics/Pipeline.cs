@@ -127,7 +127,12 @@ public sealed unsafe class Pipeline : GraphicsDeviceObject
             alphaToCoverageEnable = description.BlendState.AlphaToCoverageEnabled
         };
 
-        var inputAssemblyState = new VkPipelineInputAssemblyStateCreateInfo { topology = VkFormats.VdToVkPrimitiveTopology(description.PrimitiveTopology) };
+        var inputAssemblyState = new VkPipelineInputAssemblyStateCreateInfo
+        {
+            topology = VkFormats.VdToVkPrimitiveTopology(description.PrimitiveTopology),
+            // Metal always restarts indexed strips at the maximum index. MoltenVK warns if asked to disable it.
+            primitiveRestartEnable = Device.Adapter.IsMoltenVK && description.PrimitiveTopology is PrimitiveTopology.LineStrip or PrimitiveTopology.TriangleStrip
+        };
 
         // The locations of the attributes are consecutive through all the buffers
         var vertexLayouts = description.ShaderSet.VertexLayouts;
