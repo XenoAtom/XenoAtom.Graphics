@@ -775,8 +775,9 @@ var options = new GraphicsManagerOptions(debug: true) { SynchronizationValidatio
 using var manager = GraphicsManager.Create(options);
 ```
 
+- To validate MoltenVK through a loader, select its driver manifest with `VK_DRIVER_FILES` and use a layer built with `VK_KHR_portability_subset` support. If the layer reports that extension as unknown, point `VK_LAYER_PATH` at a compatible layer directory. The macOS 1.4.309 layer supports it.
 - `GraphicsDeviceObject.Name` names an object. `PushDebugGroup`, `PopDebugGroup` and `InsertDebugMarker` label the commands.
-- `TimestampQueryPool` and `CommandBuffer.WriteTimestamp` measure the time of the GPU.
+- `TimestampQueryPool` and `CommandBuffer.WriteTimestamp` measure GPU time. MoltenVK can signal submission completion before its [Metal completion handler](https://github.com/KhronosGroup/MoltenVK/blob/v1.4.2/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm#L1326-L1339) makes the timestamps available to the CPU. If `TryGetTimestamp` returns `false` after the token completes, keep the query and try again later.
 - `GraphicsDevice.GetMemoryStatistics` gives the memory that the resources use, and the memory reserved from the driver.
 - The library throws a `GraphicsException` for a wrong use or a failure of the driver. A `GraphicsDeviceLostException` means that the GPU was reset or removed: dispose the device and all its objects, and create them again.
 

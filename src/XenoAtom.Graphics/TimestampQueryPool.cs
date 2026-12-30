@@ -44,7 +44,8 @@ public sealed unsafe class TimestampQueryPool : GraphicsDeviceObject
     /// </summary>
     /// <remarks>
     /// The time is the one of the last submission that the GPU has executed. When a query is written again, wait for the token of the new submission first: until then, this can still
-    /// give the time of the previous one.
+    /// give the time of the previous one. On MoltenVK, the host may receive the result after the token completes.
+    /// If this method returns <c>false</c>, try again before reusing the query.
     /// </remarks>
     /// <param name="index">The index of the query.</param>
     /// <param name="time">The time, from an origin that is not specified: only the difference of two times has a meaning.</param>

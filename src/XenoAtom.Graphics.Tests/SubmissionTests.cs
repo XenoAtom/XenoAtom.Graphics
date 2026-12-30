@@ -4,6 +4,7 @@
 
 using System;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using XenoAtom.Graphics.Utilities;
@@ -782,6 +783,11 @@ public class SubmissionTests : GraphicsDeviceTestBase
         cb.End();
         GD.Submit(cb).Wait();
 
+        // MoltenVK signals the timeline on the GPU and makes the queries available in a later Metal completion handler.
+        if (GD.Adapter.IsMoltenVK)
+        {
+            Assert.IsTrue(SpinWait.SpinUntil(() => pool.TryGetTimestamp(0, out _) && pool.TryGetTimestamp(1, out _), TimeSpan.FromSeconds(5)));
+        }
         Assert.IsTrue(pool.TryGetTimestamp(0, out var start));
         Assert.IsTrue(pool.TryGetTimestamp(1, out var end));
         Assert.IsTrue(end >= start);
