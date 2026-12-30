@@ -180,9 +180,12 @@ public enum GraphicsFeatures : ulong
     /// <summary>Keyed mutex synchronization for imported Direct3D 11 textures (<c>VK_KHR_win32_keyed_mutex</c>).</summary>
     Win32KeyedMutex = 1UL << 47,
 
+    /// <summary>Share IOSurface textures and MTLSharedEvent timeline semaphores on macOS (<c>VK_EXT_metal_objects</c>).</summary>
+    MetalObjects = 1UL << 48,
+
     /// <summary>
     /// The features enabled by default when the adapter supports them: all the ones that cost nothing when they are not used, that is, all but
     /// <see cref="RobustBufferAccess"/> and <see cref="RobustImageAccess"/>.
     /// </summary>
-    Default = ((1UL << 48) - 1) & ~(RobustBufferAccess | RobustImageAccess)
+    Default = ((1UL << 49) - 1) & ~(RobustBufferAccess | RobustImageAccess)
 }

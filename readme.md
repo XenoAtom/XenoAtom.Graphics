@@ -16,7 +16,7 @@ It is a fork of the excellent [Veldrid](https://github.com/veldrid/veldrid) libr
 - **Feature negotiation**: require the features that you need, and test the optional ones.
 - **Swapchains**: sRGB, Display P3 and HDR on supporting surfaces. Use Win32, Xlib, Wayland, a macOS Metal layer, a headless surface or [your own](https://github.com/XenoAtom/XenoAtom.Graphics/blob/main/doc/readme.md#writing-a-swapchain), written on the public API. A wait for the display keeps the latency low. The age of each image tells what to draw again, and a render area limits the pass to it.
 - **Ready for 2D**: premultiplied alpha, blending with two sources for the text on sub-pixels, linear blending in textures without sRGB, views that ignore the alpha, and arrays of textures.
-- **Interop**: import and export of textures (dma-buf with DRM format modifiers, opaque file descriptors and Windows handles) and of semaphores (sync files and opaque handles).
+- **Interop**: import and export of textures (dma-buf with DRM format modifiers, opaque file descriptors, Windows handles and macOS IOSurfaces) and of semaphores (sync files, opaque handles and Metal shared events).
 - **No window system needed**, and software drivers such as Lavapipe work.
 - Compatible with NativeAOT and trimming, for `net11.0`+.
 

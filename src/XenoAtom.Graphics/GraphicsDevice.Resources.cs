@@ -443,7 +443,7 @@ public sealed unsafe partial class GraphicsDevice
     /// <summary>
     /// Creates a texture whose memory can be exported: see <see cref="Texture.ExportMemory"/>.
     /// </summary>
-    /// <param name="description">The description of the texture: a 2D one. A dma-buf has a single mip level, array layer and sample.</param>
+    /// <param name="description">The description of the texture: a 2D one. A dma-buf or IOSurface has a single mip level, array layer and sample.</param>
     /// <param name="export">How the memory can be exported.</param>
     /// <returns>A new external texture, to be disposed by the caller. It must be acquired before it is used: see <see cref="Texture.IsExternal"/>.</returns>
     /// <exception cref="GraphicsException">The device does not support this kind of texture, a feature is not enabled, the description is not valid, or the driver failed.</exception>
@@ -480,6 +480,7 @@ public sealed unsafe partial class GraphicsDevice
     /// <param name="description">The description of the semaphore.</param>
     /// <returns>A new semaphore, to be disposed by the caller.</returns>
     /// <exception cref="GraphicsException">The device cannot export this kind of semaphore, a feature is not enabled, or the driver failed.</exception>
+    /// <exception cref="InvalidOperationException">A binary semaphore cannot export a Metal shared event or a Direct3D fence.</exception>
     public GraphicsSemaphore CreateSemaphore(in SemaphoreDescription description) => OnCreated(new GraphicsSemaphore(this, description));
 
     /// <summary>

@@ -83,4 +83,11 @@ public readonly record struct TextureImportDescription
     /// <param name="ntHandle">The NT handle. It still belongs to the caller, who can close it after the import.</param>
     /// <returns>The description.</returns>
     public static TextureImportDescription FromD3D11Texture(nint ntHandle) => new(ExternalMemoryHandleType.D3D11Texture, ntHandle);
+
+    /// <summary>
+    /// Describes a macOS IOSurface. This can be called from any thread.
+    /// </summary>
+    /// <param name="ioSurface">A live IOSurfaceRef. The caller owns it and may release it after <see cref="GraphicsDevice.ImportTexture"/> returns.</param>
+    /// <returns>The description, which borrows the reference until import.</returns>
+    public static TextureImportDescription FromIOSurface(nint ioSurface) => new(ExternalMemoryHandleType.IOSurface, ioSurface);
 }

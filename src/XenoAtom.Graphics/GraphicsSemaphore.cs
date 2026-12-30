@@ -62,7 +62,7 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
         public ulong LastWaitValue;
     }
 
-    internal readonly VkSemaphore VkSemaphore;
+    internal VkSemaphore VkSemaphore { get; private set; }
     private readonly ExternalSemaphoreHandleType? _exportType;
 
     // All of this is protected by the lock of the queue
@@ -92,6 +92,10 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
                 {
                     throw new InvalidOperationException("A Direct3D fence can be exported only from a timeline semaphore.");
                 }
+                if (exportType == ExternalSemaphoreHandleType.MTLSharedEvent && Kind != SemaphoreKind.Timeline)
+                {
+                    throw new InvalidOperationException("A Metal shared event can be exported only from a timeline semaphore.");
+                }
                 ThrowIfNotSupported(exportType);
                 if (!device.Adapter.GetExternalSemaphoreProperties(Kind, exportType).IsExportable)
                 {
@@ -100,9 +104,18 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
             }
 
             var type = new VkSemaphoreTypeCreateInfo { semaphoreType = Kind == SemaphoreKind.Timeline ? VK_SEMAPHORE_TYPE_TIMELINE : VK_SEMAPHORE_TYPE_BINARY, initialValue = Kind == SemaphoreKind.Timeline ? description.InitialValue : 0 };
-            var export = new VkExportSemaphoreCreateInfo { pNext = &type };
-            if (_exportType is not null) export.handleTypes = GraphicsAdapter.ToVulkan(_exportType.Value);
-            var info = new VkSemaphoreCreateInfo { pNext = _exportType is null ? &type : &export };
+            var export = new VkExportSemaphoreCreateInfo();
+            var metal = new VkExportMetalObjectCreateInfoEXT { exportObjectType = VK_EXPORT_METAL_OBJECT_TYPE_METAL_SHARED_EVENT_BIT_EXT };
+            if (_exportType == ExternalSemaphoreHandleType.MTLSharedEvent)
+            {
+                type.pNext = &metal;
+            }
+            else if (_exportType is { } handleType)
+            {
+                export.handleTypes = GraphicsAdapter.ToVulkan(handleType);
+                type.pNext = &export;
+            }
+            var info = new VkSemaphoreCreateInfo { pNext = &type };
             device.CheckDeviceResult(vkCreateSemaphore(device.VkDevice, info, null, out var semaphore), "Unable to create a semaphore.");
             VkSemaphore = semaphore;
         }
@@ -114,7 +127,7 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     }
 
     /// <summary>
-    /// Gets the native <c>VkSemaphore</c>.
+    /// Gets the native <c>VkSemaphore</c>, owned by this object. Importing a Metal shared event replaces this handle.
     /// </summary>
     public nint Handle => VkSemaphore.Value.Handle;
 
@@ -222,7 +235,8 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     /// Exports the semaphore with the handle type of <see cref="SemaphoreDescription.ExportType"/>.
     /// </summary>
     /// <returns>
-    /// The handle, to be closed by the caller. For <see cref="ExternalSemaphoreHandleType.SyncFd"/>, it can be -1: the signal is already done and there is nothing to wait for.
+    /// The handle, to be closed by the caller. Release each exported <c>MTLSharedEvent</c> with <c>objc_release</c>.
+    /// For <see cref="ExternalSemaphoreHandleType.SyncFd"/>, it can be -1: the signal is already done and there is nothing to wait for.
     /// </returns>
     /// <remarks>
     /// <para>A sync file is one signal of the semaphore: it is exported after the submission that signals it, each time. The semaphore is then unsignaled, as after a wait, and can be
@@ -269,7 +283,16 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
 
         nint handle;
         VkResult result;
-        if (exportType is ExternalSemaphoreHandleType.OpaqueWin32 or ExternalSemaphoreHandleType.D3D11Fence)
+        if (exportType == ExternalSemaphoreHandleType.MTLSharedEvent)
+        {
+            var shared = new VkExportMetalSharedEventInfoEXT { semaphore = VkSemaphore };
+            var objects = new VkExportMetalObjectsInfoEXT { pNext = &shared };
+            Device.ExternalFunctions.vkExportMetalObjectsEXT.Invoke(Device.VkDevice, &objects);
+            if (shared.mtlSharedEvent.Value == null) throw new GraphicsException("The driver did not export a Metal shared event.");
+            handle = MetalObjects.objc_retain((nint)shared.mtlSharedEvent.Value);
+            result = VK_SUCCESS;
+        }
+        else if (exportType is ExternalSemaphoreHandleType.OpaqueWin32 or ExternalSemaphoreHandleType.D3D11Fence)
         {
             if (_isWin32HandleExported) throw new InvalidOperationException("The Windows handle of a semaphore can be exported only once: duplicate it with DuplicateHandle.");
             var info = new VkSemaphoreGetWin32HandleInfoKHR { semaphore = VkSemaphore, handleType = GraphicsAdapter.ToVulkan(exportType) };
@@ -305,11 +328,13 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
     /// <param name="handle">The handle. It still belongs to the caller, who can close it after this call. For a sync file, it can be -1: a signal that is already done.</param>
     /// <remarks>
     /// <para>A sync file gives one signal to a binary semaphore, for the next submission that waits for it. Then the semaphore can import another one, once this submission is completed.</para>
+    /// <para>A Metal shared event must be a live <c>id&lt;MTLSharedEvent&gt;</c>. Import it in a timeline semaphore while the event is idle.
+    /// This replaces <see cref="Handle"/> and preserves the event value. The caller can release its reference after the call.</para>
     /// <para>An opaque handle makes this semaphore the same as the exported one, which must have the same <see cref="Kind"/>.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">
     /// A submission that uses the semaphore is not completed, a thread waits for it, or a sync file is imported in a semaphore that is a timeline one, is already signaled or is shared by
-    /// an opaque handle.
+    /// an opaque handle, or a Metal shared event or Direct3D fence is imported in a binary semaphore.
     /// </exception>
     /// <exception cref="GraphicsException">The feature that the handle requires is not enabled, the adapter cannot import it in this kind of semaphore, or the driver failed.</exception>
     /// <exception cref="ObjectDisposedException">The semaphore is disposed.</exception>
@@ -319,6 +344,10 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
         if (handleType == ExternalSemaphoreHandleType.D3D11Fence && Kind != SemaphoreKind.Timeline)
         {
             throw new InvalidOperationException("A Direct3D fence can be imported only in a timeline semaphore.");
+        }
+        if (handleType == ExternalSemaphoreHandleType.MTLSharedEvent && Kind != SemaphoreKind.Timeline)
+        {
+            throw new InvalidOperationException("A Metal shared event can be imported only in a timeline semaphore.");
         }
         ThrowIfNotSupported(handleType);
         var isSyncFile = handleType == ExternalSemaphoreHandleType.SyncFd;
@@ -342,7 +371,12 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
                 if (isSyncFile && _state.Payload != PayloadKind.Unsignaled) throw new InvalidOperationException("A sync file cannot be imported in a semaphore that is already signaled, or shared by an opaque handle.");
 
                 VkResult result;
-                if (handleType is ExternalSemaphoreHandleType.OpaqueWin32 or ExternalSemaphoreHandleType.D3D11Fence)
+                if (handleType == ExternalSemaphoreHandleType.MTLSharedEvent)
+                {
+                    ImportSharedEvent(handle);
+                    result = VK_SUCCESS;
+                }
+                else if (handleType is ExternalSemaphoreHandleType.OpaqueWin32 or ExternalSemaphoreHandleType.D3D11Fence)
                 {
                     if (handle == 0 || handle == -1) throw new GraphicsException("The Windows handle is invalid.");
                     var info = new VkImportSemaphoreWin32HandleInfoKHR { semaphore = VkSemaphore, handleType = GraphicsAdapter.ToVulkan(handleType), handle = handle };
@@ -382,6 +416,24 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
         {
             ReleaseReference();
         }
+    }
+
+    // VK_EXT_metal_objects imports at creation only. The queue lock and the checks above exclude pending uses.
+    private void ImportSharedEvent(nint handle)
+    {
+        if (handle is 0 or -1) throw new GraphicsException("The Metal shared event is invalid.");
+        var shared = new VkImportMetalSharedEventInfoEXT { mtlSharedEvent = (void*)handle };
+        // Vulkan writes initialValue to the event even when importing a populated timeline.
+        var type = new VkSemaphoreTypeCreateInfo
+        {
+            pNext = &shared, semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE, initialValue = MetalObjects.GetSignaledValue(handle)
+        };
+        var info = new VkSemaphoreCreateInfo { pNext = &type };
+        Device.CheckDeviceResult(vkCreateSemaphore(Device.VkDevice, info, null, out var replacement), "Unable to import a Metal shared event.");
+        var old = VkSemaphore;
+        VkSemaphore = replacement;
+        vkDestroySemaphore(Device.VkDevice, old, null);
+        if (Name is { } name && Device.Adapter.Manager.IsDebugEnabled) SetNativeName(name);
     }
 
     /// <summary>
@@ -557,14 +609,21 @@ public sealed unsafe class GraphicsSemaphore : GraphicsDeviceObject
         }
     }
 
-    private protected override void SetNativeName(string name) => Device.SetNativeName(VK_OBJECT_TYPE_SEMAPHORE, Handle, name);
+    private protected override void SetNativeName(string name)
+    {
+        lock (Device.QueueLock) Device.SetNativeName(VK_OBJECT_TYPE_SEMAPHORE, Handle, name);
+    }
 
     internal override void DestroyNative() => vkDestroySemaphore(Device.VkDevice, VkSemaphore, null);
 
     private void ThrowIfNotSupported(ExternalSemaphoreHandleType handleType)
     {
         var feature = GraphicsAdapter.GetRequiredFeature(handleType);
-        if ((Device.Features & feature) == 0) throw new GraphicsException($"{nameof(ExternalSemaphoreHandleType)}.{handleType} requires {nameof(GraphicsFeatures)}.{feature}.");
+        if ((Device.Features & feature) == 0)
+        {
+            var extension = handleType == ExternalSemaphoreHandleType.MTLSharedEvent ? " (VK_EXT_metal_objects on macOS)" : "";
+            throw new GraphicsException($"{nameof(ExternalSemaphoreHandleType)}.{handleType} requires {nameof(GraphicsFeatures)}.{feature}{extension}.");
+        }
     }
 
     private void ThrowIfNotTimeline()

@@ -13,6 +13,7 @@ namespace XenoAtom.Graphics.Vk;
 /// </summary>
 internal sealed class ExternalFunctions
 {
+    public readonly PFN_vkExportMetalObjectsEXT vkExportMetalObjectsEXT;
     public readonly PFN_vkGetMemoryFdKHR vkGetMemoryFdKHR;
     public readonly PFN_vkGetMemoryFdPropertiesKHR vkGetMemoryFdPropertiesKHR;
     public readonly PFN_vkGetMemoryWin32HandleKHR vkGetMemoryWin32HandleKHR;
@@ -25,6 +26,10 @@ internal sealed class ExternalFunctions
 
     public ExternalFunctions(VkDevice device, GraphicsFeatures features)
     {
+        if ((features & GraphicsFeatures.MetalObjects) != 0)
+        {
+            vkExportMetalObjectsEXT = vkGetDeviceProcAddr<PFN_vkExportMetalObjectsEXT>(device);
+        }
         if ((features & (GraphicsFeatures.ExternalMemoryFd | GraphicsFeatures.ExternalMemoryDmaBuf)) != 0)
         {
             vkGetMemoryFdKHR = vkGetDeviceProcAddr<PFN_vkGetMemoryFdKHR>(device);

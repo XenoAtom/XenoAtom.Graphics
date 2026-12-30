@@ -52,8 +52,9 @@ public sealed unsafe partial class Texture
             _ownsImage = true;
 
             vkGetImageMemoryRequirements(device.VkDevice, VkImage, out var requirements);
-            var exportInfo = new VkExportMemoryAllocateInfo { handleTypes = GraphicsAdapter.ToVulkan(export.HandleType) };
-            Memory = device.MemoryAllocator.AllocateExternal(VkImage, requirements.size, requirements.memoryTypeBits, &exportInfo);
+            var exportInfo = new VkExportMemoryAllocateInfo();
+            if (export.HandleType != ExternalMemoryHandleType.IOSurface) exportInfo.handleTypes = GraphicsAdapter.ToVulkan(export.HandleType);
+            Memory = device.MemoryAllocator.AllocateExternal(VkImage, requirements.size, requirements.memoryTypeBits, exportInfo.handleTypes == 0 ? null : &exportInfo);
             BindExternalMemory();
             if (modifiers is not null)
             {
@@ -62,7 +63,7 @@ public sealed unsafe partial class Texture
                 DrmFormatModifier = properties.drmFormatModifier;
             }
             PlaneCount = GetPlaneCount(export.HandleType);
-            Tracking = CreateTracking(GetRestingLayout(Usage));
+            Tracking = CreateTracking(GetExternalRestingLayout(export.HandleType));
         }
         catch
         {
@@ -91,6 +92,8 @@ public sealed unsafe partial class Texture
                 throw new GraphicsException($"The device cannot import a {handleType} with this description{(DrmFormatModifier is null ? "" : $" and the DRM format modifier 0x{DrmFormatModifier:x}")}.");
             }
 
+            if (handleType == ExternalMemoryHandleType.IOSurface) MetalObjects.ValidateSurface(import.Handle, description);
+
             var planes = import.Planes ?? [];
             VkTiling = GraphicsAdapter.GetTiling(handleType, DrmFormatModifier);
             PlaneCount = GetPlaneCount(handleType);
@@ -101,7 +104,7 @@ public sealed unsafe partial class Texture
             {
                 drmFormatModifier = DrmFormatModifier.GetValueOrDefault(), drmFormatModifierPlaneCount = (uint)planes.Length, pPlaneLayouts = layouts
             };
-            VkImage = CreateExternalImage(handleType, DrmFormatModifier is null ? null : &modifierInfo);
+            VkImage = CreateExternalImage(handleType, DrmFormatModifier is null ? null : &modifierInfo, import.Handle);
             _ownsImage = true;
 
             if (handleType == ExternalMemoryHandleType.DmaBuf && DrmFormatModifier is null && GetNativePlaneLayout(0) is var layout && layout != planes[0])
@@ -109,9 +112,11 @@ public sealed unsafe partial class Texture
                 throw new GraphicsException($"The device lays out this linear image with {layout}, but the memory has {planes[0]}.");
             }
             vkGetImageMemoryRequirements(device.VkDevice, VkImage, out var requirements);
-            Memory = ImportMemory(import, requirements, properties.IsDedicatedOnly);
+            Memory = handleType == ExternalMemoryHandleType.IOSurface
+                ? device.MemoryAllocator.AllocateExternal(VkImage, requirements.size, requirements.memoryTypeBits, null)
+                : ImportMemory(import, requirements, properties.IsDedicatedOnly);
             BindExternalMemory();
-            Tracking = CreateTracking(GetRestingLayout(Usage));
+            Tracking = CreateTracking(GetExternalRestingLayout(handleType));
         }
         catch
         {
@@ -194,7 +199,8 @@ public sealed unsafe partial class Texture
     /// </summary>
     /// <param name="info">What the importer must know with an opaque handle.</param>
     /// <returns>The handle, to be closed by the caller. The memory lives until the last handle and the last texture that use it are released.</returns>
-    /// <remarks>It can be called from any thread, several times for a file descriptor, once for a Windows handle.</remarks>
+    /// <remarks>It can be called from any thread, several times for a file descriptor or IOSurface, once for a Windows handle.
+    /// Release each exported IOSurfaceRef with <c>CFRelease</c>.</remarks>
     /// <exception cref="InvalidOperationException">The texture was not created to be exported, or the export of its Windows handle was already tried.</exception>
     /// <exception cref="GraphicsException">The driver failed.</exception>
     /// <exception cref="ObjectDisposedException">The texture is disposed.</exception>
@@ -218,6 +224,14 @@ public sealed unsafe partial class Texture
 
     private nint ExportNativeMemory(VkDeviceMemory memory, ExternalMemoryHandleType exportType)
     {
+        if (exportType == ExternalMemoryHandleType.IOSurface)
+        {
+            var surface = new VkExportMetalIOSurfaceInfoEXT { image = VkImage };
+            var objects = new VkExportMetalObjectsInfoEXT { pNext = &surface };
+            Device.ExternalFunctions.vkExportMetalObjectsEXT.Invoke(Device.VkDevice, &objects);
+            if (surface.ioSurface.Value.Handle == 0) throw new GraphicsException("The driver did not export an IOSurface.");
+            return MetalObjects.CFRetain(surface.ioSurface.Value.Handle);
+        }
         if (exportType == ExternalMemoryHandleType.OpaqueWin32)
         {
             // Vulkan allows a single call, even when it fails
@@ -248,7 +262,15 @@ public sealed unsafe partial class Texture
         if (handleType is { } type)
         {
             var feature = GraphicsAdapter.GetRequiredFeature(type);
-            if ((device.Features & feature) == 0) throw new GraphicsException($"{nameof(ExternalMemoryHandleType)}.{type} requires {nameof(GraphicsFeatures)}.{feature}.");
+            if ((device.Features & feature) == 0)
+            {
+                var extension = type == ExternalMemoryHandleType.IOSurface ? " (VK_EXT_metal_objects on macOS)" : "";
+                throw new GraphicsException($"{nameof(ExternalMemoryHandleType)}.{type} requires {nameof(GraphicsFeatures)}.{feature}{extension}.");
+            }
+            if (type == ExternalMemoryHandleType.IOSurface && !MetalObjects.Supports(description))
+            {
+                throw new GraphicsException($"An IOSurface requires a supported color format (BGRA8, RGBA8, RGBA16F or NV12), one mip level, one layer and one sample. Requested {description.Format}.");
+            }
             if (type == ExternalMemoryHandleType.DmaBuf && (description.MipLevels != 1 || description.ArrayLayers != 1 || description.SampleCount != TextureSampleCount.Count1 || (description.Usage & TextureUsage.DepthStencil) != 0))
             {
                 throw new GraphicsException("The texture of a dma-buf must be a color one, with a single mip level, array layer and sample.");
@@ -297,16 +319,28 @@ public sealed unsafe partial class Texture
         if ((Device.Features & GraphicsFeatures.DrmFormatModifier) == 0) throw new GraphicsException($"A DRM format modifier requires {nameof(GraphicsFeatures)}.{nameof(GraphicsFeatures.DrmFormatModifier)}.");
     }
 
-    private VkImage CreateExternalImage(ExternalMemoryHandleType handleType, void* pNext)
+    private VkImage CreateExternalImage(ExternalMemoryHandleType handleType, void* pNext, nint importHandle = 0)
     {
         var viewFormats = stackalloc VkFormat[2];
         var formatList = VkFormats.GetViewFormatList(Format, viewFormats);
         formatList.pNext = pNext;
         var hasFormatList = (Usage & TextureUsage.MutableFormat) != 0 || FormatHelpers.IsPlanarFormat(Format);
-        var externalInfo = new VkExternalMemoryImageCreateInfo { pNext = hasFormatList ? &formatList : pNext, handleTypes = GraphicsAdapter.ToVulkan(handleType) };
+        if (hasFormatList) pNext = &formatList;
+        var externalInfo = new VkExternalMemoryImageCreateInfo { pNext = pNext };
+        var exportSurface = new VkExportMetalObjectCreateInfoEXT { pNext = pNext, exportObjectType = VK_EXPORT_METAL_OBJECT_TYPE_METAL_IOSURFACE_BIT_EXT };
+        var importSurface = new VkImportMetalIOSurfaceInfoEXT { pNext = pNext, ioSurface = new __IOSurface(importHandle) };
+        if (handleType == ExternalMemoryHandleType.IOSurface)
+        {
+            pNext = importHandle == 0 ? &exportSurface : &importSurface;
+        }
+        else
+        {
+            externalInfo.handleTypes = GraphicsAdapter.ToVulkan(handleType);
+            pNext = &externalInfo;
+        }
         var info = new VkImageCreateInfo
         {
-            pNext = &externalInfo,
+            pNext = pNext,
             flags = GetCreateFlags(Format, Usage),
             mipLevels = MipLevels,
             arrayLayers = ArrayLayers,
@@ -320,6 +354,16 @@ public sealed unsafe partial class Texture
         };
         vkCreateImage(Device.VkDevice, info, null, out var image).VkCheck("Unable to create an external image.");
         return image;
+    }
+
+    // A transfer-only IOSurface needs a transition from GENERAL on acquisition, even on first import.
+    private VkImageLayout GetExternalRestingLayout(ExternalMemoryHandleType type)
+    {
+        var layout = GetRestingLayout(Usage);
+        if (type != ExternalMemoryHandleType.IOSurface || layout != VK_IMAGE_LAYOUT_GENERAL) return layout;
+        if ((Usage & TextureUsage.TransferSource) != 0) return VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        if ((Usage & TextureUsage.TransferDestination) != 0) return VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        return layout;
     }
 
     private void BindExternalMemory() => vkBindImageMemory(Device.VkDevice, VkImage, Memory.Block!.Memory, 0).VkCheck("Unable to bind the memory of an external image.");

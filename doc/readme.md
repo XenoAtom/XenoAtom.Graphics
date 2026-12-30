@@ -664,7 +664,7 @@ An external texture is shared with another device, API or process:
 | Method | The memory |
 |---|---|
 | `CreateExportableTexture` | is allocated by the device, and `Texture.ExportMemory` gives a handle to it |
-| `ImportTexture` | comes from a handle: a dma-buf, or what another Vulkan device exported |
+| `ImportTexture` | comes from an external handle, including one exported by another Vulkan device |
 | `WrapTexture` | belongs to a `VkImage` of the same device that other code created and destroys |
 
 | Handle | Understood by | Feature |
@@ -673,6 +673,8 @@ An external texture is shared with another device, API or process:
 | `OpaqueFd` | the same driver and device on Linux | `ExternalMemoryFd` |
 | `OpaqueWin32` | the same driver and device on Windows | `ExternalMemoryWin32` |
 | `D3D11Texture` | Direct3D 11 NT handles on Windows (import only) | `ExternalMemoryWin32`, and `Win32KeyedMutex` for keyed mutex handovers |
+| `IOSurface` | Metal, Core Video and CPU access on macOS with MoltenVK | `MetalObjects` |
+| `MTLSharedEvent` | Metal shared events for timeline semaphores on macOS with MoltenVK | `MetalObjects` |
 
 `GraphicsAdapter.TryGetExternalTextureProperties` says whether a description can be exported or imported, and `GraphicsAdapter.GetDrmFormatModifiers` lists the modifiers of a format.
 
@@ -702,7 +704,7 @@ device.Submit(new SubmitDescription
 - With `TextureUsage.MutableFormat`, the texture can be read and rendered in its format with or without sRGB, and in no other one.
 - The images of a swapchain are transferred by the swapchain only: a submission that lists one of them is refused.
 
-**Direct3D 11 frames.** Import a shared Direct3D 11 texture created with `D3D11_RESOURCE_MISC_SHARED_NTHANDLE` through `TextureImportDescription.FromD3D11Texture(ntHandle)` (legacy KMT handles are not supported). Hand over the texture in `TextureLayout.General` (or `ExternalTextureState.Discarded` on acquire) and synchronize either with a shared timeline fence (`ExternalSemaphoreHandleType.D3D11Fence` on `GraphicsSemaphore.ImportHandle`) or with a keyed mutex (`ExternalTextureTransfer.AcquireKeyed` and `ReleaseKeyed`, requiring `GraphicsFeatures.Win32KeyedMutex` and a Direct3D texture created with `D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX | D3D11_RESOURCE_MISC_SHARED_NTHANDLE`). On macOS, KosmicKrisp (`LunarG/KosmicKrisp` `adad2398`, `kk_image.c:449`) does not support importing `IOSurface` textures (its `VK_EXT_external_memory_metal` path imports heaps, not IOSurfaces), so lock the `IOSurface` on the CPU and upload its planes with `UpdateTexture`.
+**Direct3D 11 frames.** Import a shared Direct3D 11 texture created with `D3D11_RESOURCE_MISC_SHARED_NTHANDLE` through `TextureImportDescription.FromD3D11Texture(ntHandle)` (legacy KMT handles are not supported). Hand over the texture in `TextureLayout.General` (or `ExternalTextureState.Discarded` on acquire) and synchronize either with a shared timeline fence (`ExternalSemaphoreHandleType.D3D11Fence` on `GraphicsSemaphore.ImportHandle`) or with a keyed mutex (`ExternalTextureTransfer.AcquireKeyed` and `ReleaseKeyed`, requiring `GraphicsFeatures.Win32KeyedMutex` and a Direct3D texture created with `D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX | D3D11_RESOURCE_MISC_SHARED_NTHANDLE`).
 
 ```csharp
 // Import once, then close the NT handles
@@ -733,9 +735,36 @@ device.Submit(new SubmitDescription
 });
 ```
 
+**Metal frames on macOS.** Check `GraphicsFeatures.MetalObjects` (`VK_EXT_metal_objects`). MoltenVK supports both import and export of IOSurfaces and Metal shared events. KosmicKrisp supports Metal heaps through `VK_EXT_external_memory_metal` and lacks IOSurface and shared event support. On that driver, lock the surface on the CPU and upload its planes with `UpdateTexture`.
+
+Import a live `IOSurfaceRef` and an idle `id<MTLSharedEvent>` once. The import preserves the event value and replaces the native `VkSemaphore` behind `GraphicsSemaphore.Handle`. For each frame, wait for the producer’s value, sample the image and signal a higher value. Use `ExternalTextureOwner.External` with `TextureLayout.General` for the handover.
+
+```csharp
+var description = TextureDescription.Texture2D(width, height, 1, 1, PixelFormat.B8_G8_R8_A8_UNorm, TextureUsage.Sampled);
+using var image = device.ImportTexture(description, TextureImportDescription.FromIOSurface(ioSurface));
+using var timeline = device.CreateSemaphore(new SemaphoreDescription(SemaphoreKind.Timeline));
+timeline.ImportHandle(ExternalSemaphoreHandleType.MTLSharedEvent, sharedEvent);
+
+// Record commands that sample image, then submit them.
+var outside = new ExternalTextureState(TextureLayout.General, ExternalTextureOwner.External);
+device.Submit(new SubmitDescription
+{
+    CommandBuffers = [commands],
+    WaitSemaphores = [new(timeline, producerValue)],
+    AcquiredTextures = [new(image, outside)],
+    ReleasedTextures = [new(image, outside)],
+    SignalSemaphores = [new(timeline, consumerValue)]
+});
+```
+
+- Use one mip level, layer and sample. For BGRA8, RGBA8 and RGBA16F, match the size, bytes per pixel and pixel format. Rows may have whole-pixel padding. MoltenVK exports surfaces without a pixel format code, so pass the format along with the reference.
+- For NV12, use `CreatePlaneView` for Y and UV. [MoltenVK 1.4.2](https://github.com/KhronosGroup/MoltenVK/blob/v1.4.2/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm#L1088-L1136) requires six bytes per 2×2 element and a 2×2 element on the UV plane. Surfaces it exports have this layout. A typical Core Video NV12 buffer describes 1×1 elements and needs a CPU upload instead.
+- To produce frames, use `CreateExportableTexture` with `new TextureExportDescription(ExternalMemoryHandleType.IOSurface)` and call `ExportMemory(out _)`. Set `SemaphoreDescription.ExportType` to `ExternalSemaphoreHandleType.MTLSharedEvent` on a timeline semaphore and call `ExportHandle()`.
+- For CPU access, wait for the submission that released the surface, then use `IOSurfaceLock` and `IOSurfaceUnlock`. Respect the row pitch of each plane. Unlock before the next acquire.
+
 **Semaphores.** `ExportHandle` and `ImportHandle` share a semaphore. A sync file (`SyncFd`) is one signal of a binary semaphore: export it after the submission that signals it, and import it before the submission that waits for it, at each frame. The semaphore that imports it must be unsignaled, and not shared by an opaque handle. An opaque handle (`OpaqueFd`, `OpaqueWin32`) or a Direct3D fence (`D3D11Fence`) is the semaphore itself: share it once. The device then cannot see what the other side submits: before you use a binary semaphore whose signal depends on a value of a shared timeline, be sure that the other side has submitted the signal of this value.
 
-**Handles.** What `ExportMemory` and `ExportHandle` return belongs to you: close it. What you give to `ImportTexture` and `ImportHandle` still belongs to you: the library duplicates what it keeps, so close it when you want.
+**Handles.** Each call to `ExportMemory` or `ExportHandle` gives you an owned handle. Close file descriptors and Windows handles. Release each exported `IOSurfaceRef` with `CFRelease` and each exported `MTLSharedEvent` with `objc_release`. Imports borrow your handle for the duration of `ImportTexture` or `ImportHandle`. The library duplicates or retains what it keeps, so you can close or release your reference after the call.
 
 ## Debugging and measuring
 

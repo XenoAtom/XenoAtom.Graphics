@@ -31,5 +31,8 @@ public enum ExternalSemaphoreHandleType
     /// A Windows NT handle of a Direct3D 11 or Direct3D 12 shared fence, shared as a timeline semaphore. It requires
     /// <see cref="GraphicsFeatures.ExternalSemaphoreWin32"/>.
     /// </summary>
-    D3D11Fence
+    D3D11Fence,
+
+    /// <summary>A Metal shared event for a timeline semaphore on macOS. It requires <see cref="GraphicsFeatures.MetalObjects"/>.</summary>
+    MTLSharedEvent
 }

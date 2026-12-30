@@ -27,5 +27,8 @@ public enum ExternalMemoryHandleType
     /// <summary>
     /// A Windows NT handle of a Direct3D 11 shared texture (import only). It requires <see cref="GraphicsFeatures.ExternalMemoryWin32"/>.
     /// </summary>
-    D3D11Texture
+    D3D11Texture,
+
+    /// <summary>An IOSurfaceRef for a 2D image on macOS. It requires <see cref="GraphicsFeatures.MetalObjects"/>.</summary>
+    IOSurface
 }

@@ -74,6 +74,10 @@ public sealed unsafe partial class GraphicsAdapter
         if ((SupportedFeatures & GetRequiredFeature(handleType)) == 0) return false;
         if (drmFormatModifier is not null && (SupportedFeatures & GraphicsFeatures.DrmFormatModifier) == 0) return false;
 
+        // VK_EXT_metal_objects shares the image itself. It has no external memory handle bit.
+        var isSurface = handleType == ExternalMemoryHandleType.IOSurface;
+        if (isSurface && (drmFormatModifier is not null || !MetalObjects.Supports(description))) return false;
+
         var isPlanar = FormatHelpers.IsPlanarFormat(description.Format);
         if (isPlanar && handleType == ExternalMemoryHandleType.DmaBuf && drmFormatModifier is null) return false;
 
@@ -114,7 +118,7 @@ public sealed unsafe partial class GraphicsAdapter
         var viewFormats = stackalloc VkFormat[2];
         var formatList = VkFormats.GetViewFormatList(description.Format, viewFormats);
         var modifierInfo = new VkPhysicalDeviceImageDrmFormatModifierInfoEXT { drmFormatModifier = drmFormatModifier.GetValueOrDefault(), sharingMode = VK_SHARING_MODE_EXCLUSIVE };
-        var externalInfo = new VkPhysicalDeviceExternalImageFormatInfo { handleType = ToVulkan(handleType), pNext = drmFormatModifier is null ? null : &modifierInfo };
+        var externalInfo = new VkPhysicalDeviceExternalImageFormatInfo { handleType = isSurface ? default : ToVulkan(handleType), pNext = drmFormatModifier is null ? null : &modifierInfo };
         if (isMutable || isPlanar)
         {
             formatList.pNext = externalInfo.pNext;
@@ -122,7 +126,7 @@ public sealed unsafe partial class GraphicsAdapter
         }
         var info = new VkPhysicalDeviceImageFormatInfo2
         {
-            pNext = &externalInfo,
+            pNext = isSurface ? externalInfo.pNext : &externalInfo,
             format = VkFormats.VdToVkPixelFormat(description.Format, (description.Usage & TextureUsage.DepthStencil) != 0),
             type = VkFormats.VdToVkTextureType(description.Kind),
             tiling = tiling,
@@ -130,12 +134,17 @@ public sealed unsafe partial class GraphicsAdapter
             flags = Texture.GetCreateFlags(description.Format, description.Usage & TextureUsage.MutableFormat)
         };
         var externalProperties = new VkExternalImageFormatProperties();
-        var imageProperties = new VkImageFormatProperties2 { pNext = &externalProperties };
+        var imageProperties = new VkImageFormatProperties2 { pNext = isSurface ? null : &externalProperties };
         var result = vkGetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice, &info, &imageProperties);
         if (result == VK_ERROR_FORMAT_NOT_SUPPORTED) return false;
         result.VkCheck("Unable to get the properties of an external texture.");
 
         limits = imageProperties.imageFormatProperties;
+        if (isSurface)
+        {
+            properties = new ExternalTextureProperties(true, true, true, limits.maxExtent.width, limits.maxExtent.height);
+            return true;
+        }
         var features = externalProperties.externalMemoryProperties.externalMemoryFeatures;
         properties = new ExternalTextureProperties(
             (features & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) != 0,
@@ -157,6 +166,11 @@ public sealed unsafe partial class GraphicsAdapter
         if (handleType == ExternalSemaphoreHandleType.D3D11Fence && kind != SemaphoreKind.Timeline) return default;
         if ((SupportedFeatures & GetRequiredFeature(handleType)) == 0) return default;
 
+        if (handleType == ExternalSemaphoreHandleType.MTLSharedEvent)
+        {
+            return kind == SemaphoreKind.Timeline ? new ExternalSemaphoreProperties(true, true) : default;
+        }
+
         var type = new VkSemaphoreTypeCreateInfo { semaphoreType = kind == SemaphoreKind.Timeline ? VK_SEMAPHORE_TYPE_TIMELINE : VK_SEMAPHORE_TYPE_BINARY };
         var info = new VkPhysicalDeviceExternalSemaphoreInfo { pNext = &type, handleType = ToVulkan(handleType) };
         var properties = new VkExternalSemaphoreProperties();
@@ -175,6 +189,7 @@ public sealed unsafe partial class GraphicsAdapter
     {
         ExternalMemoryHandleType.OpaqueFd => GraphicsFeatures.ExternalMemoryFd,
         ExternalMemoryHandleType.DmaBuf => GraphicsFeatures.ExternalMemoryDmaBuf,
+        ExternalMemoryHandleType.IOSurface => GraphicsFeatures.MetalObjects,
         ExternalMemoryHandleType.OpaqueWin32 or ExternalMemoryHandleType.D3D11Texture => GraphicsFeatures.ExternalMemoryWin32,
         _ => throw new ArgumentOutOfRangeException(nameof(handleType), handleType, null)
     };
@@ -182,6 +197,7 @@ public sealed unsafe partial class GraphicsAdapter
     internal static GraphicsFeatures GetRequiredFeature(ExternalSemaphoreHandleType handleType) => handleType switch
     {
         ExternalSemaphoreHandleType.OpaqueFd or ExternalSemaphoreHandleType.SyncFd => GraphicsFeatures.ExternalSemaphoreFd,
+        ExternalSemaphoreHandleType.MTLSharedEvent => GraphicsFeatures.MetalObjects,
         ExternalSemaphoreHandleType.OpaqueWin32 or ExternalSemaphoreHandleType.D3D11Fence => GraphicsFeatures.ExternalSemaphoreWin32,
         _ => throw new ArgumentOutOfRangeException(nameof(handleType), handleType, null)
     };
