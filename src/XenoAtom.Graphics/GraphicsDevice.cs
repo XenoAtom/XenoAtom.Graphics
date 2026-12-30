@@ -184,6 +184,11 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
     internal PresentWaitKind PresentWait { get; }
 
     /// <summary>
+    /// A test sets it, to have a window system that keeps the presents, as it can for a hidden window.
+    /// </summary>
+    internal bool NeverDisplaysPresents { get; set; }
+
+    /// <summary>
     /// The calibrateable time domains of the physical device when <see cref="HasPresentTimingExt"/> is <c>true</c>.
     /// </summary>
     internal VkTimeDomainKHR[] CalibrateableTimeDomains { get; }

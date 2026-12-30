@@ -403,6 +403,24 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
     }
 
     [TestMethod]
+    public void PreferMinimumImageCount_NeverHasMoreImages()
+    {
+        var source = CreateSource();
+        var description = new SwapchainDescription(source, InitialWidth, InitialHeight, null, true);
+        int defaultCount;
+        using (var swapchain = GD.CreateSwapchain(description)) defaultCount = swapchain.ImageCount;
+
+        using var minimum = GD.CreateSwapchain(description with { PreferMinimumImageCount = true });
+        Assert.IsLessThanOrEqualTo(defaultCount, minimum.ImageCount);
+        for (var i = 0; i < 6; i++) RenderFrame(minimum, RgbaFloat.Green);
+
+        var count = minimum.ImageCount;
+        minimum.Resize(InitialWidth, InitialHeight);
+        Assert.AreEqual(count, minimum.ImageCount);
+        RenderFrame(minimum, RgbaFloat.Green);
+    }
+
+    [TestMethod]
     public void Present_WithoutSubmission()
     {
         using var swapchain = CreateSwapchain(vsync: false);

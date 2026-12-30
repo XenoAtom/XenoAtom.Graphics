@@ -759,7 +759,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
 
         public VkResult WaitForPresent(ulong presentId, ulong nanoseconds)
         {
-            if (_device.IsFailing(NativeCall.WaitForPresentTimeout)) return VK_TIMEOUT;
+            if (_device.NeverDisplaysPresents) return VK_TIMEOUT;
             if (_device.IsFailing(NativeCall.WaitForPresentOutOfDate)) return VK_ERROR_OUT_OF_DATE_KHR;
             if (_device.PresentWait == PresentWaitKind.PresentWait) return _functions.vkWaitForPresentKHR.Invoke(_device.VkDevice, Handle, presentId, nanoseconds);
             var info = new VkPresentWait2InfoKHR { presentId = presentId, timeout = nanoseconds };
