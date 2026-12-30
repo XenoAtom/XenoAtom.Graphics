@@ -77,6 +77,21 @@ public struct GraphicsDeviceOptions
     public bool EnablePresentTiming;
 
     /// <summary>
+    /// Enables <see cref="SurfaceSwapchain.TryWaitForPresent"/> when the adapter and surface support it.
+    /// </summary>
+    /// <remarks>
+    /// When <c>true</c> and <see cref="GraphicsFeatures.Presentation"/> is enabled, the device uses <c>VK_KHR_present_wait2</c> (with <c>VK_KHR_present_id2</c>), or
+    /// <c>VK_KHR_present_wait</c> (with <c>VK_KHR_present_id</c>) when only this one is available. Missing extensions never cause device creation to fail:
+    /// <see cref="SurfaceSwapchain.CanWaitForPresent"/> says whether a swapchain has it.
+    /// </remarks>
+    public bool EnablePresentWait;
+
+    /// <summary>
+    /// A test sets it, to have an adapter without <c>VK_KHR_present_wait2</c>.
+    /// </summary>
+    internal bool IgnoresPresentWait2;
+
+    /// <summary>
     /// A callback that receives the objects created by the <see cref="GraphicsDevice"/>. This can be used to track their lifetime.
     /// </summary>
     public Action<GraphicsObject>? OnResourceCreated;

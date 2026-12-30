@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Threading;
 using XenoAtom.Graphics.Vk;
 using XenoAtom.Interop;
 using static XenoAtom.Interop.vulkan;
@@ -47,6 +48,9 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     private readonly Surface? _surface;
     private readonly MetalLayerSwapchainSource? _metalLayer;
 
+    // The longest call of the driver that waits for a present. The replacement of the images and the disposal wait for the end of this call, and some drivers never return from an unlimited one.
+    private static readonly TimeSpan MaxPresentWait = TimeSpan.FromMilliseconds(5);
+
     // The semaphores signaled by the acquisitions. One is free again when the submission that waits for it is completed.
     private readonly List<GraphicsSemaphore> _acquireSemaphores = new();
     private NativeSwapchain? _swapchain;
@@ -57,6 +61,11 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     private readonly PresentTimingRingBuffer? _timingHistory;
     private ulong _nextPresentId;
     private ulong _lastPresentId;
+
+    // Other threads can wait for a present. This lock protects the two fields: the native swapchain that can be waited for, and how many threads call the driver with it now.
+    private readonly object _presentWaitLock = new();
+    private NativeSwapchain? _waitableSwapchain;
+    private int _presentWaitCount;
     private uint _requestedWidth;
     private uint _requestedHeight;
     private readonly SwapchainAlpha _alpha;
@@ -164,9 +173,80 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     /// Read on the swapchain thread.
     /// </summary>
     /// <remarks>
-    /// The identifier increases monotonically across resizes for the lifetime of this swapchain and matches <see cref="PresentTiming.PresentId"/>.
+    /// The identifier increases monotonically across resizes for the lifetime of this swapchain, matches <see cref="PresentTiming.PresentId"/> and can be given to
+    /// <see cref="TryWaitForPresent"/>. It does not need <see cref="GraphicsDeviceOptions.EnablePresentTiming"/> nor <see cref="GraphicsDeviceOptions.EnablePresentWait"/>.
     /// </remarks>
     public ulong LastPresentId => _lastPresentId;
+
+    /// <summary>
+    /// Gets a value indicating whether <see cref="TryWaitForPresent"/> can wait with the active swapchain. It is <c>false</c> without images, without
+    /// <see cref="GraphicsDeviceOptions.EnablePresentWait"/>, or when the device or surface does not support it. Read on the swapchain thread.
+    /// </summary>
+    public bool CanWaitForPresent => _swapchain is { CanWaitForPresent: true };
+
+    /// <summary>
+    /// Waits until a present does not wait for the display any more, for a limited time. Any thread can call it, while another one uses or disposes the swapchain.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The result is <c>true</c> when this present or a later one is on the display. It is also <c>true</c> when nothing will say it: the present was dropped, its images were replaced
+    /// (by a <see cref="Swapchain.Resize"/> for example), the surface is out of date or lost, the swapchain is disposed meanwhile, or <see cref="CanWaitForPresent"/> is <c>false</c>. A frame loop can
+    /// then go on, and <see cref="Swapchain.Acquire()"/> reports what is wrong. For the time of the display, use <see cref="ReadPresentTimings"/>.
+    /// </para>
+    /// <para>
+    /// The window system can keep a present for as long as the window is hidden or minimized. Do not wait again and again for the same one without doing something else: there is no unlimited wait. The
+    /// driver can wait a little longer than the timeout.
+    /// </para>
+    /// <para>
+    /// A call that replaces the images, or the disposal, ends the waits of the other threads. This takes a few milliseconds, during which it blocks.
+    /// </para>
+    /// </remarks>
+    /// <param name="presentId">A value that <see cref="LastPresentId"/> had after a <see cref="Swapchain.Present"/>. With 0, the result is <c>true</c>.</param>
+    /// <param name="timeout">The maximum time to wait. With <see cref="TimeSpan.Zero"/>, the method asks without waiting.</param>
+    /// <returns><c>false</c> if the present still waits for the display when the time is over.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The timeout is negative or infinite, or nothing was presented with this identifier yet.</exception>
+    /// <exception cref="GraphicsException">The driver failed.</exception>
+    /// <exception cref="GraphicsDeviceLostException">The device is lost.</exception>
+    /// <exception cref="ObjectDisposedException">The swapchain was disposed before the call.</exception>
+    public bool TryWaitForPresent(ulong presentId, TimeSpan timeout)
+    {
+        ThrowIfDisposed();
+        ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(presentId, Volatile.Read(ref _lastPresentId));
+
+        var start = Stopwatch.GetTimestamp();
+        var remaining = timeout;
+        while (true)
+        {
+            Device.ThrowIfLost();
+            NativeSwapchain swapchain;
+            lock (_presentWaitLock)
+            {
+                // Vulkan does not allow to wait with a swapchain that is replaced
+                if (_waitableSwapchain is null || presentId < _waitableSwapchain.FirstPresentId) return true;
+                swapchain = _waitableSwapchain;
+                _presentWaitCount++;
+            }
+
+            SwapchainStatus status;
+            try
+            {
+                var result = swapchain.WaitForPresent(presentId, Util.ToNanoseconds(remaining < MaxPresentWait ? remaining : MaxPresentWait));
+                status = GetStatus(result, "Unable to wait for a present.");
+            }
+            finally
+            {
+                lock (_presentWaitLock)
+                {
+                    if (--_presentWaitCount == 0) Monitor.PulseAll(_presentWaitLock);
+                }
+            }
+            if (status != SwapchainStatus.Timeout) return true;
+
+            remaining = timeout - Stopwatch.GetElapsedTime(start);
+            if (remaining <= TimeSpan.Zero) return false;
+        }
+    }
 
     /// <summary>
     /// Gets the display event reported by <see cref="ReadPresentTimings"/> for the active swapchain, or <see cref="PresentStage.None"/>
@@ -237,7 +317,13 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         var fenceInfo = new VkSwapchainPresentFenceInfoEXT { swapchainCount = 1, pFences = &fence };
         void* baseNext = fence != default ? &fenceInfo : null;
 
+        // The timings and the wait share one identifier
         var nextPresentId = _nextPresentId + 1;
+        var presentIdInfo = new VkPresentIdKHR { pNext = baseNext, swapchainCount = 1, pPresentIds = &nextPresentId };
+        if (native.UsesPresentId) baseNext = &presentIdInfo;
+        var presentId2Info = new VkPresentId2KHR { pNext = baseNext, swapchainCount = 1, pPresentIds = &nextPresentId };
+        if (native.UsesPresentId2) baseNext = &presentId2Info;
+
         var timingChain = default(PresentTimingChain);
         var queryExtTiming = false;
         info.pNext = native.Timings is { } timings
@@ -261,7 +347,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
 
             if (result is VK_SUCCESS or VK_SUBOPTIMAL_KHR)
             {
-                _lastPresentId = nextPresentId;
+                Volatile.Write(ref _lastPresentId, nextPresentId);
                 if (queryExtTiming) native.Timings!.OnTimingQueryEnqueued();
             }
 
@@ -365,13 +451,8 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         if ((capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0) usage |= TextureUsage.TransferSource;
         if ((capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) != 0) usage |= TextureUsage.TransferDestination;
 
-        var extStage = PresentStage.None;
-        VkPresentStageFlagsEXT extVkStage = default;
-        var createFlags = isMutable ? VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR : default;
-        if (_timingFunctions is not null)
-        {
-            createFlags |= _timingFunctions.ProbeSurface(Device, _surface.Handle, out extStage, out extVkStage);
-        }
+        var createFlags = GetPresentFlags(out var extStage, out var extVkStage);
+        if (isMutable) createFlags |= VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR;
 
         var (compositeAlpha, activeAlpha) = ChooseCompositeAlpha(_alpha, capabilities.supportedCompositeAlpha);
         var info = new VkSwapchainCreateInfoKHR
@@ -413,7 +494,13 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             var handle = default(VkSwapchainKHR);
             var result = Device.IsFailing(NativeCall.CreateSwapchain) ? VK_ERROR_OUT_OF_HOST_MEMORY : _functions.vkCreateSwapchainKHR.Invoke(Device.VkDevice, &info, null, &handle);
             Device.CheckDeviceResult(result, "Unable to create a swapchain.");
-            swapchain = new NativeSwapchain(Device, _functions, _surface, handle, active, activeAlpha);
+            swapchain = new NativeSwapchain(Device, _functions, _surface, handle, active, activeAlpha)
+            {
+                FirstPresentId = _nextPresentId + 1,
+                UsesPresentId = Device.PresentWait == PresentWaitKind.PresentWait,
+                UsesPresentId2 = (createFlags & VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR) != 0,
+                CanWaitForPresent = Device.PresentWait == PresentWaitKind.PresentWait || (createFlags & VK_SWAPCHAIN_CREATE_PRESENT_WAIT_2_BIT_KHR) != 0
+            };
 
             _functions.vkGetSwapchainImagesKHR.Invoke(Device.VkDevice, handle, out var count).VkCheck("Unable to get the images of a swapchain.");
             var images = new VkImage[count];
@@ -444,8 +531,46 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             else ClearHdrMetadata();
         }
         _swapchain = swapchain;
+        if (swapchain.CanWaitForPresent)
+        {
+            lock (_presentWaitLock) _waitableSwapchain = swapchain;
+        }
         _mustRecreate = _preferredFormat != preferredFormat || _syncToVerticalBlank != syncToVerticalBlank;
         return true;
+    }
+
+    // Asks what the surface can do with the presents. VK_KHR_present_wait and VK_GOOGLE_display_timing have nothing to ask.
+    private VkSwapchainCreateFlagsKHR GetPresentFlags(out PresentStage timingStage, out VkPresentStageFlagsEXT vkTimingStage)
+    {
+        timingStage = PresentStage.None;
+        vkTimingStage = default;
+        var hasPresentWait2 = Device.PresentWait == PresentWaitKind.PresentWait2;
+        if (!Device.HasPresentTimingExt && !hasPresentWait2) return default;
+
+        var timing = new VkPresentTimingSurfaceCapabilitiesEXT();
+        var presentWait2 = new VkSurfaceCapabilitiesPresentWait2KHR();
+        var presentId2 = new VkSurfaceCapabilitiesPresentId2KHR();
+        if (Device.HasPresentTimingExt)
+        {
+            presentId2.pNext = &timing;
+        }
+        if (hasPresentWait2)
+        {
+            presentWait2.pNext = presentId2.pNext;
+            presentId2.pNext = &presentWait2;
+        }
+        var capabilities = new VkSurfaceCapabilities2KHR { pNext = &presentId2 };
+        var surfaceInfo = new VkPhysicalDeviceSurfaceInfo2KHR { surface = _surface!.Handle };
+        if (_functions.vkGetPhysicalDeviceSurfaceCapabilities2KHR.Invoke(Device.Adapter.VkPhysicalDevice, &surfaceInfo, &capabilities) != VK_SUCCESS || !presentId2.presentId2Supported) return default;
+
+        VkSwapchainCreateFlagsKHR flags = default;
+        if (timing.presentTimingSupported)
+        {
+            (timingStage, vkTimingStage) = PresentTimingClock.SelectStage(timing.presentStageQueries);
+            if (timingStage != PresentStage.None) flags |= VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT | VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR;
+        }
+        if (presentWait2.presentWait2Supported) flags |= VK_SWAPCHAIN_CREATE_PRESENT_WAIT_2_BIT_KHR | VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR;
+        return flags;
     }
 
     // Nothing presents with the current swapchain any more, and no submission can use its images any more
@@ -453,6 +578,11 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     {
         DestroyRetiredSwapchains();
         if (_swapchain is null) return;
+        lock (_presentWaitLock)
+        {
+            _waitableSwapchain = null;
+            while (_presentWaitCount > 0) Monitor.Wait(_presentWaitLock);
+        }
         _swapchain.Retire(LastSubmission.Value);
         _retiredSwapchains.Add(_swapchain);
         _swapchain = null;
@@ -619,6 +749,21 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         public readonly SwapchainAlpha Alpha;
         public SwapchainTimings? Timings;
 
+        // The identifiers before this one belong to the swapchains that this one replaces
+        public required ulong FirstPresentId { get; init; }
+        public required bool UsesPresentId { get; init; }
+        public required bool UsesPresentId2 { get; init; }
+        public required bool CanWaitForPresent { get; init; }
+
+        public VkResult WaitForPresent(ulong presentId, ulong nanoseconds)
+        {
+            if (_device.IsFailing(NativeCall.WaitForPresentTimeout)) return VK_TIMEOUT;
+            if (_device.IsFailing(NativeCall.WaitForPresentOutOfDate)) return VK_ERROR_OUT_OF_DATE_KHR;
+            if (_device.PresentWait == PresentWaitKind.PresentWait) return _functions.vkWaitForPresentKHR.Invoke(_device.VkDevice, Handle, presentId, nanoseconds);
+            var info = new VkPresentWait2InfoKHR { presentId = presentId, timeout = nanoseconds };
+            return _functions.vkWaitForPresent2KHR.Invoke(_device.VkDevice, Handle, &info);
+        }
+
         public void SetHdrMetadata(VkHdrMetadataEXT metadata)
         {
             var handle = Handle;
@@ -723,7 +868,10 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     {
         public readonly PFN_vkGetPhysicalDeviceSurfaceSupportKHR vkGetPhysicalDeviceSurfaceSupportKHR;
         public readonly PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR vkGetPhysicalDeviceSurfaceCapabilitiesKHR;
+        public readonly PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR vkGetPhysicalDeviceSurfaceCapabilities2KHR;
         public readonly PFN_vkSetHdrMetadataEXT vkSetHdrMetadataEXT;
+        public readonly PFN_vkWaitForPresentKHR vkWaitForPresentKHR;
+        public readonly PFN_vkWaitForPresent2KHR vkWaitForPresent2KHR;
         public readonly PFN_vkGetPhysicalDeviceSurfacePresentModesKHR vkGetPhysicalDeviceSurfacePresentModesKHR;
         public readonly PFN_vkDestroySurfaceKHR vkDestroySurfaceKHR;
         public readonly PFN_vkCreateSwapchainKHR vkCreateSwapchainKHR;
@@ -739,6 +887,10 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             vkGetPhysicalDeviceSurfaceCapabilitiesKHR = vkGetInstanceProcAddr<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>(instance);
             if (device.EnabledExtensions.Contains(GraphicsDevice.HdrMetadataExtensionName))
                 vkSetHdrMetadataEXT = vkGetDeviceProcAddr<PFN_vkSetHdrMetadataEXT>(device.VkDevice);
+            if (device.HasPresentTimingExt || device.PresentWait == PresentWaitKind.PresentWait2)
+                vkGetPhysicalDeviceSurfaceCapabilities2KHR = vkGetInstanceProcAddr<PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR>(instance);
+            if (device.PresentWait == PresentWaitKind.PresentWait2) vkWaitForPresent2KHR = vkGetDeviceProcAddr<PFN_vkWaitForPresent2KHR>(device.VkDevice);
+            else if (device.PresentWait == PresentWaitKind.PresentWait) vkWaitForPresentKHR = vkGetDeviceProcAddr<PFN_vkWaitForPresentKHR>(device.VkDevice);
             vkGetPhysicalDeviceSurfacePresentModesKHR = vkGetInstanceProcAddr<PFN_vkGetPhysicalDeviceSurfacePresentModesKHR>(instance);
             vkDestroySurfaceKHR = vkGetInstanceProcAddr<PFN_vkDestroySurfaceKHR>(instance);
             vkCreateSwapchainKHR = vkGetDeviceProcAddr<PFN_vkCreateSwapchainKHR>(device.VkDevice);

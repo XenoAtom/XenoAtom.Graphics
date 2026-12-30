@@ -14,8 +14,6 @@ namespace XenoAtom.Graphics.Vk;
 /// </summary>
 internal unsafe struct PresentTimingChain
 {
-    public ulong PresentId;
-    public VkPresentId2KHR PresentId2;
     public VkPresentTimingInfoEXT TimingInfo;
     public VkPresentTimingsInfoEXT TimingsInfo;
     public VkPresentTimeGOOGLE GoogleTime;
@@ -27,7 +25,6 @@ internal unsafe struct PresentTimingChain
 /// </summary>
 internal sealed unsafe class SwapchainTimingFunctions
 {
-    public readonly PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR vkGetPhysicalDeviceSurfaceCapabilities2KHR;
     public readonly PFN_vkSetSwapchainPresentTimingQueueSizeEXT vkSetSwapchainPresentTimingQueueSizeEXT;
     public readonly PFN_vkGetSwapchainTimeDomainPropertiesEXT vkGetSwapchainTimeDomainPropertiesEXT;
     public readonly PFN_vkGetPastPresentationTimingEXT vkGetPastPresentationTimingEXT;
@@ -36,9 +33,6 @@ internal sealed unsafe class SwapchainTimingFunctions
 
     public SwapchainTimingFunctions(GraphicsDevice device)
     {
-        var instance = device.Adapter.Manager.VkInstance;
-        if (device.Adapter.Manager.EnabledInstanceExtensions.Contains(GraphicsManager.SurfaceCapabilitiesExtensionName))
-            vkGetPhysicalDeviceSurfaceCapabilities2KHR = vkGetInstanceProcAddr<PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR>(instance);
         if (device.HasPresentTimingExt)
         {
             vkSetSwapchainPresentTimingQueueSizeEXT = vkGetDeviceProcAddr<PFN_vkSetSwapchainPresentTimingQueueSizeEXT>(device.VkDevice);
@@ -50,28 +44,6 @@ internal sealed unsafe class SwapchainTimingFunctions
         {
             vkGetPastPresentationTimingGOOGLE = vkGetDeviceProcAddr<PFN_vkGetPastPresentationTimingGOOGLE>(device.VkDevice);
         }
-    }
-
-    public VkSwapchainCreateFlagsKHR ProbeSurface(GraphicsDevice device, VkSurfaceKHR surface, out PresentStage extStage, out VkPresentStageFlagsEXT extVkStage)
-    {
-        extStage = PresentStage.None;
-        extVkStage = default;
-        if (!device.HasPresentTimingExt || vkGetPhysicalDeviceSurfaceCapabilities2KHR.IsNull) return default;
-
-        var presentTimingCaps = new VkPresentTimingSurfaceCapabilitiesEXT();
-        var presentId2Caps = new VkSurfaceCapabilitiesPresentId2KHR { pNext = &presentTimingCaps };
-        var surfaceCaps2 = new VkSurfaceCapabilities2KHR { pNext = &presentId2Caps };
-        var surfaceInfo = new VkPhysicalDeviceSurfaceInfo2KHR { surface = surface };
-        if (vkGetPhysicalDeviceSurfaceCapabilities2KHR.Invoke(device.Adapter.VkPhysicalDevice, &surfaceInfo, &surfaceCaps2) == VK_SUCCESS
-            && presentId2Caps.presentId2Supported != VK_FALSE
-            && presentTimingCaps.presentTimingSupported != VK_FALSE)
-        {
-            (extStage, extVkStage) = PresentTimingClock.SelectStage(presentTimingCaps.presentStageQueries);
-        }
-
-        return extStage != PresentStage.None
-            ? VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT | VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR
-            : default;
     }
 }
 
@@ -140,26 +112,24 @@ internal sealed unsafe class SwapchainTimings
 
     /// <summary>
     /// Populates the timing <c>pNext</c> structs in <paramref name="chain"/> and returns the new <c>VkPresentInfoKHR.pNext</c> head.
+    /// <c>VK_EXT_present_timing</c> takes the identifier from the <c>VkPresentId2KHR</c> of the caller.
     /// </summary>
     public void* AttachPresentInfo(PresentTimingChain* chain, ulong presentId, void* next, out bool queryExtTiming)
     {
         queryExtTiming = false;
-        chain->PresentId = presentId;
-
         if (_backend == Backend.Ext)
         {
-            chain->PresentId2 = new VkPresentId2KHR { pNext = next, swapchainCount = 1, pPresentIds = &chain->PresentId };
             if (TryReserveTimingSlot())
             {
                 queryExtTiming = true;
                 chain->TimingInfo = new VkPresentTimingInfoEXT { timeDomainId = _timeDomainId, presentStageQueries = _vkStage };
-                chain->TimingsInfo = new VkPresentTimingsInfoEXT { pNext = &chain->PresentId2, swapchainCount = 1, pTimingInfos = &chain->TimingInfo };
+                chain->TimingsInfo = new VkPresentTimingsInfoEXT { pNext = next, swapchainCount = 1, pTimingInfos = &chain->TimingInfo };
                 return &chain->TimingsInfo;
             }
 
             // The swapchain's internal timing queue is full of uncompleted presents: present without querying timing
             // rather than risking VK_ERROR_PRESENT_TIMING_QUEUE_FULL_EXT (which releases the image and consumes the semaphore).
-            return &chain->PresentId2;
+            return next;
         }
 
         if (_backend == Backend.Google)

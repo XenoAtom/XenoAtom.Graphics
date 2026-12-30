@@ -20,5 +20,7 @@ internal enum NativeCall
     QueueSubmitTimeout,
     QueuePresent,
     CreateSwapchain,
-    WaitForPresents
+    WaitForPresents,
+    WaitForPresentTimeout,
+    WaitForPresentOutOfDate
 }
