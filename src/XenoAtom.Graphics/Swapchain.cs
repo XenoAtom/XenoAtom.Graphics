@@ -72,7 +72,7 @@ public abstract class Swapchain : GraphicsDeviceObject
     /// must draw everything. <see cref="CommandBuffer.SetRenderArea"/> limits the draws and the clears to what has changed.</para>
     /// <para>A frame is counted when <see cref="Present"/> returns <see cref="SwapchainStatus.Success"/> or <see cref="SwapchainStatus.Suboptimal"/>. The age is 0 whenever the content is not certain:
     /// for a new image until a command buffer writes to it, for all the images after a <see cref="Present"/> with another status, for an image that was presented without a command buffer, and always
-    /// when the implementation does not keep the content.</para>
+    /// when the implementation does not keep the content, as with a window on MoltenVK.</para>
     /// <para>The value is the one of the acquisition: it does not change with the submission of the frame.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">No image is acquired.</exception>

@@ -413,7 +413,7 @@ else
 }
 ```
 
-The age is 0 when the content is not certain, for example for a new image, or after a present that has failed: draw everything. The images can come back in any order. The draws and `ClearColorTarget` only change the pixels of the [render area](#commands-and-submissions), so the same code draws all of a frame or a part of it. Skip what lies outside of the area to save the time of these draws.
+The age is 0 when the content is not certain, for example for a new image, or after a present that has failed: draw everything. It is always 0 in a window with MoltenVK, whose images change their texture at each `Acquire`: each frame is then drawn completely. The images can come back in any order. The draws and `ClearColorTarget` only change the pixels of the [render area](#commands-and-submissions), so the same code draws all of a frame or a part of it. Skip what lies outside of the area to save the time of these draws.
 
 **Presentation timing.** Set `GraphicsDeviceOptions.EnablePresentTiming` to read when previous frames reached the display. Missing extensions never prevent device creation. On `SurfaceSwapchain`, `TimingStage` reports the display stage available on the active surface (`FirstPixelVisible`, `FirstPixelOut`, `DriverReported`, or `None`), `LastPresentId` gives the monotonic identifier of the last successful `Present`, and `ReadPresentTimings` drains unread samples without waiting:
 

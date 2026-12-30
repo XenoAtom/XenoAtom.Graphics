@@ -80,6 +80,7 @@ public sealed unsafe partial class GraphicsAdapter
         DeviceName = Marshal.PtrToStringUTF8((nint)baseProperties.deviceName)!;
         DriverName = Marshal.PtrToStringUTF8((nint)vulkan12.driverName)!;
         DriverInfo = Marshal.PtrToStringUTF8((nint)vulkan12.driverInfo)!;
+        IsMoltenVK = vulkan12.driverID == VK_DRIVER_ID_MOLTENVK;
         VendorId = baseProperties.vendorID;
         DeviceId = baseProperties.deviceID;
 
@@ -185,6 +186,11 @@ public sealed unsafe partial class GraphicsAdapter
     /// Gets information about the driver. It is empty when the adapter is older than <see cref="GraphicsManager.MinimumApiVersion"/>.
     /// </summary>
     public string DriverInfo { get; }
+
+    /// <summary>
+    /// True for MoltenVK, whose swapchain differs from the ones of the other drivers.
+    /// </summary>
+    internal bool IsMoltenVK { get; }
 
     /// <summary>
     /// Gets the PCI id of the vendor, or the id that Khronos gives to the vendor.

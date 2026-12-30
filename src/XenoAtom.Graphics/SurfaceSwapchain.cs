@@ -295,7 +295,10 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         if (status is SwapchainStatus.Success or SwapchainStatus.Suboptimal)
         {
             semaphore.SetSignaled(true);
-            acquisition = new SwapchainAcquisition((int)imageIndex, semaphore) { IsContentKept = true };
+            // MoltenVK (1.4.2) does not bind an index to a texture: MVKPresentableSwapchainImage releases its CAMetalDrawable at each acquisition, and takes the one that nextDrawable gives at the first use
+            // of the image. The image then has the content of another frame. This condition can go when an index of MoltenVK keeps its texture.
+            var isContentKept = !Device.Adapter.IsMoltenVK;
+            acquisition = new SwapchainAcquisition((int)imageIndex, semaphore) { IsContentKept = isContentKept };
         }
         return status;
     }

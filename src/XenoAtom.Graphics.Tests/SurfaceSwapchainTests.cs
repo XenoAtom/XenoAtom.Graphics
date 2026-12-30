@@ -333,6 +333,12 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
             GD.Unmap(readback);
         }
         TestContext!.WriteLine($"{swapchain.ImageCount} images with the ages {string.Join(' ', ages)}");
+        if (GD.Adapter.IsMoltenVK)
+        {
+            // An index has another texture at each acquisition
+            CollectionAssert.AreEqual(new int[FrameCount], ages);
+            return;
+        }
         Assert.AreEqual(0, ages[0]);
         Assert.AreEqual(0, ages[ResizedFrame]);
         Assert.IsTrue(ages[ResizedFrame - 1] > 0 && ages[^1] > 0);
