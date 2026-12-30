@@ -39,6 +39,12 @@ if (swapchain.Acquire() is SwapchainStatus.Success or SwapchainStatus.Suboptimal
 
 The [guide](https://github.com/XenoAtom/XenoAtom.Graphics/blob/main/doc/readme.md#swapchains) has the complete loop, for a window that is resized, minimized or lost.
 
+## macOS
+
+The NuGet package includes [MoltenVK](https://github.com/KhronosGroup/MoltenVK) for Apple silicon and Intel Macs. No Vulkan installation is needed. On MoltenVK, redraw the whole window each frame. Waiting for the display is unavailable and premultiplied window alpha falls back to inherited alpha.
+
+To use KosmicKrisp or validation layers, install the [Vulkan SDK](https://vulkan.lunarg.com/) and set `VULKAN_SDK`. A Vulkan loader beside your application takes priority over the SDK and bundled MoltenVK. To omit MoltenVK, set `<XenoAtomGraphicsMoltenVK>false</XenoAtomGraphicsMoltenVK>` in the application project, even when another package brings in XenoAtom.Graphics. See the [driver search order](https://github.com/XenoAtom/XenoAtom.Graphics/blob/main/doc/readme.md#getting-started).
+
 ## 📃 User Guide
 
 For more details on how to use XenoAtom.Graphics, please visit the [user guide](https://github.com/XenoAtom/XenoAtom.Graphics/blob/main/doc/readme.md).
@@ -55,7 +61,9 @@ $ dotnet build src -c Release
 
 This software is released under the [BSD-2-Clause license](https://opensource.org/licenses/BSD-2-Clause).
 
-The license also integrate the original MIT license from [Veldrid](https://github.com/veldrid/veldrid/blob/master/LICENSE).
+The license includes the original MIT license from [Veldrid](https://github.com/veldrid/veldrid/blob/master/LICENSE).
+
+If you ship MoltenVK, include its Apache-2.0 license with your application licenses. It is in `licenses/LICENSE` in the `XenoAtom.Interop.moltenvk` package.
 
 ## 🤗 Authors
 

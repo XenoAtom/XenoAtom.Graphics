@@ -1,0 +1,21 @@
+<Project>
+  <!-- Filter both RID-specific and portable assets before the SDK copies them or writes .deps.json. -->
+  <Target Name="XenoAtomGraphicsResolveMoltenVK" AfterTargets="ResolvePackageAssets">
+    <ItemGroup Condition="'$(XenoAtomGraphicsMoltenVK)' == 'false'">
+      <NativeCopyLocalItems Remove="@(NativeCopyLocalItems)" Condition="'%(NativeCopyLocalItems.NuGetPackageId)' == 'XenoAtom.Interop.moltenvk'" />
+      <RuntimeTargetsCopyLocalItems Remove="@(RuntimeTargetsCopyLocalItems)" Condition="'%(RuntimeTargetsCopyLocalItems.NuGetPackageId)' == 'XenoAtom.Interop.moltenvk'" />
+    </ItemGroup>
+
+    <!-- A command-line switch can change without a restore or a project edit. Invalidate the SDK's
+         incremental dependency files in both directions when that happens. -->
+    <PropertyGroup>
+      <_MoltenVKInput>$(IntermediateOutputPath)$(MSBuildProjectName).MoltenVK.cache</_MoltenVKInput>
+      <MSBuildAllProjects>$(MSBuildAllProjects);$(_MoltenVKInput)</MSBuildAllProjects>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_MoltenVKInput)" Lines="XenoAtomGraphicsMoltenVK=$(XenoAtomGraphicsMoltenVK)"
+                      Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <FileWrites Include="$(_MoltenVKInput)" />
+    </ItemGroup>
+  </Target>
+</Project>

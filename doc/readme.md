@@ -19,11 +19,28 @@ XenoAtom.Graphics is a low-level graphics library for .NET powered by Vulkan 1.3
 
 You need .NET 11 and a driver for Vulkan 1.3. A software driver such as Lavapipe is enough. No window system is needed.
 
-On macOS, install the [Vulkan SDK](https://vulkan.lunarg.com/), whose driver KosmicKrisp translates Vulkan to Metal. The library finds the Vulkan loader in the folder of the application, in `lib` of the environment variable `VULKAN_SDK`, in `/usr/local/lib` and in `/opt/homebrew/lib`. When several drivers are installed, `VK_DRIVER_FILES` selects one. Use KosmicKrisp and a `CAMetalLayer` for a window.
-
 ```console
 $ dotnet add package XenoAtom.Graphics
 ```
+
+**macOS.** The package brings in `XenoAtom.Interop.moltenvk` for Apple silicon and Intel Macs, even through a transitive reference. MoltenVK runs Vulkan on Metal without an SDK or driver installation. Include its Apache-2.0 license (`licenses/LICENSE` in that package) with the licenses of any application that ships it.
+
+The library tries these locations in order.
+
+1. `libvulkan.1.dylib` or `libvulkan.dylib` beside the application.
+2. The same loaders in `$VULKAN_SDK/lib`. Install the [Vulkan SDK](https://vulkan.lunarg.com/) and set `VULKAN_SDK` for validation layers or KosmicKrisp. Set `VK_DRIVER_FILES` to the driver manifest to select a driver through the loader.
+3. The application's `libMoltenVK.dylib`, including native package assets.
+4. The system loader search, then `/usr/local/lib` and `/opt/homebrew/lib`.
+
+If you supply a loader and driver yourself, you can leave MoltenVK out of the build and publish outputs. Set this in the **application** project.
+
+```xml
+<PropertyGroup>
+  <XenoAtomGraphicsMoltenVK>false</XenoAtomGraphicsMoltenVK>
+</PropertyGroup>
+```
+
+For a MoltenVK window, use a `CAMetalLayer` and redraw the whole frame. Image age is always zero, waiting for the display is unavailable and premultiplied window alpha falls back to inherited alpha. See [Swapchains](#swapchains). For indexed line and triangle strips, Metal always uses the largest index of the index type to restart the strip.
 
 The shaders are given in SPIR-V. The package [XenoAtom.ShaderCompiler.Build](https://github.com/XenoAtom/XenoAtom.ShaderCompiler) compiles the GLSL or HLSL files of a project during its build, and gives their bytes to the C# code.
 

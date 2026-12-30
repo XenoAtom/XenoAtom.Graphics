@@ -24,6 +24,7 @@
 
   <ItemGroup>
     <None Include="$(MSBuildThisFileDirectory)../../img/XenoAtom.Graphics.png" Pack="true" PackagePath="/" />
+    <None Update="buildTransitive/XenoAtom.Graphics.targets" Pack="true" PackagePath="buildTransitive/XenoAtom.Graphics.targets" />
     <None Include="$(MSBuildThisFileDirectory)../../readme.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 
@@ -38,6 +39,7 @@
     </PackageReference>
     <PackageReference Include="XenoAtom.Allocators" />
     <PackageReference Include="XenoAtom.Interop" />
+    <PackageReference Include="XenoAtom.Interop.moltenvk" />
     <PackageReference Include="XenoAtom.Interop.vulkan" PrivateAssets="contentfiles;analyzers;build;compile" />
   </ItemGroup>
 </Project>
