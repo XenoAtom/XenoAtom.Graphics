@@ -182,7 +182,8 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
 
     /// <summary>
     /// Gets a value indicating whether <see cref="TryWaitForPresent"/> can wait with the active swapchain. It is <c>false</c> without images, without
-    /// <see cref="GraphicsDeviceOptions.EnablePresentWait"/>, or when the device or surface does not support it. Read on the swapchain thread.
+    /// <see cref="GraphicsDeviceOptions.EnablePresentWait"/>, when the device or surface does not support it, and with MoltenVK, whose wait only says that the GPU has finished the frame. Read on
+    /// the swapchain thread.
     /// </summary>
     public bool CanWaitForPresent => _swapchain is { CanWaitForPresent: true };
 

@@ -52,6 +52,12 @@ public sealed partial class PresentTimingTests
             Assert.AreNotEqual(PresentWaitKind.PresentWait2, device.PresentWait);
             Assert.IsFalse(device.EnabledExtensions.Contains(Wait2));
         }
+        if (adapter.IsMoltenVK)
+        {
+            // Its wait does not follow the display
+            using var device = adapter.CreateDevice(new GraphicsDeviceOptions { EnablePresentWait = true });
+            AssertHasNoPresentWait(device);
+        }
         Assert.AreEqual(0, messages.Count, string.Join('\n', messages));
 
         static void AssertHasNoPresentWait(GraphicsDevice device)
@@ -137,11 +143,15 @@ public sealed partial class PresentTimingTests
     }
 
     [TestMethod]
-    public void TryWaitForPresent_WithoutTheOption()
+    [DataRow(false)]
+    [DataRow(true)]
+    public void TryWaitForPresent_WithoutSupport(bool isEnabled)
     {
         var messages = new List<string>();
         using var manager = CreateDebugManager(messages);
-        using var device = manager.GetBestAdapter().CreateDevice();
+        var adapter = manager.GetBestAdapter();
+        if (isEnabled && !adapter.IsMoltenVK) Assert.Inconclusive("Needs MoltenVK, whose wait is not used.");
+        using var device = adapter.CreateDevice(new GraphicsDeviceOptions { EnablePresentWait = isEnabled });
         using var swapchain = device.CreateSwapchain(new SwapchainDescription(CreateSource(device), InitialWidth, InitialHeight, null, syncToVerticalBlank: true));
         using var commands = device.CreateCommandBuffer();
         RenderFrame(swapchain, commands);

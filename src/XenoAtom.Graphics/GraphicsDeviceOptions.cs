@@ -82,7 +82,7 @@ public struct GraphicsDeviceOptions
     /// <remarks>
     /// When <c>true</c> and <see cref="GraphicsFeatures.Presentation"/> is enabled, the device uses <c>VK_KHR_present_wait2</c> (with <c>VK_KHR_present_id2</c>), or
     /// <c>VK_KHR_present_wait</c> (with <c>VK_KHR_present_id</c>) when only this one is available. Missing extensions never cause device creation to fail:
-    /// <see cref="SurfaceSwapchain.CanWaitForPresent"/> says whether a swapchain has it.
+    /// <see cref="SurfaceSwapchain.CanWaitForPresent"/> says whether a swapchain has it. MoltenVK has the extensions, but they are not used: their wait does not follow the display.
     /// </remarks>
     public bool EnablePresentWait;
 

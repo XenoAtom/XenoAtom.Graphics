@@ -446,6 +446,10 @@ public sealed unsafe partial class GraphicsDevice : GraphicsObject
 
     private static PresentWaitKind GetSupportedPresentWait(GraphicsAdapter adapter, bool ignoresPresentWait2)
     {
+        // The wait of MoltenVK (1.4.2) ends when the GPU has finished the frame, not when the frame is on the display: MVKPresentableSwapchainImage::presentCAMetalDrawable signals it from
+        // addCompletedHandler of the command buffer. This condition can go when MoltenVK signals it from addPresentedHandler of the drawable.
+        if (adapter.IsMoltenVK) return PresentWaitKind.None;
+
         var kind = GetPresentWait(adapter.SupportedExtensions, adapter.Manager.EnabledInstanceExtensions, adapter.Manager.ValidationLayerVersion);
         if (kind == PresentWaitKind.PresentWait2)
         {
