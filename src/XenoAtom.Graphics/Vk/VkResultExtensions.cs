@@ -24,5 +24,13 @@ internal static class VkResultExtensions
     }
 
     [DoesNotReturn]
-    private static void Throw(VkResult result, string message) => throw new GraphicsException($"{message} ({result})");
+    private static void Throw(VkResult result, string message)
+    {
+        if (result == VK_ERROR_INCOMPATIBLE_DRIVER)
+        {
+            message += " The Vulkan loader could not find a compatible Vulkan 1.3 driver.";
+            if (OperatingSystem.IsMacOS()) message += " Ship MoltenVK with the application or check VULKAN_SDK and VK_DRIVER_FILES.";
+        }
+        throw new GraphicsException($"{message} ({result})");
+    }
 }

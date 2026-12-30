@@ -11,6 +11,15 @@ namespace XenoAtom.Graphics.Tests;
 [TestClass]
 public class DeviceCreationTests
 {
+    [TestMethod]
+    public void IncompatibleDriver_ExplainsWhatTheLoaderCouldNotFind()
+    {
+        var error = Assert.Throws<GraphicsException>(() => VK_ERROR_INCOMPATIBLE_DRIVER.VkCheck("Unable to create a Vulkan instance."));
+        Assert.Contains("VK_ERROR_INCOMPATIBLE_DRIVER", error.Message);
+        Assert.Contains("Vulkan 1.3 driver", error.Message);
+        if (OperatingSystem.IsMacOS()) Assert.Contains("MoltenVK", error.Message);
+    }
+
     /// <summary>
     /// The names of the layers and extensions given to Vulkan must not move when the GC compacts the heap.
     /// </summary>

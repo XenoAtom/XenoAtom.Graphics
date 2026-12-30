@@ -292,7 +292,10 @@ public sealed unsafe class GraphicsManager : GraphicsObject
         }
         catch (DllNotFoundException exception)
         {
-            throw new GraphicsException("The Vulkan loader is not installed on this system.", exception);
+            var message = OperatingSystem.IsMacOS()
+                ? "No Vulkan loader or MoltenVK library was found. Ship libMoltenVK.dylib with the application or set VULKAN_SDK to a Vulkan SDK installation."
+                : "The Vulkan loader is not installed on this system.";
+            throw new GraphicsException(message, exception);
         }
     }
 
