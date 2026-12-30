@@ -59,6 +59,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     private ulong _lastPresentId;
     private uint _requestedWidth;
     private uint _requestedHeight;
+    private readonly SwapchainAlpha _alpha;
     private bool _syncToVerticalBlank;
     private bool _mustRecreate;
     private SwapchainFormat? _preferredFormat;
@@ -77,6 +78,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         _preferredFormat = description.PreferredFormat;
         _preferBgraOrder = description.PreferBgraOrder;
         _depthFormat = description.DepthFormat;
+        _alpha = description.Alpha;
         _metalLayer = description.Source as MetalLayerSwapchainSource;
         try
         {
@@ -129,6 +131,12 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     /// Compare with a non-null <see cref="PreferredFormat"/> to detect fallback. The render view in <see cref="Swapchain.OutputDescription"/> may differ.
     /// </summary>
     public SwapchainFormat? ActiveFormat => _swapchain?.Format;
+
+    /// <summary>
+    /// Gets how the window system reads the alpha of the images, or null without images. Read on the swapchain thread. It differs from
+    /// <see cref="SwapchainDescription.Alpha"/> when the surface cannot do that.
+    /// </summary>
+    public SwapchainAlpha? ActiveAlpha => _swapchain?.Alpha;
 
     /// <summary>Sets static HDR metadata on the swapchain thread. The same format keeps it across resizes.</summary>
     /// <remarks>
@@ -365,6 +373,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             createFlags |= _timingFunctions.ProbeSurface(Device, _surface.Handle, out extStage, out extVkStage);
         }
 
+        var (compositeAlpha, activeAlpha) = ChooseCompositeAlpha(_alpha, capabilities.supportedCompositeAlpha);
         var info = new VkSwapchainCreateInfoKHR
         {
             pNext = isMutable ? &formatList : null,
@@ -379,7 +388,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             imageUsage = VkFormats.VdToVkTextureUsage(usage, isExternal: true),
             imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
             preTransform = (capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0 ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : capabilities.currentTransform,
-            compositeAlpha = ChooseCompositeAlpha(capabilities.supportedCompositeAlpha),
+            compositeAlpha = compositeAlpha,
 
             // An image that is clipped loses its hidden parts: it could not be read, nor completed by a next frame
             clipped = false
@@ -404,7 +413,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             var handle = default(VkSwapchainKHR);
             var result = Device.IsFailing(NativeCall.CreateSwapchain) ? VK_ERROR_OUT_OF_HOST_MEMORY : _functions.vkCreateSwapchainKHR.Invoke(Device.VkDevice, &info, null, &handle);
             Device.CheckDeviceResult(result, "Unable to create a swapchain.");
-            swapchain = new NativeSwapchain(Device, _functions, _surface, handle, active);
+            swapchain = new NativeSwapchain(Device, _functions, _surface, handle, active, activeAlpha);
 
             _functions.vkGetSwapchainImagesKHR.Invoke(Device.VkDevice, handle, out var count).VkCheck("Unable to get the images of a swapchain.");
             var images = new VkImage[count];
@@ -525,13 +534,23 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         }
     }
 
-    private static VkCompositeAlphaFlagsKHR ChooseCompositeAlpha(VkCompositeAlphaFlagsKHR supported)
+    /// <summary>Chooses what was asked for, then what leaves it to the window, and then what is there. A surface supports at least one of them.</summary>
+    internal static (VkCompositeAlphaFlagsKHR Vulkan, SwapchainAlpha Alpha) ChooseCompositeAlpha(SwapchainAlpha wanted, VkCompositeAlphaFlagsKHR supported)
     {
-        foreach (var alpha in (ReadOnlySpan<VkCompositeAlphaFlagsKHR>)[VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR, VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR])
+        foreach (var alpha in (ReadOnlySpan<SwapchainAlpha>)[wanted, SwapchainAlpha.Inherited, SwapchainAlpha.Opaque, SwapchainAlpha.Premultiplied])
         {
-            if ((supported & alpha) != 0) return alpha;
+            var flag = ToVulkan(alpha);
+            if ((supported & flag) != 0) return (flag, alpha);
         }
-        return VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR;
+        return (VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR, SwapchainAlpha.Straight);
+
+        static VkCompositeAlphaFlagsKHR ToVulkan(SwapchainAlpha alpha) => alpha switch
+        {
+            SwapchainAlpha.Premultiplied => VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+            SwapchainAlpha.Straight => VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
+            SwapchainAlpha.Inherited => VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+            _ => VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+        };
     }
 
     private VkPresentModeKHR ChoosePresentMode(bool syncToVerticalBlank)
@@ -584,18 +603,20 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         // What the queue must have executed, once retired. Without fences, it must come after the presents: 0 until this marker is submitted.
         private ulong _lastSubmission;
 
-        public NativeSwapchain(GraphicsDevice device, SwapchainFunctions functions, Surface surface, VkSwapchainKHR handle, SwapchainFormat format)
+        public NativeSwapchain(GraphicsDevice device, SwapchainFunctions functions, Surface surface, VkSwapchainKHR handle, SwapchainFormat format, SwapchainAlpha alpha)
         {
             _device = device;
             _functions = functions;
             _surface = surface;
             Handle = handle;
             Format = format;
+            Alpha = alpha;
             surface.AddReference();
         }
 
         public readonly VkSwapchainKHR Handle;
         public readonly SwapchainFormat Format;
+        public readonly SwapchainAlpha Alpha;
         public SwapchainTimings? Timings;
 
         public void SetHdrMetadata(VkHdrMetadataEXT metadata)

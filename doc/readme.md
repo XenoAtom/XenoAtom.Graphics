@@ -361,6 +361,17 @@ swapchain.Dispose();
 - `SwapchainSource` creates the surface of a Win32, Xlib or Wayland window. `CreateHeadless` gives a surface that nothing shows, for tests. With Xlib, call `XInitThreads` before any other function of Xlib. The display and the window belong to you, and must live longer than the swapchain.
 - With `SyncToVerticalBlank`, each frame is shown and `Acquire` waits for the display. Without it, a new frame replaces the one that waits or is shown at once, with a possible tearing, when the system can.
 
+**Transparent windows.** By default the window system ignores the alpha of the images. To see what is behind the window, set `Alpha` of the description:
+
+```csharp
+using var swapchain = device.CreateSwapchain(description with { Alpha = SwapchainAlpha.Premultiplied, ColorSrgb = false });
+if (swapchain.ActiveAlpha != SwapchainAlpha.Premultiplied) UseAnOpaqueBackground();
+```
+
+- `ActiveAlpha` says what the surface does, which can be something else. With `Inherited`, an attribute of the window decides.
+- The window must allow transparency too: a layer and a window that are not opaque on macOS, a visual with an alpha on X11.
+- Window systems multiply and mix the stored numbers, so premultiply after the encoding for sRGB. A view ending in `_SRgb` encodes after the shader has multiplied, and makes soft edges too bright.
+
 **Colors.** `device.Adapter.GetSwapchainFormats(source)` lists native image formats and color spaces in pairs. It works before and after creating the swapchain. The list describes the surface, not the light the screen can emit.
 
 ```csharp

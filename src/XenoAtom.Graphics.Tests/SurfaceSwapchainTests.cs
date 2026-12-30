@@ -8,6 +8,8 @@ using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using XenoAtom.Graphics.Vk;
+using XenoAtom.Interop;
+using static XenoAtom.Interop.vulkan;
 
 namespace XenoAtom.Graphics.Tests;
 
@@ -54,6 +56,37 @@ public sealed partial class SurfaceSwapchainTests : GraphicsDeviceTestBase
         Assert.AreEqual(next, s.ActiveFormat);
         Assert.AreEqual(next.Format, s.OutputDescription.ColorAttachments[0].Format);
         Assert.AreEqual(SwapchainStatus.Success, s.Present());
+    }
+
+    [TestMethod]
+    [DataRow(SwapchainAlpha.Opaque, VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR | VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR, SwapchainAlpha.Opaque)]
+    [DataRow(SwapchainAlpha.Premultiplied, VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR | VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR, SwapchainAlpha.Premultiplied)]
+    [DataRow(SwapchainAlpha.Straight, VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR | VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR, SwapchainAlpha.Straight)]
+    [DataRow(SwapchainAlpha.Premultiplied, VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR | VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR, SwapchainAlpha.Inherited)]
+    [DataRow(SwapchainAlpha.Premultiplied, VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, SwapchainAlpha.Opaque)]
+    [DataRow(SwapchainAlpha.Opaque, VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR | VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR, SwapchainAlpha.Inherited)]
+    [DataRow(SwapchainAlpha.Opaque, VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR, SwapchainAlpha.Straight)]
+    public void Alpha_FallsBackToWhatTheSurfaceSupports(SwapchainAlpha wanted, VkCompositeAlphaFlagsKHR supported, SwapchainAlpha expected)
+    {
+        var (flag, alpha) = SurfaceSwapchain.ChooseCompositeAlpha(wanted, supported);
+        Assert.AreEqual(expected, alpha);
+        Assert.AreNotEqual(default, supported & flag);
+    }
+
+    [TestMethod]
+    [DataRow(SwapchainAlpha.Opaque)]
+    [DataRow(SwapchainAlpha.Premultiplied)]
+    public void Alpha_StaysAfterAResize(SwapchainAlpha wanted)
+    {
+        using var s = GD.CreateSwapchain(new SwapchainDescription(CreateSource(), 0, 0, null, true) { Alpha = wanted });
+        Assert.IsNull(s.ActiveAlpha);
+        s.Resize(InitialWidth, InitialHeight);
+        var alpha = s.ActiveAlpha;
+        Assert.IsNotNull(alpha);
+        if (OperatingSystem.IsMacOS()) Assert.AreEqual(wanted, alpha);
+        RenderFrame(s, RgbaFloat.Blue);
+        s.Resize(InitialWidth / 2, InitialHeight / 2);
+        Assert.AreEqual(alpha, s.ActiveAlpha);
     }
 
     [TestMethod]

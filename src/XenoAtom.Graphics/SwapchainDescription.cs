@@ -56,6 +56,12 @@ namespace XenoAtom.Graphics
         public SwapchainFormat? PreferredFormat { get; init; }
 
         /// <summary>
+        /// Gets how the window system should read the alpha of the images. By default <see cref="SwapchainAlpha.Opaque"/>. When the surface cannot do it, another way is
+        /// used: check <see cref="SurfaceSwapchain.ActiveAlpha"/>. The window itself must allow transparency too.
+        /// </summary>
+        public SwapchainAlpha Alpha { get; init; }
+
+        /// <summary>
         /// Constructs a new SwapchainDescription. Color space will be set to sRGB.
         /// </summary>
         /// <param name="source">The <see cref="SwapchainSource"/> which will be used as the target of rendering operations.
