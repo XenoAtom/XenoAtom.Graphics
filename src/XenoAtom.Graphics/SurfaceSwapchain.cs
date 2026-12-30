@@ -69,6 +69,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
     private uint _requestedWidth;
     private uint _requestedHeight;
     private readonly SwapchainAlpha _alpha;
+    private readonly bool _preferMinimumImageCount;
     private bool _syncToVerticalBlank;
     private bool _mustRecreate;
     private SwapchainFormat? _preferredFormat;
@@ -88,6 +89,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
         _preferBgraOrder = description.PreferBgraOrder;
         _depthFormat = description.DepthFormat;
         _alpha = description.Alpha;
+        _preferMinimumImageCount = description.PreferMinimumImageCount;
         _metalLayer = description.Source as MetalLayerSwapchainSource;
         try
         {
@@ -464,7 +466,7 @@ public sealed unsafe class SurfaceSwapchain : Swapchain
             imageFormat = format.format,
             imageColorSpace = format.colorSpace,
             imageExtent = extent,
-            minImageCount = Math.Min(maxImageCount, capabilities.minImageCount + 1),
+            minImageCount = _preferMinimumImageCount ? capabilities.minImageCount : Math.Min(maxImageCount, capabilities.minImageCount + 1),
             imageArrayLayers = 1,
             imageUsage = VkFormats.VdToVkTextureUsage(usage, isExternal: true),
             imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,

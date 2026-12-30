@@ -62,6 +62,15 @@ namespace XenoAtom.Graphics
         public SwapchainAlpha Alpha { get; init; }
 
         /// <summary>
+        /// Indicates whether the swapchain asks for the smallest count of images that the surface allows, instead of one more. By default <c>false</c>.
+        /// </summary>
+        /// <remarks>
+        /// Fewer finished frames can then wait for the display, which shortens the time from an input to the screen, but <see cref="Swapchain.Acquire()"/> waits longer: a frame that is late is more often
+        /// shown one refresh later. The driver can create more images than asked for: see <see cref="Swapchain.ImageCount"/>.
+        /// </remarks>
+        public bool PreferMinimumImageCount { get; init; }
+
+        /// <summary>
         /// Constructs a new SwapchainDescription. Color space will be set to sRGB.
         /// </summary>
         /// <param name="source">The <see cref="SwapchainSource"/> which will be used as the target of rendering operations.
