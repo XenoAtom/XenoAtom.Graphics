@@ -41,7 +41,9 @@ The [guide](https://github.com/XenoAtom/XenoAtom.Graphics/blob/main/doc/readme.m
 
 ## macOS
 
-The NuGet package includes [MoltenVK](https://github.com/KhronosGroup/MoltenVK) for Apple silicon and Intel Macs. No Vulkan installation is needed. On MoltenVK, redraw the whole window each frame. Waiting for the display is unavailable and premultiplied window alpha falls back to inherited alpha.
+The NuGet package includes [MoltenVK](https://github.com/KhronosGroup/MoltenVK) for Apple silicon and Intel Macs. No Vulkan installation is needed. MoltenVK logs only warnings and errors by default. Set `MVK_CONFIG_LOG_LEVEL=3` before launch to see its startup and device information.
+
+On MoltenVK, redraw the whole window each frame. Waiting for the display is unavailable and premultiplied window alpha falls back to inherited alpha.
 
 To use KosmicKrisp or validation layers, install the [Vulkan SDK](https://vulkan.lunarg.com/) and set `VULKAN_SDK`. A Vulkan loader beside your application takes priority over the SDK and bundled MoltenVK. To omit MoltenVK, set `<XenoAtomGraphicsMoltenVK>false</XenoAtomGraphicsMoltenVK>` in the application project, even when another package brings in XenoAtom.Graphics. See the [driver search order](https://github.com/XenoAtom/XenoAtom.Graphics/blob/main/doc/readme.md#getting-started).
 

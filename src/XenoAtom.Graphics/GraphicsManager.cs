@@ -146,6 +146,13 @@ public sealed unsafe class GraphicsManager : GraphicsObject
             }
         }
 
+        // MoltenVK applies instance settings before logging its version. They take precedence over the
+        // environment, so omit the setting entirely when the user has chosen a level.
+        var configureMoltenVK = OperatingSystem.IsMacOS() && availableExtensions.Contains(LayerSettingsExtensionName)
+            && (availableExtensions.Contains("VK_MVK_moltenvk") || availableExtensions.Contains("VK_MVK_macos_surface"))
+            && Environment.GetEnvironmentVariable("MVK_CONFIG_LOG_LEVEL") is null;
+        if (configureMoltenVK) _enabledExtensions.Add(LayerSettingsExtensionName);
+
         // Otherwise, the application would think that its calls are checked
         if (options.Debug)
         {
@@ -178,17 +185,37 @@ public sealed unsafe class GraphicsManager : GraphicsObject
 
             fixed (byte* pLayerName = "VK_LAYER_KHRONOS_validation"u8)
             fixed (byte* pSettingName = "validate_sync"u8)
+            fixed (byte* pMoltenVK = "MoltenVK"u8)
+            fixed (byte* pLogLevel = "MVK_CONFIG_LOG_LEVEL"u8)
             {
+                var entries = stackalloc VkLayerSettingEXT[2];
+                var settings = new VkLayerSettingsCreateInfoEXT { pSettings = entries };
                 VkBool32 enabled = VK_TRUE;
-                var setting = new VkLayerSettingEXT
+                if (enableSynchronizationValidation)
                 {
-                    pLayerName = pLayerName,
-                    pSettingName = pSettingName,
-                    type = VK_LAYER_SETTING_TYPE_BOOL32_EXT,
-                    valueCount = 1,
-                    pValues = &enabled
-                };
-                var settings = new VkLayerSettingsCreateInfoEXT { settingCount = 1, pSettings = &setting };
+                    entries[settings.settingCount++] = new VkLayerSettingEXT
+                    {
+                        pLayerName = pLayerName,
+                        pSettingName = pSettingName,
+                        type = VK_LAYER_SETTING_TYPE_BOOL32_EXT,
+                        valueCount = 1,
+                        pValues = &enabled
+                    };
+                }
+                uint logLevel = 2; // MVK_CONFIG_LOG_LEVEL_WARNING
+                if (configureMoltenVK)
+                {
+                    if (options.Debug && (options.DebugLogLevel & DebugLogLevel.Verbose) != 0) logLevel = 4;
+                    else if (options.Debug && (options.DebugLogLevel & DebugLogLevel.Info) != 0) logLevel = 3;
+                    entries[settings.settingCount++] = new VkLayerSettingEXT
+                    {
+                        pLayerName = pMoltenVK,
+                        pSettingName = pLogLevel,
+                        type = VK_LAYER_SETTING_TYPE_UINT32_EXT,
+                        valueCount = 1,
+                        pValues = &logLevel
+                    };
+                }
                 var applicationInfo = new VkApplicationInfo
                 {
                     apiVersion = VkApiVersion,
@@ -211,7 +238,7 @@ public sealed unsafe class GraphicsManager : GraphicsObject
                 {
                     instanceInfo.pNext = &messengerInfo;
                 }
-                if (enableSynchronizationValidation)
+                if (settings.settingCount != 0)
                 {
                     settings.pNext = instanceInfo.pNext;
                     instanceInfo.pNext = &settings;

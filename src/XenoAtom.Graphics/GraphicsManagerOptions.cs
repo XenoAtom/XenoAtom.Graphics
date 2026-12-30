@@ -62,6 +62,10 @@ public struct GraphicsManagerOptions
     /// <summary>
     /// The levels of the messages to log. The default is <see cref="DebugLogLevel.Error"/> and <see cref="DebugLogLevel.Warning"/>.
     /// </summary>
+    /// <remarks>
+    /// With <see cref="Debug"/> enabled, <see cref="DebugLogLevel.Info"/> or <see cref="DebugLogLevel.Verbose"/>
+    /// also requests the corresponding native MoltenVK log on macOS. An explicit <c>MVK_CONFIG_LOG_LEVEL</c> takes precedence.
+    /// </remarks>
     public DebugLogLevel DebugLogLevel;
 
     /// <summary>

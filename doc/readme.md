@@ -25,6 +25,8 @@ $ dotnet add package XenoAtom.Graphics
 
 **macOS.** The package brings in `XenoAtom.Interop.moltenvk` for Apple silicon and Intel Macs, even through a transitive reference. MoltenVK runs Vulkan on Metal without an SDK or driver installation. Include its Apache-2.0 license (`licenses/LICENSE` in that package) with the licenses of any application that ships it.
 
+The bundled MoltenVK writes only warnings and errors to standard error by default. For startup and device information, enable `GraphicsManagerOptions.Debug` and include `DebugLogLevel.Info` in `DebugLogLevel`. Use `DebugLogLevel.Verbose` for debug messages too. Setting `MVK_CONFIG_LOG_LEVEL` before launch takes precedence over these options. Use `0` for silence, `1` for errors, `2` for warnings and errors, `3` for information or `4` for debug output. The library leaves the process environment unchanged.
+
 The library tries these locations in order.
 
 1. `libvulkan.1.dylib` or `libvulkan.dylib` beside the application.
