@@ -153,7 +153,7 @@ The library does not know which textures a shader reads: each one of the array c
 
 **Planar video textures.** `PixelFormat.NV12` and `PixelFormat.P010` store 4:2:0 video frames in two planes: a full-size luma plane (plane 0) and a half-size interleaved chroma plane (plane 1). They require a 2D sampled texture with even dimensions, a single mip level and a single sample. Shaders cannot read a planar texture as a whole: create a view for each plane with `GraphicsDevice.CreatePlaneView(texture, plane, arrayLayer)`. Plane 0 is read as `R8_UNorm` (NV12) or `R16_UNorm` (P010), and plane 1 as `R8_G8_UNorm` or `R16_G16_UNorm` with the 10-bit values kept in the high bits. External planar textures are acquired and released as a whole image; `Texture.PlaneCount` still counts DMA-BUF memory planes.
 
-**Threads.** Call `GetSwapchainFormats` on the window thread. Other members of the manager, adapters and device can be called from any thread, except disposal of the device and manager. One thread at a time can use a command buffer or a swapchain.
+**Threads.** Call `GetSwapchainFormats` on the window thread. Other members of the manager, adapters and device can be called from any thread, except disposal of the device and manager. One thread at a time can use a command buffer or a swapchain, except for [`TryWaitForPresent`](#swapchains), which any thread can call.
 
 ## Commands and submissions
 
@@ -430,6 +430,22 @@ for (var i = 0; i < count; i++)
 - Each `PresentTiming.Timestamp` is converted to the clock of `Stopwatch.GetTimestamp()` using calibrated timestamps (`VK_KHR_calibrated_timestamps`) when needed. Samples that have no display timestamp or cannot be converted to the `Stopwatch` clock are omitted.
 - The library prefers `VK_EXT_present_timing` (with `VK_KHR_present_id2`, `VK_KHR_get_surface_capabilities2` and `VK_KHR_calibrated_timestamps`), choosing `FirstPixelVisible` over `FirstPixelOut`, and falls back to `VK_GOOGLE_display_timing` (`DriverReported`). GPU completion and dequeue stages are never reported as display times.
 - Unread timings are kept in a bounded buffer that drops the oldest entries when full, so presenting without reading never stalls. Call `LastPresentId`, `TimingStage` and `ReadPresentTimings` on the swapchain thread.
+
+**Low latency.** With `SyncToVerticalBlank`, finished frames wait in a queue for the display, and each one adds a refresh between an input and the screen. To have at most one frame in this queue, set `GraphicsDeviceOptions.EnablePresentWait` and wait for the last present before reading the input of the next frame:
+
+```csharp
+if (swapchain.TryWaitForPresent(swapchain.LastPresentId, TimeSpan.FromMilliseconds(50)) || !window.IsVisible)
+{
+    ReadInput();
+    RenderFrame(); // Acquire, Submit and Present
+}
+```
+
+- `TryWaitForPresent` returns `false` only when the present still waits for the display after the timeout. `TimeSpan.Zero` asks without waiting, and there is no unlimited wait: the window system can keep a present for as long as the window is hidden or minimized.
+- It returns `true` when this present or a later one is on the display, and also when nothing will say it: after a `Resize` that replaced its images, when the surface is out of date or lost, or when the wait is not supported. The loop goes on, and `Acquire` reports what is wrong. An identifier that was not presented yet throws.
+- Any thread can call it while another one uses or disposes the swapchain, for example to wake the window thread up. A call that replaces the images, or the disposal, ends these waits: it can block a few milliseconds for that.
+- `CanWaitForPresent` says whether the active surface supports it. The library uses `VK_KHR_present_wait2` with `VK_KHR_present_id2`, or `VK_KHR_present_wait` with `VK_KHR_present_id`. It works with and without `EnablePresentTiming`. The time between the light of the screen and the end of the wait depends on the driver.
+- `PreferMinimumImageCount` of the description asks for the smallest count of images that the surface allows, instead of one more. This also shortens the queue, without any extension, but `Acquire` waits longer and a late frame is more often shown one refresh later. `ImageCount` says what the driver gave.
 
 The device needs `GraphicsFeatures.Presentation` for these surfaces, which is enabled when the system has it. A swapchain written outside of the library does not need it.
 
